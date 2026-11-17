@@ -8,17 +8,18 @@ use std::rc::Rc;
 
 use collage_core::collage::{MAX_CORNER_RADIUS, MAX_PADDING, MAX_SPACING, style_scale};
 use collage_core::{
-    CellId, Collage, Divider, DividerId, Rect, Rgba, Size, SplitDir, Template, Vec2,
+    Adjustments, CellId, Collage, Divider, DividerId, FilterSlider, Preset, Rect, Rgba, Size,
+    SplitDir, Template, Vec2,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::images::ImageStore;
 use crate::licenses;
 use crate::settings::{MAX_JPEG_QUALITY, MIN_JPEG_QUALITY};
-use crate::state::{AppState, Busy, Gesture, MessageKind};
+use crate::state::{AppState, Busy, FULL_INTENSITY, FilterChoice, Gesture, MessageKind};
 use crate::ui::{
-    AppWindow, Backend, CellView, DividerView, LicenseEntry, MessageStyle, Screen, TemplateRect,
-    TemplateView,
+    AppWindow, Backend, CellView, DividerView, FilterSliderView, LicenseEntry, MessageStyle,
+    Screen, TemplateRect, TemplateView,
 };
 
 /// Gap used for template previews, relative to the preview size.
@@ -246,19 +247,21 @@ pub(crate) fn cell_views(
     images: &ImageStore,
     canvas: Size,
     highlight: SwapHighlight,
+    comparing: bool,
 ) -> Vec<CellView> {
     let mut out = Vec::new();
-    cell_views_into(&mut out, collage, images, canvas, highlight);
+    cell_views_into(&mut out, collage, images, canvas, highlight, comparing);
     out
 }
 
-/// Like [`cell_views`], but clears and refills `out` so a gesture can reuse one buffer.
+/// Like [`cell_views`] (`comparing`: show the unfiltered previews), but clears and refills `out` so a gesture can reuse one buffer.
 pub(crate) fn cell_views_into(
     out: &mut Vec<CellView>,
     collage: &Collage,
     images: &ImageStore,
     canvas: Size,
     highlight: SwapHighlight,
+    comparing: bool,
 ) {
     out.clear();
     let scale = pixels_per_unit(canvas);
@@ -276,7 +279,7 @@ pub(crate) fn cell_views_into(
             y: rect.y,
             width: rect.width,
             height: rect.height,
-            image: stored.preview.clone(),
+            image: stored.shown(comparing).clone(),
             clip_x: clip.x,
             clip_y: clip.y,
             clip_width: clip.width,
@@ -286,6 +289,21 @@ pub(crate) fn cell_views_into(
             swap_target: highlight.target == Some(placement.cell),
         });
     }
+}
+
+/// The nine filter sliders with value and range, in the order of [`FilterSlider::ALL`].
+pub(crate) fn filter_slider_views(adjustments: Adjustments) -> Vec<FilterSliderView> {
+    FilterSlider::ALL
+        .iter()
+        .map(|&slider| {
+            let (minimum, maximum) = slider.range();
+            FilterSliderView {
+                value: f32::from(adjustments.get(slider)),
+                minimum: f32::from(minimum),
+                maximum: f32::from(maximum),
+            }
+        })
+        .collect()
 }
 
 /// View entries for all dividers.
@@ -338,6 +356,14 @@ pub(crate) struct Snapshot {
     padding: f32,
     corner_radius: f32,
     background_index: i32,
+    filter_sliders: Vec<FilterSliderView>,
+    filter_active: bool,
+    /// One thumbnail per preset in the order of `Preset::ALL` (default images until the thumbnails are rendered).
+    preset_thumbs: Vec<slint::Image>,
+    /// Index of the chosen preset in `Preset::ALL`, -1 for custom values.
+    active_preset: i32,
+    filter_intensity: f32,
+    filter_intensity_enabled: bool,
     default_background_color: slint::Color,
     color_picker_color: slint::Color,
     color_picker_visible: bool,
@@ -361,6 +387,8 @@ pub(crate) struct Models {
     cells: Rc<VecModel<CellView>>,
     dividers: Rc<VecModel<DividerView>>,
     templates: Rc<VecModel<TemplateView>>,
+    filter_sliders: Rc<VecModel<FilterSliderView>>,
+    preset_thumbs: Rc<VecModel<slint::Image>>,
     /// Names of the templates currently in `templates`.
     shown_templates: RefCell<Vec<String>>,
     /// Reused row buffers of the gesture fast path.
@@ -378,6 +406,8 @@ impl Models {
             cells: Rc::new(VecModel::default()),
             dividers: Rc::new(VecModel::default()),
             templates: Rc::new(VecModel::default()),
+            filter_sliders: Rc::new(VecModel::default()),
+            preset_thumbs: Rc::new(VecModel::default()),
             shown_templates: RefCell::new(Vec::new()),
             cell_rows: RefCell::new(Vec::new()),
             divider_rows: RefCell::new(Vec::new()),
@@ -392,6 +422,9 @@ impl Models {
         backend.set_cells(ModelRc::from(self.cells.clone()));
         backend.set_dividers(ModelRc::from(self.dividers.clone()));
         backend.set_templates(ModelRc::from(self.templates.clone()));
+        backend.set_filter_sliders(ModelRc::from(self.filter_sliders.clone()));
+        backend.set_preset_thumbs(ModelRc::from(self.preset_thumbs.clone()));
+        backend.set_max_filter_intensity(f32::from(FULL_INTENSITY));
         backend.set_app_version(env!("CARGO_PKG_VERSION").into());
         backend.set_app_license(env!("CARGO_PKG_LICENSE").into());
         backend.set_max_spacing(MAX_SPACING);
@@ -433,7 +466,13 @@ impl Models {
     pub(crate) fn snapshot(&self, state: &AppState) -> Snapshot {
         let (cells, dividers) = match &state.collage {
             Some(collage) => (
-                cell_views(collage, &state.images, state.canvas, state.swap_highlight()),
+                cell_views(
+                    collage,
+                    &state.images,
+                    state.canvas,
+                    state.swap_highlight(),
+                    state.comparing,
+                ),
                 divider_views(collage, state.canvas),
             ),
             None => (Vec::new(), Vec::new()),
@@ -447,6 +486,11 @@ impl Models {
         let style = state.collage.as_ref().map(Collage::style);
         let background = style.map_or(Rgba::WHITE, |s| s.background);
         let aspect = state.collage.as_ref().map(Collage::aspect);
+        let adjustments = state
+            .collage
+            .as_ref()
+            .map(Collage::adjustments)
+            .unwrap_or_default();
         Snapshot {
             screen: match state.screen {
                 crate::state::Screen::Start => Screen::Start,
@@ -485,6 +529,25 @@ impl Models {
             padding: style.map_or(0.0, |s| s.padding),
             corner_radius: style.map_or(0.0, |s| s.corner_radius),
             background_index: index_or_none(Some(crate::settings::preset_index(background))),
+            filter_sliders: filter_slider_views(adjustments),
+            filter_active: !adjustments.is_neutral(),
+            preset_thumbs: match state.images.preset_thumbnails() {
+                thumbs if thumbs.len() == Preset::ALL.len() => thumbs.to_vec(),
+                _ => vec![slint::Image::default(); Preset::ALL.len()],
+            },
+            active_preset: match state.filter_choice {
+                FilterChoice::Preset(p) => Preset::ALL
+                    .iter()
+                    .position(|&x| x == p)
+                    .and_then(|i| i32::try_from(i).ok())
+                    .unwrap_or(-1),
+                FilterChoice::Custom => -1,
+            },
+            filter_intensity: f32::from(state.filter_intensity),
+            filter_intensity_enabled: matches!(
+                state.filter_choice,
+                FilterChoice::Preset(p) if p != Preset::Original
+            ),
             default_background_color: to_slint_color(state.settings.background_color()),
             color_picker_color: to_slint_color(state.color_picker_color().unwrap_or(Rgba::WHITE)),
             color_picker_visible: state.color_picker.is_some(),
@@ -520,6 +583,7 @@ impl Models {
             &state.images,
             state.canvas,
             state.swap_highlight(),
+            state.comparing,
         );
         if matches!(state.gesture, Gesture::DraggingDivider { .. }) {
             divider_views_into(&mut dividers, collage, state.canvas);
@@ -561,6 +625,10 @@ impl Models {
         backend.set_padding(snapshot.padding);
         backend.set_corner_radius(snapshot.corner_radius);
         backend.set_background_index(snapshot.background_index);
+        backend.set_filter_active(snapshot.filter_active);
+        backend.set_active_preset(snapshot.active_preset);
+        backend.set_filter_intensity(snapshot.filter_intensity);
+        backend.set_filter_intensity_enabled(snapshot.filter_intensity_enabled);
         backend.set_default_background_color(snapshot.default_background_color);
         // The colour first, so the dialog never starts with the previous one.
         backend.set_color_picker_color(snapshot.color_picker_color);
@@ -579,6 +647,8 @@ impl Models {
         backend.set_canvas_height(snapshot.canvas_height);
         sync_model(&self.cells, snapshot.cells);
         sync_model(&self.dividers, snapshot.dividers);
+        sync_model(&self.filter_sliders, snapshot.filter_sliders);
+        sync_model(&self.preset_thumbs, snapshot.preset_thumbs);
         if let Some((names, views)) = snapshot.templates {
             self.templates.set_vec(views);
             *self.shown_templates.borrow_mut() = names;
@@ -872,7 +942,7 @@ mod tests {
         dense.set_style(max);
         let effective = dense.effective_style().corner_radius;
         assert!(effective < MAX_CORNER_RADIUS);
-        let views = cell_views(&dense, &store, canvas, SwapHighlight::default());
+        let views = cell_views(&dense, &store, canvas, SwapHighlight::default(), false);
         assert_eq!(views.len(), 36);
         for (view, placement) in views.iter().zip(dense.placements()) {
             let rect = rect_to_pixels(placement.rect, 400.0);
@@ -885,7 +955,7 @@ mod tests {
         let (store, metas) = store_with(9, (64, 48));
         let mut classic = Collage::new(&metas, &templates_for(9)[0]).unwrap();
         classic.set_style(max);
-        let views = cell_views(&classic, &store, canvas, SwapHighlight::default());
+        let views = cell_views(&classic, &store, canvas, SwapHighlight::default(), false);
         for (view, placement) in views.iter().zip(classic.placements()) {
             let rect = rect_to_pixels(placement.rect, 400.0);
             let want = corner_radius_px(MAX_CORNER_RADIUS, rect, 400.0);
@@ -968,7 +1038,7 @@ mod tests {
         let (store, metas) = store_with(2, (200, 100));
         let collage = Collage::new(&metas, &templates_for(2)[0]).unwrap();
         let canvas = Size::new(400.0, 400.0);
-        let views = cell_views(&collage, &store, canvas, SwapHighlight::default());
+        let views = cell_views(&collage, &store, canvas, SwapHighlight::default(), false);
         assert_eq!(views.len(), 2);
         let placements = collage.placements();
         for (view, placement) in views.iter().zip(&placements) {
@@ -988,7 +1058,7 @@ mod tests {
             source: Some(CellId(0)),
             target: Some(CellId(2)),
         };
-        let views = cell_views(&collage, &store, Size::new(100.0, 100.0), highlight);
+        let views = cell_views(&collage, &store, Size::new(100.0, 100.0), highlight, false);
         let flags: Vec<(bool, bool)> = views
             .iter()
             .map(|v| (v.swap_source, v.swap_target))
@@ -1002,7 +1072,13 @@ mod tests {
     fn cell_views_with_unknown_canvas_have_zero_size_but_valid_clips() {
         let (store, metas) = store_with(1, (10, 10));
         let collage = Collage::new(&metas, &templates_for(1)[0]).unwrap();
-        let views = cell_views(&collage, &store, Size::default(), SwapHighlight::default());
+        let views = cell_views(
+            &collage,
+            &store,
+            Size::default(),
+            SwapHighlight::default(),
+            false,
+        );
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].width, 0.0);
         assert!(views[0].clip_width >= 1);
@@ -1018,7 +1094,8 @@ mod tests {
                 &collage,
                 &empty,
                 Size::new(100.0, 100.0),
-                SwapHighlight::default()
+                SwapHighlight::default(),
+                false,
             )
             .is_empty()
         );
@@ -1144,5 +1221,140 @@ mod tests {
         models.fill_gesture_rows(&state);
         assert!(!models.divider_rows.borrow().is_empty());
         assert!(models.dividers_dirty.get());
+    }
+
+    /// A collage of two images with distinct one-colour previews and the matching store.
+    fn coloured_store() -> (ImageStore, Collage) {
+        let mut store = ImageStore::default();
+        let metas: Vec<ImageMeta> = [(200, 80, 40), (40, 80, 200)]
+            .iter()
+            .map(|&(r, g, b)| {
+                let mut preview = SharedPixelBuffer::<Rgba8Pixel>::new(8, 8);
+                for pixel in preview.make_mut_slice() {
+                    *pixel = Rgba8Pixel { r, g, b, a: 255 };
+                }
+                store
+                    .insert(LoadedImage {
+                        path: "c.png".into(),
+                        width: 8,
+                        height: 8,
+                        preview,
+                    })
+                    .unwrap()
+            })
+            .collect();
+        let template = templates_for(2).remove(0);
+        (store, Collage::new(&metas, &template).unwrap())
+    }
+
+    #[test]
+    fn filter_cell_views_show_filtered_previews_unless_comparing() {
+        let (mut store, collage) = coloured_store();
+        let canvas = Size::new(100.0, 100.0);
+        let first = collage.cells().first().unwrap().image.id();
+        let (id, source) = store.next_to_filter(&[first], 1).unwrap();
+        let adjustments = Adjustments {
+            saturation: -100,
+            ..Adjustments::default()
+        };
+        let pixels = crate::images::filter_preview(&source, adjustments).unwrap();
+        assert!(store.set_filtered(id, 1, Some(slint::Image::from_rgba8(pixels))));
+
+        let shown = cell_views(&collage, &store, canvas, SwapHighlight::default(), false);
+        let compared = cell_views(&collage, &store, canvas, SwapHighlight::default(), true);
+        let preview = |id| store.get(id).unwrap().preview.clone();
+        let ids: Vec<_> = collage.cells().iter().map(|c| c.image.id()).collect();
+        assert!(shown[0].image != preview(ids[0]));
+        assert!(shown[1].image == preview(ids[1]));
+        assert!(compared[0].image == preview(ids[0]));
+        assert!(compared[1].image == preview(ids[1]));
+    }
+
+    #[test]
+    fn filter_slider_views_follow_the_adjustments() {
+        let adjustments = Adjustments {
+            saturation: -40,
+            ..Adjustments::default()
+        };
+        let views = filter_slider_views(adjustments);
+        assert_eq!(views.len(), 9);
+        let saturation = FilterSlider::ALL
+            .iter()
+            .position(|&s| s == FilterSlider::Saturation)
+            .unwrap();
+        assert_eq!(views[saturation].value, -40.0);
+        assert_eq!(views[saturation].minimum, -100.0);
+        assert_eq!(views[saturation].maximum, 100.0);
+        let fade = FilterSlider::ALL
+            .iter()
+            .position(|&s| s == FilterSlider::Fade)
+            .unwrap();
+        assert_eq!(views[fade].minimum, 0.0);
+        assert_eq!(views[fade].value, 0.0);
+    }
+
+    #[test]
+    fn filter_snapshot_reports_sliders_and_active_flag() {
+        let models = Models::new();
+        let empty = AppState::new();
+        let snapshot = models.snapshot(&empty);
+        assert_eq!(snapshot.filter_sliders.len(), 9);
+        assert!(snapshot.filter_sliders.iter().all(|s| s.value == 0.0));
+        assert!(!snapshot.filter_active);
+
+        let mut state = three_image_editor();
+        state.set_filter_slider(4, -70.0);
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.filter_active);
+        assert_eq!(snapshot.filter_sliders[4].value, -70.0);
+    }
+
+    #[test]
+    fn filter_preset_snapshot_marks_the_active_preset() {
+        let models = Models::new();
+        let mut state = three_image_editor();
+        let sepia = Preset::ALL
+            .iter()
+            .position(|&p| p == Preset::Sepia)
+            .unwrap();
+        state.select_filter_preset(i32::try_from(sepia).unwrap());
+        let snapshot = models.snapshot(&state);
+        assert_eq!(snapshot.preset_thumbs.len(), 8);
+        assert_eq!(snapshot.active_preset, i32::try_from(sepia).unwrap());
+        state.set_filter_slider(4, 10.0);
+        assert_eq!(models.snapshot(&state).active_preset, -1);
+    }
+
+    #[test]
+    fn filter_intensity_enabled_only_for_presets() {
+        let models = Models::new();
+        let mut state = three_image_editor();
+        assert!(!models.snapshot(&state).filter_intensity_enabled);
+        state.select_filter_preset(2);
+        state.set_filter_intensity(50.0);
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.filter_intensity_enabled);
+        assert_eq!(snapshot.filter_intensity, 50.0);
+        state.set_filter_slider(4, 10.0);
+        assert!(!models.snapshot(&state).filter_intensity_enabled);
+    }
+
+    #[test]
+    fn filter_thumbnails_reach_the_snapshot() {
+        let models = Models::new();
+        let mut state = three_image_editor();
+        assert!(
+            models
+                .snapshot(&state)
+                .preset_thumbs
+                .iter()
+                .all(|t| t.size().width == 0)
+        );
+        let (id, source) = state.images.thumbnail_source().unwrap();
+        let thumbs = crate::images::preset_thumbnails(&source).unwrap();
+        assert!(state.images.set_preset_thumbnails(id, thumbs));
+        let snapshot = models.snapshot(&state);
+        assert_eq!(snapshot.preset_thumbs.len(), Preset::ALL.len());
+        assert!(snapshot.preset_thumbs.iter().all(|t| t.size().width == 32));
     }
 }

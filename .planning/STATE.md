@@ -1,20 +1,20 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 8
-current_phase_name: More Than 9 Images
-current_plan: 1
-status: complete
-stopped_at: Phase 8 complete — all 8 phases done
-last_updated: "2026-11-15T12:00:00.000Z"
-last_activity: 2026-11-15
-last_activity_desc: Phase 8 approved by owner (cap 36); milestone 8 ticked; all milestones done
-state_head: ff11541208a5b6e669342453d41347f14e5b5d7b
+current_phase: 09
+current_phase_name: Filters and Adjustments
+current_plan: 9
+status: paused
+stopped_at: "Phase 9 paused before 09-09 (emulator blocked: /dev/kvm group 993); plans 09-01..09-08 done"
+last_updated: "2026-11-17T12:10:48.185Z"
+last_activity: 2026-11-17
+last_activity_desc: Phase 09 paused after plan 08 by owner request
+state_head: e674295a0fd758800a3713e6118f40588a1763de
 progress:
-  total_phases: 8
+  total_phases: 9
   completed_phases: 8
-  total_plans: 23
+  total_plans: 34
   completed_plans: 23
-  percent: 100
+  percent: 68
 ---
 
 # Project State
@@ -24,18 +24,18 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-13)
 
 **Core value:** A user can turn a handful of photos into one well-arranged collage image and get it into their gallery in a few taps.
-**Current focus:** Phase 8 - More Than 9 Images
+**Current focus:** Phase 09 — Filters and Adjustments
 
 ## Current Position
 
-Phase: 8 of 8 (More Than 9 Images)
-Current Plan: -
-Total Plans in Phase: 6
-Plan: 6 of 6 in current phase
-Status: All phases complete (1-8); milestone 8 approved by owner
-Last activity: 2026-11-15 — Phase 7: CLAUDE.md on cargo ndk + Gradle (emulator-5554 pinned, owner approved); agent files use the working Android clippy line.
+Phase: 09 (Filters and Adjustments) — PAUSED
+Current Plan: 9
+Total Plans in Phase: 11
+Plan: 9 of 11 (09-01..09-08 complete)
+Status: Paused by owner before 09-09; emulator needs /dev/kvm in group kvm (currently gid 993). Resume: /gsd-execute-phase 9 (build skippable, assets in android/build/smoke/p9-assets/). Code review pending in 09-10.
+Last activity: 2026-11-17 — Phase 09 paused after plan 08
 
-Progress: [██████████] 100% of planned plans
+Progress: [███████░░░] 68% of planned plans
 
 ## Performance Metrics
 
@@ -71,6 +71,10 @@ Progress: [██████████] 100% of planned plans
 | Phase 06 P03 | 8min | 3 tasks | 8 files |
 
 ## Accumulated Context
+
+### Roadmap Evolution
+
+- Phase 9 added: Filters and Adjustments (filter presets + brightness, contrast, saturation, tint, fade, warmth, ...)
 
 ### Decisions
 
@@ -119,6 +123,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-14T20:37:00.000Z
-Stopped at: Phase 8 context gathered
-Resume file: none
+Last session: 2026-11-17T06:29:42.748Z
+Stopped at: Phase 9 context gathered
+Resume file: .planning/phases/09-filters-and-adjustments/09-CONTEXT.md

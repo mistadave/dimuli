@@ -3,6 +3,7 @@
 use crate::MAX_IMAGES;
 use crate::crop::{CellTransform, source_crop};
 use crate::error::CoreError;
+use crate::filter::Adjustments;
 use crate::geometry::{Rect, Size, Vec2};
 use crate::layout::{CellId, Divider, DividerId, LayoutNode};
 use crate::templates::Template;
@@ -209,6 +210,7 @@ pub struct CellPlacement {
 pub struct Collage {
     aspect: AspectRatio,
     style: Style,
+    adjustments: Adjustments,
     layout: LayoutNode,
     /// Indexed by `CellId`.
     cells: Vec<Cell>,
@@ -222,6 +224,7 @@ impl Collage {
         Ok(Self {
             aspect: AspectRatio::default(),
             style: Style::default(),
+            adjustments: Adjustments::default(),
             layout: template.layout().clone(),
             cells: images
                 .iter()
@@ -241,6 +244,11 @@ impl Collage {
     /// Visual settings.
     pub fn style(&self) -> Style {
         self.style
+    }
+
+    /// Colour adjustments applied to every image (not to the background).
+    pub fn adjustments(&self) -> Adjustments {
+        self.adjustments
     }
 
     /// The layout tree.
@@ -266,6 +274,11 @@ impl Collage {
     /// Sets the style; out-of-range values are clamped.
     pub fn set_style(&mut self, style: Style) {
         self.style = style.sanitized();
+    }
+
+    /// Sets the colour adjustments; out-of-range values are clamped. Template and format changes keep them.
+    pub fn set_adjustments(&mut self, adjustments: Adjustments) {
+        self.adjustments = adjustments.sanitized();
     }
 
     /// Replaces the layout. Cells keep their images and framing.
@@ -471,6 +484,39 @@ mod tests {
     fn collage(sizes: &[(u32, u32)]) -> Collage {
         let imgs = images(sizes);
         Collage::new(&imgs, &templates_for(imgs.len())[0]).unwrap()
+    }
+
+    #[test]
+    fn new_collage_has_neutral_adjustments() {
+        assert!(collage(&[(4, 3)]).adjustments().is_neutral());
+    }
+
+    #[test]
+    fn set_adjustments_clamps_out_of_range_values() {
+        let mut c = collage(&[(4, 3)]);
+        c.set_adjustments(Adjustments {
+            brightness: 120,
+            fade: -5,
+            ..Adjustments::default()
+        });
+        assert_eq!(c.adjustments().brightness, 100);
+        assert_eq!(c.adjustments().fade, 0);
+    }
+
+    #[test]
+    fn adjustments_survive_template_and_aspect_changes() {
+        let mut c = collage(&[(4, 3), (3, 4)]);
+        let set = Adjustments {
+            saturation: -40,
+            warmth: 20,
+            ..Adjustments::default()
+        };
+        c.set_adjustments(set);
+        let templates = templates_for(2);
+        let other = templates.get(1).unwrap_or(&templates[0]);
+        c.apply_template(other).unwrap();
+        c.set_aspect(AspectRatio::Square);
+        assert_eq!(c.adjustments(), set);
     }
 
     #[test]

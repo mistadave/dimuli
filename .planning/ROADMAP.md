@@ -22,6 +22,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 6: Polish and v1 Acceptance** - Lifecycle, performance with large images, error messages, open review notes, real-device acceptance
 - [x] **Phase 7: Developer Docs for the Android Build** - Replace `cargo-apk` commands in `CLAUDE.md` with the `cargo ndk` + Gradle flow
 - [x] **Phase 8: More Than 9 Images** - Grid generator for counts above 9; raise `MAX_IMAGES` to 36 (D-06)
+- [ ] **Phase 9: Filters and Adjustments** - Filter presets plus manual adjustments (brightness, contrast, saturation, tint, fade, warmth, ...) in preview and export
 
 ## Phase Details
 
@@ -161,3 +162,48 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 6. Polish and v1 Acceptance | 8/8 | Complete | 2026-11-15 |
 | 7. Developer Docs for the Android Build | 1/1 | Complete | 2026-11-15 |
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
+
+### Phase 9: Filters and Adjustments
+
+**Goal:** Users can apply filter presets and fine-tune adjustments (brightness, contrast, saturation, colour/tint, fade, warmth, etc.) to the collage; the preview and the exported JPEG show the same result (docs/PLAN.md milestone 12; milestones 9-11 there were added outside GSD)
+**Requirements**: FILT-01, FILT-02, FILT-03, FILT-04, FILT-05, FILT-06
+**Success Criteria** (what must be TRUE):
+  1. In the editor the user switches "Stil | Filter", taps one of 8 presets (thumbnails from the first image), scales it with "Stärke" 0-100 % and fine-tunes 9 sliders; moving a slider shows "Benutzerdefiniert" and greys out "Stärke"; "Original" resets everything and a double tap resets one slider; the panel works in portrait and landscape
+  2. The preview follows a slider drag live without freezing the UI (filtering off the UI thread, newest values win), and holding "Vorher" shows the unfiltered collage
+  3. The exported JPEG shows the same filter as the preview, including "Klarheit" at any zoom (image-relative radius), while background, spacing and padding keep their colour; a neutral filter exports exactly as before
+  4. The filter survives template and format changes, is not saved, and every new collage starts at "Original"
+  5. On the emulator with 9 and 36 large photos peak memory with an active filter, compare and export stays below 1 GiB, and on a real device a finger double tap resets a slider
+**Depends on:** Phase 8
+**Plans:** 8/11 plans executed
+
+Plans:
+**Wave 1**
+- [x] 09-01-PLAN.md — Requirements FILT-01..06 with traceability, Phase 9 requirements line and success criteria, PROJECT.md scope, German milestone 12 in docs/PLAN.md
+- [x] 09-02-PLAN.md — Core: Adjustments on Collage (D-01, D-03), shared apply_adjustments colour pipeline (LUTs), export filters image cells only (D-02), nine-slider order and 8 presets with intensity scaling (D-04, D-05, D-07, D-08)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [x] 09-03-PLAN.md — Core: "Klarheit" as luma unsharp mask with image-relative radius DETAIL_SIGMA_REL (D-09), box blur, detail_px_for_crop in the export, scale-invariance tests
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [x] 09-04-PLAN.md — App: live filtered previews (one 'filter' job in flight, newest wins, stale dropped, D-14), unfiltered source kept, compare state (D-13), slider round trip and reset in the Backend
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [x] 09-05-PLAN.md — UI: "Stil | Filter" toggle, FilterPanel with nine bipolar sliders (portrait cap, landscape side panel, D-12), double-tap reset (D-11), press-and-hold "Vorher"
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [x] 09-06-PLAN.md — Presets strip with thumbnail slots (D-04, D-06), preset sets sliders, "Stärke", "Benutzerdefiniert" disables it, "Original" resets (D-07, D-10, D-11, D-15)
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [x] 09-07-PLAN.md — Preset thumbnails from the first image in a 'thumbnails' thread, once per collage, stale results dropped (D-06, D-14)
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [x] 09-08-PLAN.md — Owner tunes preset values and slider strengths on the desktop (checkpoint:decision), constants applied
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 09-09-PLAN.md — Emulator: 9 and 36 photos, preset convergence, live drag without ANR, compare, double tap, export, peak memory below 1 GiB
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [ ] 09-10-PLAN.md — Code review + critical fixes, full gates, docs record filters as built
+
+**Wave 10** *(blocked on Wave 9 completion)*
+- [ ] 09-11-PLAN.md — Owner check on desktop, phone or emulator; milestone 12 ticked

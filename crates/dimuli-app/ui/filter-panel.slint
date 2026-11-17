@@ -1,0 +1,54 @@
+import { Theme } from "theme.slint";
+import { Texts } from "texts.slint";
+import { Backend } from "backend.slint";
+import { SliderRow } from "slider-row.slint";
+import { PresetBar } from "preset-bar.slint";
+import { CompareButton } from "compare-button.slint";
+
+// Filter panel of the editor: compare row and the nine bipolar adjustment sliders.
+export component FilterPanel inherits Rectangle {
+    background: Theme.surface;
+
+    VerticalLayout {
+        padding: Theme.spacing-m;
+        spacing: Theme.spacing-s;
+
+        HorizontalLayout {
+            spacing: Theme.spacing-m;
+            Text {
+                text: Backend.active-preset >= 0 ? Texts.preset-names[Backend.active-preset] : Texts.custom-filter;
+                font-size: Theme.font-m;
+                color: Theme.on-surface;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            CompareButton {
+                enabled: Backend.filter-active;
+            }
+        }
+        PresetBar { }
+        SliderRow {
+            label: Texts.intensity;
+            label-width: Theme.filter-label-width;
+            value: Backend.filter-intensity;
+            maximum: Backend.max-filter-intensity;
+            enabled: Backend.filter-intensity-enabled;
+            changed(v) => {
+                Backend.filter-intensity-changed(v);
+            }
+        }
+        for slider[index] in Backend.filter-sliders: SliderRow {
+            label: Texts.filter-slider-labels[index];
+            label-width: Theme.filter-label-width;
+            value: slider.value;
+            minimum: slider.minimum;
+            maximum: slider.maximum;
+            changed(v) => {
+                Backend.filter-slider-changed(index, v);
+            }
+            reset => {
+                Backend.filter-slider-reset(index);
+            }
+        }
+    }
+}

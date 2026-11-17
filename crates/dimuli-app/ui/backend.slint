@@ -1,4 +1,4 @@
-import { Screen, MessageStyle, CellView, DividerView, TemplateView, LicenseEntry } from "types.slint";
+import { Screen, MessageStyle, CellView, DividerView, TemplateView, LicenseEntry, FilterSliderView } from "types.slint";
 
 // The only interface between the UI and Rust: properties flow in, callbacks flow out.
 export global Backend {
@@ -32,6 +32,18 @@ export global Backend {
     in property <float> max-corner-radius: 1.0;
     in property <[color]> background-presets;
     in property <int> background-index: -1;
+    // The nine filter sliders (value and range) in the order of `FilterSlider::ALL`.
+    in property <[FilterSliderView]> filter-sliders;
+    // The filter is not neutral; the compare button is enabled only then.
+    in property <bool> filter-active;
+    // One thumbnail per preset in the order of `Preset::ALL`.
+    in property <[image]> preset-thumbs;
+    // Index of the chosen preset; -1 = Benutzerdefiniert.
+    in property <int> active-preset: -1;
+    // Preset intensity in percent; only adjustable for a preset other than Original.
+    in property <float> filter-intensity: 100;
+    in property <bool> filter-intensity-enabled;
+    in property <float> max-filter-intensity: 100;
 
     // --- actions to Rust ---
     callback pick-images();
@@ -63,6 +75,14 @@ export global Backend {
     callback padding-changed(float);
     callback corner-radius-changed(float);
     callback background-selected(int);
+    // Index into the filter sliders (order of `FilterSlider::ALL`) and the new value in slider units.
+    callback filter-slider-changed(int, float);
+    // Double tap on a slider: sets only that slider back to neutral.
+    callback filter-slider-reset(int);
+    callback preset-selected(int);
+    callback filter-intensity-changed(float);
+    // true while the compare button is held (cells show the unfiltered images), false on release.
+    callback compare-changed(bool);
 
     // Current app defaults (indices into the preset lists; -1 = none).
     in property <int> default-aspect-index: -1;

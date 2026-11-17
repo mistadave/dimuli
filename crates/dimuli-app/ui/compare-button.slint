@@ -1,0 +1,41 @@
+import { Theme } from "theme.slint";
+import { Texts } from "texts.slint";
+import { Backend } from "backend.slint";
+
+// Press-and-hold before/after button (D-13): held shows the unfiltered collage, release shows the filter again.
+// Rust also ends a stuck compare on export, back and filter changes.
+export component CompareButton inherits Rectangle {
+    in property <bool> enabled: true;
+
+    min-width: 64px;
+    min-height: Theme.compact-button-height;
+    max-height: Theme.compact-button-height;
+    border-radius: Theme.radius-s;
+    background: !root.enabled ? Theme.surface : (area.pressed ? Theme.primary : Theme.surface-raised);
+
+    label := Text {
+        x: Theme.spacing-s;
+        width: parent.width - 2 * Theme.spacing-s;
+        height: parent.height;
+        text: Texts.compare;
+        overflow: elide;
+        font-size: Theme.font-s;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: !root.enabled ? Theme.disabled : area.pressed ? Theme.on-primary : Theme.on-surface;
+    }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                Backend.compare-changed(true);
+            }
+            if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                Backend.compare-changed(false);
+            }
+        }
+    }
+
+    preferred-width: label.preferred-width + 2 * Theme.spacing-s;
+}

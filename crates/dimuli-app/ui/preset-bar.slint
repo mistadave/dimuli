@@ -1,0 +1,50 @@
+import { Theme } from "theme.slint";
+import { Texts } from "texts.slint";
+import { Backend } from "backend.slint";
+
+// Horizontal strip of the filter presets: a square thumbnail with the name below, like the template bar.
+export component PresetBar inherits Rectangle {
+    height: Theme.preset-thumb + Theme.font-s + 4 * Theme.spacing-s + Theme.border-medium * 2;
+    background: Theme.surface;
+
+    Flickable {
+        content-width: row.preferred-width;
+        row := HorizontalLayout {
+            padding: Theme.spacing-s;
+            spacing: Theme.spacing-s;
+            for thumb[index] in Backend.preset-thumbs: Rectangle {
+                width: Theme.preset-thumb + 2 * Theme.border-medium;
+                min-height: Theme.touch-target;
+
+                VerticalLayout {
+                    spacing: Theme.spacing-s;
+                    Rectangle {
+                        height: Theme.preset-thumb + 2 * Theme.border-medium;
+                        border-radius: Theme.radius-s;
+                        background: Theme.surface-raised;
+                        clip: true;
+                        border-width: Theme.border-medium;
+                        border-color: index == Backend.active-preset ? Theme.primary : transparent;
+                        Image {
+                            source: thumb;
+                            image-fit: cover;
+                        }
+                    }
+                    Text {
+                        text: Texts.preset-names[index];
+                        font-size: Theme.font-s;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                        color: index == Backend.active-preset ? Theme.primary : Theme.on-surface;
+                    }
+                }
+
+                TouchArea {
+                    clicked => {
+                        Backend.preset-selected(index);
+                    }
+                }
+            }
+        }
+    }
+}

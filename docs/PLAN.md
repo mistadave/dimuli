@@ -109,6 +109,7 @@ Was daraus folgt:
   (Außenrand unverändert 1 %).
 - [ ] 10. **Veröffentlichung im Google Play Store (optional):** eigener Plan in [`STORE_PLAN.md`](STORE_PLAN.md).
 - [x] 11. **Einstellungen (Zahnrad):** App-Standardwerte (Format, Abstand, Rand, Ecken, Hintergrund, Export-Größe und -Qualität) auf eigenem Bildschirm vom Start aus (Zahnrad), pro Installation gespeichert (`settings.txt`); Info-Bildschirm jetzt über die Einstellungen.
+- [ ] 12. **Filter und Anpassungen:** Filtervorlagen (8 Presets, Stärke 0–100 %) und Regler (Helligkeit, Kontrast, Lichter, Schatten, Sättigung, Wärme, Tönung, Verblassen, Klarheit) für die ganze Collage; nur Bildpixel, Hintergrund und Abstände bleiben. Eine gemeinsame Filterfunktion in `collage-core` für Vorschau und Export, Klarheit mit bildrelativem Radius. Vorschau live in kurzlebigen Hintergrund-Threads, Vorher/Nachher per Gedrückthalten; der Filter wird nicht gespeichert, jede neue Collage beginnt mit „Original“.
 
 ## Wichtige Abhängigkeiten
 `slint` (+ `slint-build`), `image`, `tiny-skia`, `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.

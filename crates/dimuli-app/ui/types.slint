@@ -47,3 +47,10 @@ export struct LicenseEntry {
     packages: string,
     text: string,
 }
+
+// One filter slider in slider units; the entries follow the order of `FilterSlider::ALL` in Rust.
+export struct FilterSliderView {
+    value: float,
+    minimum: float,
+    maximum: float,
+}

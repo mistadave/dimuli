@@ -16,7 +16,10 @@ use slint::ComponentHandle;
 use crate::images;
 use crate::platform::{Platform, PlatformEvent};
 use crate::settings;
-use crate::state::{AppState, BackOutcome, Busy, ExportAction, ExportJob, Screen};
+use crate::state::{
+    AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult, Screen,
+    ThumbnailJob, ThumbnailResult,
+};
 use crate::ui::{AppWindow, Backend, Theme};
 use crate::view::Models;
 
@@ -153,6 +156,16 @@ impl Controller {
             .update(|s| s.set_corner_radius(v)));
         on!(on_background_selected, |c, i| c
             .update(|s| s.select_background(i)));
+        on!(on_filter_slider_changed, |c, index, value| c
+            .update(|s| s.set_filter_slider(index, value)));
+        on!(on_filter_slider_reset, |c, index| c
+            .update(|s| s.reset_filter_slider(index)));
+        on!(on_preset_selected, |c, index| c
+            .update(|s| s.select_filter_preset(index)));
+        on!(on_filter_intensity_changed, |c, value| c
+            .update(|s| s.set_filter_intensity(value)));
+        on!(on_compare_changed, |c, held| c
+            .update(|s| s.set_comparing(held)));
 
         on!(on_default_aspect_selected, |c, i| c
             .change_settings(|s| s.set_default_aspect(i)));
@@ -190,10 +203,61 @@ impl Controller {
             .change_settings(AppState::reset_settings_to_factory));
     }
 
-    /// Applies one state transition and refreshes the UI.
+    /// Applies one state transition and refreshes the UI. A transition that changed the adjustments starts
+    /// the re-filter afterwards; the check is a cheap no-op when the filter is neutral, finished or a job runs.
     fn update(&self, transition: impl FnOnce(&mut AppState)) {
         transition(&mut self.state.borrow_mut());
         self.refresh();
+        self.schedule_filter();
+        self.schedule_thumbnails();
+    }
+
+    /// Starts the next filter job, if there is one: one image per short-lived thread, one thread at a time.
+    /// Its result comes back through [`Controller::finish_filter`], which schedules the next image.
+    fn schedule_filter(&self) {
+        // The borrow ends with this statement; the spawn below runs without it.
+        let job = self.state.borrow_mut().begin_filter();
+        let Some(job) = job else {
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("filter".into())
+            .spawn(move || {
+                let result = filter_job(job);
+                post(move |controller| controller.finish_filter(result));
+            });
+        if let Err(error) = spawned {
+            log::error!("cannot start filter thread: {error}");
+            self.state.borrow_mut().filter_spawn_failed();
+        }
+    }
+
+    fn finish_filter(&self, result: FilterResult) {
+        self.update(|s| s.finish_filter(result));
+    }
+
+    /// Starts the preset thumbnail job of the collage, if it is due: one short-lived thread, once per collage.
+    /// Its result comes back through [`Controller::finish_thumbnails`].
+    fn schedule_thumbnails(&self) {
+        // The borrow ends with this statement; the spawn below runs without it.
+        let job = self.state.borrow_mut().begin_thumbnails();
+        let Some(job) = job else {
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("thumbnails".into())
+            .spawn(move || {
+                let result = thumbnail_job(job);
+                post(move |controller| controller.finish_thumbnails(result));
+            });
+        if let Err(error) = spawned {
+            log::error!("cannot start thumbnails thread: {error}");
+            self.state.borrow_mut().thumbnail_spawn_failed();
+        }
+    }
+
+    fn finish_thumbnails(&self, result: ThumbnailResult) {
+        self.update(|s| s.finish_thumbnails(result));
     }
 
     /// Applies a settings change from a button and saves it at once.
@@ -422,4 +486,29 @@ fn render_job(job: &ExportJob) -> Result<Vec<u8>, CoreError> {
         render(&job.collage, &job.sources, job.options)
     }))
     .unwrap_or_else(|_| Err(CoreError::Encode("renderer panicked".to_owned())))
+}
+
+/// Filters one preview on the filter thread. A panic becomes an error, so the in-flight flag always ends.
+fn filter_job(job: FilterJob) -> FilterResult {
+    let pixels = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        images::filter_preview(&job.source, job.adjustments)
+    }))
+    .unwrap_or_else(|_| Err(CoreError::Encode("filter panicked".to_owned())));
+    FilterResult {
+        seq: job.seq,
+        image: job.image,
+        pixels,
+    }
+}
+
+/// Renders the preset thumbnails on the thumbnails thread. A panic becomes an error, so the in-flight flag
+/// always ends.
+fn thumbnail_job(job: ThumbnailJob) -> ThumbnailResult {
+    let thumbs =
+        std::panic::catch_unwind(AssertUnwindSafe(|| images::preset_thumbnails(&job.source)))
+            .unwrap_or_else(|_| Err(CoreError::Encode("thumbnails panicked".to_owned())));
+    ThumbnailResult {
+        image: job.image,
+        thumbs,
+    }
 }

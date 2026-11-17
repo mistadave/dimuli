@@ -1,5 +1,6 @@
 //! Export renderer: decodes the images, crops them with [`crate::source_crop`] (via
-//! [`Collage::placements`], exactly like the preview), composes the collage and encodes it as JPEG.
+//! [`Collage::placements`], exactly like the preview), filters the cells with the collage's adjustments before
+//! blending them (the background stays untouched), composes the collage and encodes it as JPEG.
 
 use std::path::PathBuf;
 
@@ -11,6 +12,7 @@ use image::{DynamicImage, Rgb, RgbImage, RgbaImage};
 use crate::collage::{Collage, ImageId, Rgba};
 use crate::decode::decode_unoriented;
 use crate::error::CoreError;
+use crate::filter::{FilterLuts, apply_adjustments, detail_px_for_crop};
 use crate::geometry::Rect;
 
 /// Default length of the longer edge of the exported image in pixels.
@@ -89,6 +91,9 @@ pub(crate) fn compose(
     let scale_y = height as f32 / size.height;
     let radius_px = style.corner_radius * scale_x;
 
+    let adjustments = collage.adjustments();
+    let luts = (!adjustments.is_neutral()).then(|| FilterLuts::new(adjustments));
+
     for placement in collage.placements() {
         let source = sources
             .iter()
@@ -101,7 +106,12 @@ pub(crate) fn compose(
         // One image at a time. The image is decoded unoriented and consumed by `render_cell`, so the full-size
         // pixels are freed before the next image is decoded.
         let (image, orientation) = decode_unoriented(&source.path)?;
-        let cell = render_cell(image, orientation, placement.crop, x1 - x0, y1 - y0);
+        let mut cell = render_cell(image, orientation, placement.crop, x1 - x0, y1 - y0);
+        if let Some(luts) = &luts {
+            let (cw, ch) = (cell.width(), cell.height());
+            let detail = detail_px_for_crop(placement.crop, cw, ch);
+            apply_adjustments(&mut cell, cw, ch, luts, detail)?;
+        }
         blit_rounded(&mut canvas, &cell, x0, y0, radius_px);
     }
     Ok(canvas)
@@ -346,6 +356,7 @@ mod tests {
     use super::*;
     use crate::collage::{AspectRatio, ImageMeta, Style};
     use crate::crop::CellTransform;
+    use crate::filter::Adjustments;
     use crate::geometry::Vec2;
     use crate::layout::CellId;
     use crate::templates::templates_for;
@@ -447,6 +458,56 @@ mod tests {
             "{corner:?}"
         );
         assert_color(px(&canvas, 6, 32), RED);
+    }
+
+    #[test]
+    fn export_filter_applies_to_cells_and_keeps_the_background() {
+        let dir = temp_dir("filter");
+        let (mut collage, sources) = setup(&dir, &[solid(40, 30, RED), solid(30, 40, BLUE)]);
+        collage.set_style(style(0.05, 0.05, 0.0));
+        let grey = Adjustments {
+            saturation: -100,
+            ..Adjustments::default()
+        };
+        collage.set_adjustments(grey);
+        let canvas = compose(&collage, &sources, opts(64)).unwrap();
+        let placements = collage.placements();
+        for (p, color) in placements.iter().zip([RED, BLUE]) {
+            let [r, g, b] = at(&canvas, p.rect.center());
+            assert!(r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2, "{r} {g} {b}");
+            let mut expected = [color[0], color[1], color[2], 255];
+            apply_adjustments(&mut expected, 1, 1, &FilterLuts::new(grey), 1.0).unwrap();
+            for (a, e) in [r, g, b].iter().zip(expected) {
+                assert!(a.abs_diff(e) <= 1, "{a} vs {e}");
+            }
+        }
+        // Padding and gap keep the exact background colour (D-02).
+        assert_eq!(px(&canvas, 1, 1), BG_PX);
+        let (a, b) = (placements[0].rect, placements[1].rect);
+        let gap = Vec2::new((a.right() + b.x) / 2.0, (a.bottom() + b.y) / 2.0);
+        let probe = if a.right() < b.x {
+            Vec2::new(gap.x, a.center().y)
+        } else {
+            Vec2::new(a.center().x, gap.y)
+        };
+        assert_eq!(at(&canvas, probe), BG_PX);
+    }
+
+    #[test]
+    fn export_with_neutral_adjustments_skips_the_filter() {
+        let dir = temp_dir("filter-neutral");
+        let (mut collage, sources) = setup(&dir, &[solid(40, 30, RED), solid(30, 40, BLUE)]);
+        collage.set_style(style(0.05, 0.05, 0.0));
+        let before = compose(&collage, &sources, opts(64)).unwrap();
+        collage.set_adjustments(Adjustments {
+            contrast: 40,
+            ..Adjustments::default()
+        });
+        collage.set_adjustments(Adjustments::default());
+        let after = compose(&collage, &sources, opts(64)).unwrap();
+        // Exact on purpose: bit identity is the claim, the tolerance rule of CODING_GUIDELINES section 3
+        // does not apply.
+        assert_eq!(before.as_raw(), after.as_raw());
     }
 
     #[test]
@@ -899,6 +960,50 @@ mod tests {
                     assert_ne!(a, b, "exif {exif}: quadrants not distinct");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn export_clarity_adds_overshoot_at_a_zoomed_edge() {
+        let dir = temp_dir("clarity");
+        let img = RgbImage::from_fn(64, 64, |x, _| Rgb(if x < 32 { [60; 3] } else { [190; 3] }));
+        let (mut collage, sources) = setup(&dir, &[img]);
+        collage.set_aspect(AspectRatio::Square);
+        collage.set_style(style(0.0, 0.0, 0.0));
+        collage
+            .set_transform(CellId(0), CellTransform::new(5.0, Vec2::new(0.5, 0.5)))
+            .unwrap();
+        let plain = compose(&collage, &sources, opts(64)).unwrap();
+        collage.set_adjustments(Adjustments {
+            sharpness: 100,
+            ..Adjustments::default()
+        });
+        let sharp = compose(&collage, &sources, opts(64)).unwrap();
+        // Crop width 0.2 gives a detail of 320 px, so sigma is 1.6 px. The same edge without zoom has a detail
+        // of 64 px, sigma 0.32 px, so clarity is skipped there, which is what the preview shows at that size.
+        let diff = |x: u32| i32::from(px(&sharp, x, 32)[0]) - i32::from(px(&plain, x, 32)[0]);
+        let max = (33..=40).map(diff).max().unwrap();
+        let min = (24..=31).map(diff).min().unwrap();
+        assert!(max >= 3, "bright side overshoot {max}");
+        assert!(min <= -3, "dark side undershoot {min}");
+    }
+
+    #[test]
+    fn export_clarity_on_one_and_max_images_succeeds() {
+        let dir = temp_dir("clarity-max");
+        let sharp = Adjustments {
+            sharpness: 100,
+            ..Adjustments::default()
+        };
+        for count in [1, crate::MAX_IMAGES] {
+            let imgs: Vec<RgbImage> = (0..count).map(|_| solid(8, 6, RED)).collect();
+            let (mut collage, sources) = setup(&dir, &imgs);
+            collage.set_adjustments(sharp);
+            collage
+                .set_transform(CellId(0), CellTransform::new(5.0, Vec2::new(0.5, 0.5)))
+                .unwrap();
+            let canvas = compose(&collage, &sources, opts(64)).unwrap();
+            assert_eq!(canvas.width().max(canvas.height()), 64, "{count} images");
         }
     }
 }

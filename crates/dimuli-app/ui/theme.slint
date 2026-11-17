@@ -24,6 +24,8 @@ export global Theme {
 
     // Sizes (touch targets are at least 48px, see docs/CODING_GUIDELINES.md)
     out property <length> touch-target: 48px;
+    // Smaller height for the editor panel toggle and the compare button (owner request).
+    out property <length> compact-button-height: 36px;
     out property <length> template-thumb: 56px;
     out property <length> swatch: 40px;
     out property <length> handle-length: 32px;
@@ -36,6 +38,10 @@ export global Theme {
     out property <length> border-medium: 2px;
     out property <length> border-thick: 3px;
     out property <length> label-width: 80px;
+    out property <length> preset-thumb: 64px;
+    out property <length> filter-label-width: 96px;
+    // Portrait filter panel scrolls inside this height so the canvas keeps its space.
+    out property <length> filter-panel-max-height: 300px;
     out property <length> dialog-max-width: 360px;
     out property <length> about-height: 120px;
     out property <length> canvas-min-height: 120px;

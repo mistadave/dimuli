@@ -9,6 +9,7 @@ pub mod collage;
 pub mod crop;
 pub mod decode;
 pub mod error;
+pub mod filter;
 pub mod geometry;
 pub mod layout;
 pub mod render;
@@ -18,6 +19,10 @@ pub use collage::{AspectRatio, Cell, CellPlacement, Collage, ImageId, ImageMeta,
 pub use crop::{CellTransform, MAX_ZOOM, source_crop};
 pub use decode::{DECODE_MAX_PIXELS, decode_image, decode_unoriented};
 pub use error::CoreError;
+pub use filter::{
+    Adjustments, DETAIL_SIGMA_REL, FilterLuts, FilterSlider, Preset, SLIDER_MAX, apply_adjustments,
+    detail_px_for_crop,
+};
 pub use geometry::{Rect, Size, Vec2};
 pub use layout::{CellId, Divider, DividerId, LayoutNode, MIN_CELL_SIZE, SplitDir};
 pub use render::{EXPORT_LONG_EDGE, ExportOptions, ImageSource, render};

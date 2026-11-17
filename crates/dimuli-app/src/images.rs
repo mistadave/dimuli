@@ -8,10 +8,15 @@ use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 
+use collage_core::Preset;
 use collage_core::decode::decode_unoriented;
-use collage_core::{Collage, CoreError, ImageId, ImageMeta, ImageSource};
+use collage_core::{
+    Adjustments, Collage, CoreError, FilterLuts, ImageId, ImageMeta, ImageSource, apply_adjustments,
+};
 use image::DynamicImage;
+use image::imageops::{self, FilterType};
 use image::metadata::Orientation;
+use image::{ImageBuffer, Rgba};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 /// Longest edge of a preview in pixels; limits memory used by the UI.
@@ -175,9 +180,92 @@ where
 pub(crate) struct StoredImage {
     /// The original file, used by the export.
     pub(crate) path: PathBuf,
+    /// The unfiltered preview (what compare shows).
     pub(crate) preview: Image,
+    /// The same pixels as `preview` (shared allocation, no copy): the source of every re-filter.
+    source: SharedPixelBuffer<Rgba8Pixel>,
+    /// The filtered preview; present only while the filter is active.
+    filtered: Option<Image>,
+    /// Filter sequence number of the last finished job of this image, successful or failed.
+    filtered_seq: Option<u64>,
     /// Size of `preview` in pixels (differs from `meta` when the original was downscaled).
     pub(crate) preview_size: (u32, u32),
+}
+
+impl StoredImage {
+    /// The image a cell shows: the filtered preview if there is one, unless `comparing` asks for the original.
+    pub(crate) fn shown(&self, comparing: bool) -> &Image {
+        match &self.filtered {
+            Some(filtered) if !comparing => filtered,
+            _ => &self.preview,
+        }
+    }
+}
+
+/// Applies `adjustments` to a copy of `source`; the source itself stays untouched.
+///
+/// Runs on a worker thread. A preview shows the whole image, so its detail scale for the clarity radius is
+/// its short edge, like the export's whole-image cell (D-09). Colour filtering after the resize is the same
+/// code the export runs per cell ([`apply_adjustments`]).
+pub(crate) fn filter_preview(
+    source: &SharedPixelBuffer<Rgba8Pixel>,
+    adjustments: Adjustments,
+) -> Result<SharedPixelBuffer<Rgba8Pixel>, CoreError> {
+    // The store still holds the source, so writing through `make_mut_bytes` copies the pixels first.
+    let mut buffer = source.clone();
+    let (width, height) = (buffer.width(), buffer.height());
+    apply_adjustments(
+        buffer.make_mut_bytes(),
+        width,
+        height,
+        &FilterLuts::new(adjustments),
+        width.min(height) as f32,
+    )?;
+    Ok(buffer)
+}
+
+/// Longest edge of a preset thumbnail in pixels: `Theme.preset-thumb` is 64 logical px, at about 2.6 device
+/// pixels per logical pixel.
+pub(crate) const PRESET_THUMB_PX: u32 = 168;
+
+/// Renders every preset at full strength on the centred square of `source`, in the order of
+/// [`Preset::ALL`]. The square is shrunk to at most [`PRESET_THUMB_PX`] first.
+///
+/// Worker thread only. Each preset is only slider values, so the pixels come from the same
+/// [`apply_adjustments`] as preview and export (D-05). The detail scale is the thumbnail edge, so clarity
+/// stays below its minimum sigma and is skipped at this size.
+pub(crate) fn preset_thumbnails(
+    source: &SharedPixelBuffer<Rgba8Pixel>,
+) -> Result<Vec<SharedPixelBuffer<Rgba8Pixel>>, CoreError> {
+    let (width, height) = (source.width(), source.height());
+    let invalid = || CoreError::InvalidImageSize { width, height };
+    let view = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(width, height, source.as_bytes())
+        .ok_or_else(invalid)?;
+    let side = width.min(height);
+    if side == 0 {
+        return Err(invalid());
+    }
+    let edge = side.min(PRESET_THUMB_PX);
+    let square = imageops::crop_imm(&view, (width - side) / 2, (height - side) / 2, side, side);
+    let base = imageops::resize(&*square, edge, edge, FilterType::Triangle);
+
+    Preset::ALL
+        .iter()
+        .map(|preset| {
+            let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(edge, edge);
+            for (dst, &src) in buffer.make_mut_bytes().iter_mut().zip(base.as_raw()) {
+                *dst = src;
+            }
+            apply_adjustments(
+                buffer.make_mut_bytes(),
+                edge,
+                edge,
+                &FilterLuts::new(preset.adjustments()),
+                edge as f32,
+            )?;
+            Ok(buffer)
+        })
+        .collect()
 }
 
 /// All images of the current session, by id.
@@ -185,6 +273,8 @@ pub(crate) struct StoredImage {
 pub(crate) struct ImageStore {
     images: HashMap<ImageId, StoredImage>,
     next_id: u32,
+    /// Thumbnails of every preset, rendered from the image with this id.
+    preset_thumbs: Option<(ImageId, Vec<Image>)>,
 }
 
 impl ImageStore {
@@ -197,11 +287,15 @@ impl ImageStore {
         let preview_size = (loaded.preview.width(), loaded.preview.height());
         log::debug!("loaded {} as {id:?}", loaded.path.display());
         let path = loaded.path;
+        let source = loaded.preview.clone();
         self.images.insert(
             id,
             StoredImage {
                 path,
                 preview: Image::from_rgba8(loaded.preview),
+                source,
+                filtered: None,
+                filtered_seq: None,
                 preview_size,
             },
         );
@@ -228,6 +322,74 @@ impl ImageStore {
             .collect()
     }
 
+    /// The first image of `order` that is stored and not yet filtered for `seq`, with its unfiltered pixels.
+    pub(crate) fn next_to_filter(
+        &self,
+        order: &[ImageId],
+        seq: u64,
+    ) -> Option<(ImageId, SharedPixelBuffer<Rgba8Pixel>)> {
+        order.iter().find_map(|&id| {
+            let stored = self.images.get(&id)?;
+            (stored.filtered_seq != Some(seq)).then(|| (id, stored.source.clone()))
+        })
+    }
+
+    /// Stores the result of a filter job (`None`: the job failed, the image stays unfiltered). Ignored, and
+    /// `false`, for an unknown id or a `seq` that is not newer than the stored one.
+    pub(crate) fn set_filtered(&mut self, id: ImageId, seq: u64, image: Option<Image>) -> bool {
+        let Some(stored) = self.images.get_mut(&id) else {
+            return false;
+        };
+        if stored
+            .filtered_seq
+            .is_some_and(|stored_seq| seq <= stored_seq)
+        {
+            return false;
+        }
+        stored.filtered = image;
+        stored.filtered_seq = Some(seq);
+        true
+    }
+
+    /// Drops every filtered preview (the filter became neutral).
+    pub(crate) fn clear_filtered(&mut self) {
+        for stored in self.images.values_mut() {
+            stored.filtered = None;
+            stored.filtered_seq = None;
+        }
+    }
+
+    /// The first picked image (lowest id, stable under cell swaps) with its unfiltered pixels: the source of the
+    /// preset thumbnails. The buffer shares its pixels with the store.
+    pub(crate) fn thumbnail_source(&self) -> Option<(ImageId, SharedPixelBuffer<Rgba8Pixel>)> {
+        self.images
+            .iter()
+            .min_by_key(|(id, _)| id.0)
+            .map(|(&id, stored)| (id, stored.source.clone()))
+    }
+
+    /// Installs the preset thumbnails rendered from `source`. Only while `source` is still stored (ids are
+    /// never reused, so a result of a discarded collage cannot match); returns whether it did.
+    pub(crate) fn set_preset_thumbnails(
+        &mut self,
+        source: ImageId,
+        thumbs: Vec<SharedPixelBuffer<Rgba8Pixel>>,
+    ) -> bool {
+        if !self.images.contains_key(&source) {
+            return false;
+        }
+        let images = thumbs.into_iter().map(Image::from_rgba8).collect();
+        self.preset_thumbs = Some((source, images));
+        true
+    }
+
+    /// The preset thumbnails in the order of [`Preset::ALL`]; empty until they are installed.
+    pub(crate) fn preset_thumbnails(&self) -> &[Image] {
+        self.preset_thumbs
+            .as_ref()
+            .map_or(&[], |(_, thumbs)| thumbs.as_slice())
+    }
+
     /// Number of stored images.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -237,6 +399,7 @@ impl ImageStore {
     /// Forgets all images (back to the start screen).
     pub(crate) fn clear(&mut self) {
         self.images.clear();
+        self.preset_thumbs = None;
     }
 }
 
@@ -646,5 +809,244 @@ mod tests {
         store.clear();
         assert_eq!(store.len(), 0);
         assert!(store.get(a.id()).is_none());
+    }
+
+    /// A 4x4 buffer of one opaque colour.
+    fn flat_buffer(rgb: (u8, u8, u8)) -> SharedPixelBuffer<Rgba8Pixel> {
+        let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(4, 4);
+        for pixel in buffer.make_mut_slice() {
+            *pixel = Rgba8Pixel {
+                r: rgb.0,
+                g: rgb.1,
+                b: rgb.2,
+                a: 255,
+            };
+        }
+        buffer
+    }
+
+    fn saturation(value: i8) -> Adjustments {
+        Adjustments {
+            saturation: value,
+            ..Adjustments::default()
+        }
+    }
+
+    #[test]
+    fn filter_preview_leaves_source_untouched() {
+        let source = flat_buffer((200, 80, 40));
+        let mut store = ImageStore::default();
+        let id = store
+            .insert(LoadedImage {
+                path: "a.png".into(),
+                width: 4,
+                height: 4,
+                preview: source.clone(),
+            })
+            .unwrap()
+            .id();
+        let before = source.as_bytes().to_vec();
+
+        let filtered = filter_preview(&source, saturation(-100)).unwrap();
+
+        assert_eq!((filtered.width(), filtered.height()), (4, 4));
+        assert_ne!(filtered.as_bytes(), before.as_slice());
+        assert_eq!(source.as_bytes(), before.as_slice());
+        // The store's unfiltered preview shares the source and is unchanged as well.
+        let preview = store.get(id).unwrap().preview.to_rgba8().unwrap();
+        assert_eq!(preview.as_bytes(), before.as_slice());
+    }
+
+    #[test]
+    fn filter_preview_of_neutral_adjustments_keeps_pixels() {
+        let source = flat_buffer((10, 20, 30));
+        let same = filter_preview(&source, Adjustments::default()).unwrap();
+        assert_eq!(same.as_bytes(), source.as_bytes());
+    }
+
+    #[test]
+    fn filter_store_follows_the_sequence_rules() {
+        let mut store = ImageStore::default();
+        let id = store
+            .insert(LoadedImage {
+                path: "a.png".into(),
+                width: 4,
+                height: 4,
+                preview: flat_buffer((1, 2, 3)),
+            })
+            .unwrap()
+            .id();
+        let image = Image::from_rgba8(flat_buffer((9, 9, 9)));
+        assert!(store.next_to_filter(&[id], 3).is_some());
+        assert!(store.set_filtered(id, 3, Some(image.clone())));
+        assert!(store.next_to_filter(&[id], 3).is_none());
+        assert!(store.next_to_filter(&[id], 4).is_some());
+        // Not newer: ignored. Unknown id: ignored.
+        assert!(!store.set_filtered(id, 3, None));
+        assert!(!store.set_filtered(id, 2, None));
+        assert!(!store.set_filtered(ImageId(99), 5, None));
+        assert!(store.get(id).unwrap().shown(false) == &image);
+        assert!(store.get(id).unwrap().shown(true) == &store.get(id).unwrap().preview);
+        store.clear_filtered();
+        assert!(store.next_to_filter(&[id], 3).is_some());
+        assert!(store.get(id).unwrap().shown(false) == &store.get(id).unwrap().preview);
+    }
+
+    #[test]
+    fn filter_preview_matches_export() {
+        use collage_core::{AspectRatio, ExportOptions, Style, render, templates_for};
+
+        let dir = temp_dir("filter-export");
+        let path = dir.join("gradient.png");
+        ImageBuffer::from_fn(48, 48, |x, y| {
+            Rgb([(x * 5) as u8, (y * 5) as u8, (60 + x + y) as u8])
+        })
+        .save(&path)
+        .unwrap();
+        let adjustments = Adjustments {
+            saturation: -60,
+            brightness: 40,
+            ..Adjustments::default()
+        };
+
+        // Preview side: no downscale at 48 px, so the preview is the decoded image.
+        let loaded = load_image(&path, PREVIEW_MAX_EDGE).unwrap();
+        let unfiltered = loaded.preview.clone();
+        let filtered = filter_preview(&unfiltered, adjustments).unwrap();
+
+        // Export side: a one-image square collage without padding at the same size.
+        let mut store = ImageStore::default();
+        let meta = store.insert(loaded).unwrap();
+        let template = templates_for(1).remove(0);
+        let mut collage = Collage::new(&[meta], &template).unwrap();
+        collage.set_aspect(AspectRatio::Square);
+        collage.set_style(Style {
+            spacing: 0.0,
+            padding: 0.0,
+            corner_radius: 0.0,
+            background: collage_core::Rgba::WHITE,
+        });
+        collage.set_adjustments(adjustments);
+        let jpeg = render(
+            &collage,
+            &store.sources(&collage),
+            ExportOptions {
+                long_edge: 48,
+                jpeg_quality: 100,
+            },
+        )
+        .unwrap();
+        let exported = image::load_from_memory(&jpeg).unwrap().to_rgba8();
+        assert_eq!((exported.width(), exported.height()), (48, 48));
+
+        // JPEG (even at quality 100) and chroma handling allow a few levels of difference; 6 is the
+        // tolerance. The unfiltered preview must be far away (>= 20 levels somewhere), which proves the
+        // filter really ran on both sides.
+        let mut worst_filtered = 0i32;
+        let mut worst_unfiltered = 0i32;
+        for y in [12u32, 24, 36] {
+            for x in [12u32, 24, 36] {
+                let index = (y * 48 + x) as usize;
+                let export = exported.get_pixel(x, y).0;
+                let filtered_px = filtered.as_slice().get(index).unwrap();
+                let plain_px = unfiltered.as_slice().get(index).unwrap();
+                let diff = |p: &Rgba8Pixel| {
+                    [(p.r, export[0]), (p.g, export[1]), (p.b, export[2])]
+                        .iter()
+                        .map(|&(a, b)| (i32::from(a) - i32::from(b)).abs())
+                        .max()
+                        .unwrap()
+                };
+                worst_filtered = worst_filtered.max(diff(filtered_px));
+                worst_unfiltered = worst_unfiltered.max(diff(plain_px));
+            }
+        }
+        eprintln!("preview/export max difference: {worst_filtered}");
+        assert!(
+            worst_filtered <= 6,
+            "preview differs from export by {worst_filtered}"
+        );
+        assert!(
+            worst_unfiltered >= 20,
+            "unfiltered differs only by {worst_unfiltered}"
+        );
+    }
+
+    fn coloured_buffer(width: u32, height: u32) -> SharedPixelBuffer<Rgba8Pixel> {
+        let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+        for (i, pixel) in buffer.make_mut_slice().iter_mut().enumerate() {
+            let x = (i as u32 % width) as u8;
+            *pixel = Rgba8Pixel {
+                r: x.wrapping_mul(5),
+                g: 120,
+                b: 255 - x.wrapping_mul(3),
+                a: 255,
+            };
+        }
+        buffer
+    }
+
+    fn loaded(width: u32, height: u32) -> LoadedImage {
+        LoadedImage {
+            path: "t.png".into(),
+            width,
+            height,
+            preview: coloured_buffer(width, height),
+        }
+    }
+
+    #[test]
+    fn filter_thumbnails_are_square_and_one_per_preset() {
+        let source = coloured_buffer(40, 20);
+        let thumbs = preset_thumbnails(&source).unwrap();
+        assert_eq!(thumbs.len(), Preset::ALL.len());
+        assert!(thumbs.iter().all(|t| (t.width(), t.height()) == (20, 20)));
+
+        // Original is the centred 20x20 cut.
+        let original = thumbs.first().unwrap();
+        for y in 0..20usize {
+            for x in 0..20usize {
+                let expected = source.as_slice().get(y * 40 + x + 10).copied().unwrap();
+                assert_eq!(
+                    original.as_slice().get(y * 20 + x).copied().unwrap(),
+                    expected
+                );
+            }
+        }
+
+        let bw = Preset::ALL
+            .iter()
+            .position(|&p| p == Preset::BlackAndWhite)
+            .unwrap();
+        for pixel in thumbs.get(bw).unwrap().as_slice() {
+            let max = pixel.r.max(pixel.g).max(pixel.b);
+            let min = pixel.r.min(pixel.g).min(pixel.b);
+            assert!(max - min <= 2, "{pixel:?}");
+        }
+    }
+
+    #[test]
+    fn filter_thumbnails_of_large_images_are_capped() {
+        let thumbs = preset_thumbnails(&coloured_buffer(300, 200)).unwrap();
+        assert_eq!(thumbs.len(), Preset::ALL.len());
+        assert!(
+            thumbs
+                .iter()
+                .all(|t| (t.width(), t.height()) == (PRESET_THUMB_PX, PRESET_THUMB_PX))
+        );
+    }
+
+    #[test]
+    fn filter_thumbnails_are_dropped_with_their_source() {
+        let mut store = ImageStore::default();
+        assert!(store.insert(loaded(8, 8)).is_some());
+        let (id, source) = store.thumbnail_source().unwrap();
+        let thumbs = preset_thumbnails(&source).unwrap();
+        assert!(!store.set_preset_thumbnails(ImageId(99), thumbs.clone()));
+        assert!(store.preset_thumbnails().is_empty());
+        assert!(store.set_preset_thumbnails(id, thumbs));
+        assert_eq!(store.preset_thumbnails().len(), Preset::ALL.len());
+        store.clear();
+        assert!(store.preset_thumbnails().is_empty());
     }
 }

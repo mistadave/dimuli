@@ -75,6 +75,19 @@ Committed follow-up work from `docs/PLAN.md` milestone 8. Out of scope for the v
 - [x] **MANY-02**: The fixed `MAX_IMAGES` limit of 9 is raised to 36 (D-06, 6x6 grid; cells simply get smaller): picking and loading accept more than 9 images (up to 36) and the "too many images" hint no longer appears for selections up to 36
 - [x] **MANY-03**: Memory use and usability with many images are verified in the emulator (loading, dividers, pan/zoom, swap and export remain operable and stable)
 
+## Post-v1 Requirements (committed, Phase 9)
+
+Moved from v2 by the Phase 9 discussion on 2026-11-17; committed follow-up work beyond the v1 success metric.
+
+### Filters
+
+- [ ] **FILT-01**: Filters and adjustments apply to the whole collage with one filter state for all images (D-01) and only to image pixels; background, spacing and padding keep their colour (D-02). `collage-core` stores the adjustments (9 integer sliders, neutral 0) on `Collage` like `Style`; they survive template and format changes and are reset only by "Original" or a new collage (D-03). One shared function applies them for preview and export; a neutral filter leaves the export bit-identical.
+- [ ] **FILT-02**: The clarity slider ("Klarheit") is a luma unsharp mask whose radius is a fixed fraction (`DETAIL_SIGMA_REL`) of the image's short edge at the resolution being filtered, so the preview (previews up to 2048 px) and the export look the same at any zoom (D-09); host tests prove scale invariance.
+- [ ] **FILT-03**: User can pick one of 8 presets (Original, Lebendig, Warm, Kühl, Vintage, Schwarzweiß, Sepia, Dramatisch) that are only sets of slider values (D-04, D-05), scale it with an intensity slider 0-100 % that visibly moves the sliders (D-07), and fine-tune 9 sliders (Helligkeit, Kontrast, Lichter, Schatten, Sättigung, Wärme, Tönung, Verblassen, Klarheit; D-08). Moving a slider switches to "Benutzerdefiniert" and disables the intensity slider (D-10); "Original" resets everything and a double tap resets one slider (D-11).
+- [ ] **FILT-04**: The preview updates live while a slider is dragged: filtered previews are computed off the UI thread, one image per short-lived job, the newest values win and stale results are dropped (D-14); the unfiltered previews stay as the source; filtered buffers exist only while the filter is not neutral; the filter is not persisted and every new collage starts at "Original" (D-15).
+- [ ] **FILT-05**: The editor has a "Stil | Filter" toggle; the filter panel shows the preset strip with thumbnails rendered from the first image (D-06), the intensity slider and the 9 sliders, and works in portrait (scrollable, below the canvas) and landscape (side panel) (D-12); holding "Vorher" shows the unfiltered previews (D-13).
+- [ ] **FILT-06**: Verified on the emulator with 9 and 36 large photos and on a real device: live slider drags keep the UI responsive, peak memory with an active filter, compare and export is recorded and stays below 1 GiB, a finger double tap resets a slider, and the exported JPEG matches the preview.
+
 ## v2 Requirements
 
 Deferred to a future release. Tracked but not in the current roadmap. The architecture does not block any of these.
@@ -87,7 +100,6 @@ Deferred to a future release. Tracked but not in the current roadmap. The archit
 ### Content
 
 - **TEXT-01**: User can add text and stickers to a collage
-- **FILT-01**: User can apply filters to images
 - **FREE-01**: User can arrange images free-form instead of in template cells
 
 ### Localization
@@ -149,13 +161,19 @@ Which phases cover which requirements. Phase N corresponds to `docs/PLAN.md` mil
 | MANY-01 | Phase 8 | Complete |
 | MANY-02 | Phase 8 | Complete |
 | MANY-03 | Phase 8 | Complete |
+| FILT-01 | Phase 9 | Pending |
+| FILT-02 | Phase 9 | Pending |
+| FILT-03 | Phase 9 | Pending |
+| FILT-04 | Phase 9 | Pending |
+| FILT-05 | Phase 9 | Pending |
+| FILT-06 | Phase 9 | Pending |
 
 **Coverage:**
-- v1 requirements: 35 total (20 complete, 15 pending)
-- Post-v1 committed requirements: 3 total (3 pending)
-- Mapped to phases: 38 of 38
+- v1 requirements: 35 total (35 complete)
+- Post-v1 committed requirements: 9 total (3 complete, 6 pending)
+- Mapped to phases: 44 of 44
 - Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-11-13*
-*Last updated: 2026-11-13 after initial roadmap creation (complete = delivered by PLAN.md milestones 1-4)*
+*Last updated: 2026-11-17 after Phase 9 planning (FILT-01..06 added)*

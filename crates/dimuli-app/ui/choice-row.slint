@@ -7,13 +7,15 @@ export component ChoiceRow inherits VerticalLayout {
     in property <[string]> labels;
     in property <int> selected: -1;
     in property <int> columns: 4;
+    in property <length> button-height: Theme.touch-target;
     callback choose(int);
 
     spacing: Theme.spacing-s;
     for row in Math.ceil(root.labels.length / root.columns): HorizontalLayout {
         spacing: Theme.spacing-s;
         for column in root.columns: Rectangle {
-            min-height: Theme.touch-target;
+            min-height: root.button-height;
+            max-height: root.button-height;
             if row * root.columns + column < root.labels.length: AppButton {
                 width: parent.width;
                 height: parent.height;

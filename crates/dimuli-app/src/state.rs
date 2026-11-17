@@ -4,9 +4,11 @@
 //! Rust without any window, so the behavior can be unit-tested.
 
 use collage_core::{
-    AspectRatio, CellId, CellTransform, Collage, CoreError, DividerId, ExportOptions, ImageSource,
-    MAX_IMAGES, Rgba, Size, Style, Template, Vec2, templates_for,
+    Adjustments, AspectRatio, CellId, CellTransform, Collage, CoreError, DividerId, ExportOptions,
+    FilterSlider, ImageId, ImageSource, MAX_IMAGES, Preset, Rgba, Size, Style, Template, Vec2,
+    templates_for,
 };
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::images::{ImageStore, LoadedImage};
 use crate::settings::{AppSettings, JPEG_QUALITY_PRESETS};
@@ -145,6 +147,49 @@ pub(crate) struct ExportJob {
     pub(crate) options: ExportOptions,
 }
 
+/// What the filter panel shows as chosen: a preset, or custom slider values after a manual change (D-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FilterChoice {
+    /// A preset, possibly scaled by the intensity.
+    Preset(Preset),
+    /// The sliders were moved by hand; the intensity does not apply any more.
+    Custom,
+}
+
+/// The preset intensity in percent at which a preset is applied when it is chosen.
+pub(crate) const FULL_INTENSITY: u8 = 100;
+
+/// Everything a filter thread needs to filter one preview; owns its data (no shared state).
+pub(crate) struct FilterJob {
+    /// The filter sequence number the job was started for.
+    pub(crate) seq: u64,
+    pub(crate) image: ImageId,
+    /// The unfiltered pixels (shared with the store, which never writes to them).
+    pub(crate) source: SharedPixelBuffer<Rgba8Pixel>,
+    pub(crate) adjustments: Adjustments,
+}
+
+/// What a filter thread reports back.
+pub(crate) struct FilterResult {
+    pub(crate) seq: u64,
+    pub(crate) image: ImageId,
+    pub(crate) pixels: Result<SharedPixelBuffer<Rgba8Pixel>, CoreError>,
+}
+
+/// Everything the thumbnail thread needs to render the preset thumbnails; owns its data (no shared state).
+pub(crate) struct ThumbnailJob {
+    pub(crate) image: ImageId,
+    /// The unfiltered pixels of the first picked image (shared with the store, which never writes to them).
+    pub(crate) source: SharedPixelBuffer<Rgba8Pixel>,
+}
+
+/// What the thumbnail thread reports back.
+pub(crate) struct ThumbnailResult {
+    pub(crate) image: ImageId,
+    /// One buffer per preset in the order of `Preset::ALL`.
+    pub(crate) thumbs: Result<Vec<SharedPixelBuffer<Rgba8Pixel>>, CoreError>,
+}
+
 /// What the colour picker dialog changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColorTarget {
@@ -188,6 +233,22 @@ pub(crate) struct AppState {
     /// The "Eigene" quality mode is chosen (its slider is shown) although the value may equal a preset.
     /// Set by [`AppState::select_custom_quality`], cleared by a preset and by the reset.
     pub(crate) custom_quality_mode: bool,
+    /// Counts adjustment changes; a filtered preview remembers the value it was computed for, like `copy_seq`.
+    filter_seq: u64,
+    /// A filter thread is running; at most one at a time.
+    filter_in_flight: bool,
+    /// `filter_seq` when the filter last became neutral; results computed at or before it are stale.
+    neutral_seq: u64,
+    /// The compare button is held: the cells show the unfiltered previews (D-13).
+    pub(crate) comparing: bool,
+    /// The chosen preset or `Custom`; every new collage starts at `Original` (D-15, nothing is persisted).
+    pub(crate) filter_choice: FilterChoice,
+    /// Intensity of the chosen preset in percent (D-07); only meaningful for a preset other than `Original`.
+    pub(crate) filter_intensity: u8,
+    /// A thumbnail thread is running; at most one at a time.
+    thumbnails_in_flight: bool,
+    /// The source image whose thumbnail job failed; it is not retried.
+    thumbnails_failed: Option<ImageId>,
 }
 
 impl AppState {
@@ -212,6 +273,14 @@ impl AppState {
             settings_unsaved: false,
             color_picker: None,
             custom_quality_mode: false,
+            filter_seq: 0,
+            filter_in_flight: false,
+            neutral_seq: 0,
+            comparing: false,
+            filter_choice: FilterChoice::Preset(Preset::Original),
+            filter_intensity: FULL_INTENSITY,
+            thumbnails_in_flight: false,
+            thumbnails_failed: None,
         }
     }
 
@@ -427,6 +496,11 @@ impl AppState {
                 self.template_index = Some(0);
                 self.screen = Screen::Editor;
                 self.gesture = Gesture::Idle;
+                // The new collage starts neutral (D-15); results of an older collage are stale.
+                self.neutral_seq = self.filter_seq;
+                self.comparing = false;
+                self.filter_choice = FilterChoice::Preset(Preset::Original);
+                self.filter_intensity = FULL_INTENSITY;
                 self.refit_canvas();
                 match load_notice(unreadable, too_large, truncated) {
                     Some(text) => self.show_notice(text),
@@ -468,6 +542,7 @@ impl AppState {
         self.busy = Some(Busy::Exporting);
         self.message = None;
         self.confirm_back = false;
+        self.comparing = false;
         // A finger that is still down must not keep editing once the overlay appears.
         self.gesture = Gesture::Idle;
         Some(ExportJob {
@@ -547,6 +622,7 @@ impl AppState {
             BackOutcome::Handled
         } else if self.screen == Screen::Editor {
             self.confirm_back = true;
+            self.comparing = false;
             BackOutcome::Handled
         } else {
             BackOutcome::NotHandled
@@ -566,6 +642,11 @@ impl AppState {
         self.template_index = None;
         self.images.clear();
         self.gesture = Gesture::Idle;
+        // A running filter job reports back later; its result is dropped (no collage, unknown image).
+        self.neutral_seq = self.filter_seq;
+        self.comparing = false;
+        self.filter_choice = FilterChoice::Preset(Preset::Original);
+        self.filter_intensity = FULL_INTENSITY;
         // Messages refer to the discarded collage.
         self.message = None;
         self.refit_canvas();
@@ -887,6 +968,214 @@ impl AppState {
             return;
         }
         self.update_style(|s| s.corner_radius = value);
+    }
+
+    // --- filter ---
+
+    /// Sets the collage's adjustments. Nothing happens while busy, outside the editor or without a collage.
+    /// A changed value starts a new filter generation; a neutral one drops the filtered previews.
+    /// Returns whether the change was accepted (also when the value did not change).
+    fn set_adjustments(&mut self, adjustments: Adjustments) -> bool {
+        if self.busy.is_some() || self.screen != Screen::Editor {
+            return false;
+        }
+        let Some(collage) = self.collage.as_mut() else {
+            return false;
+        };
+        let before = collage.adjustments();
+        collage.set_adjustments(adjustments);
+        let after = collage.adjustments();
+        if after == before {
+            return true;
+        }
+        self.filter_seq = self.filter_seq.wrapping_add(1);
+        // A stuck compare button ends with the next filter change.
+        self.comparing = false;
+        if after.is_neutral() {
+            self.images.clear_filtered();
+            self.neutral_seq = self.filter_seq;
+        }
+        true
+    }
+
+    /// Chooses a preset at full intensity: all sliders move to its values (D-05). Choosing the same preset
+    /// again returns to 100 %. Ignored for an unknown index, while busy and outside the editor.
+    pub(crate) fn select_filter_preset(&mut self, index: i32) {
+        let Some(preset) = usize::try_from(index)
+            .ok()
+            .and_then(|i| Preset::ALL.get(i).copied())
+        else {
+            return;
+        };
+        if self.set_adjustments(preset.adjustments().scaled(FULL_INTENSITY)) {
+            self.filter_choice = FilterChoice::Preset(preset);
+            self.filter_intensity = FULL_INTENSITY;
+        }
+    }
+
+    /// Scales the chosen preset (D-07); the sliders follow. Ignored for NaN, for `Original`, for custom
+    /// values, while busy and outside the editor. The value is rounded and clamped to 0..=100.
+    pub(crate) fn set_filter_intensity(&mut self, value: f32) {
+        let FilterChoice::Preset(preset) = self.filter_choice else {
+            return;
+        };
+        if preset == Preset::Original || value.is_nan() {
+            return;
+        }
+        // Clamped into the u8 range first, so the cast cannot wrap.
+        let percent = value.round().clamp(0.0, f32::from(FULL_INTENSITY)) as u8;
+        if self.set_adjustments(preset.adjustments().scaled(percent)) {
+            self.filter_intensity = percent;
+        }
+    }
+
+    /// The slider with the given index in the order of [`FilterSlider::ALL`].
+    fn slider_at(index: i32) -> Option<FilterSlider> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| FilterSlider::ALL.get(i).copied())
+    }
+
+    /// Sets one filter slider; the value is rounded and clamped, NaN counts as 0, an unknown index is ignored.
+    pub(crate) fn set_filter_slider(&mut self, index: i32, value: f32) {
+        let Some(slider) = Self::slider_at(index) else {
+            return;
+        };
+        let Some(current) = self.collage.as_ref().map(Collage::adjustments) else {
+            return;
+        };
+        let value = if value.is_nan() { 0.0 } else { value.round() };
+        // Clamped into the i8 range first, so the cast cannot wrap; the core clamps to the slider's range.
+        let value = value.clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8;
+        if self.set_adjustments(current.with(slider, value)) {
+            self.filter_choice = FilterChoice::Custom;
+        }
+    }
+
+    /// Sets only one filter slider back to neutral.
+    pub(crate) fn reset_filter_slider(&mut self, index: i32) {
+        let Some(slider) = Self::slider_at(index) else {
+            return;
+        };
+        let Some(current) = self.collage.as_ref().map(Collage::adjustments) else {
+            return;
+        };
+        if self.set_adjustments(current.with(slider, 0)) {
+            self.filter_choice = FilterChoice::Custom;
+        }
+    }
+
+    /// The next filter job: the first image in cell order that is not filtered for the current adjustments.
+    /// `None` while a job runs (one at a time), outside the editor, without a collage, for neutral
+    /// adjustments or when every image is done.
+    pub(crate) fn begin_filter(&mut self) -> Option<FilterJob> {
+        if self.filter_in_flight || self.screen != Screen::Editor {
+            return None;
+        }
+        let collage = self.collage.as_ref()?;
+        let adjustments = collage.adjustments();
+        if adjustments.is_neutral() {
+            return None;
+        }
+        let order: Vec<ImageId> = collage.cells().iter().map(|c| c.image.id()).collect();
+        let (image, source) = self.images.next_to_filter(&order, self.filter_seq)?;
+        self.filter_in_flight = true;
+        Some(FilterJob {
+            seq: self.filter_seq,
+            image,
+            source,
+            adjustments,
+        })
+    }
+
+    /// Installs the result of a filter job if it is still wanted. Results of a neutral filter, of an older
+    /// generation than the last neutral state and of images that are gone are dropped.
+    pub(crate) fn finish_filter(&mut self, result: FilterResult) {
+        self.filter_in_flight = false;
+        let wanted = result.seq > self.neutral_seq
+            && self
+                .collage
+                .as_ref()
+                .is_some_and(|c| !c.adjustments().is_neutral());
+        if !wanted {
+            log::debug!("stale filter result dropped");
+            return;
+        }
+        let image = match result.pixels {
+            Ok(pixels) => Some(Image::from_rgba8(pixels)),
+            Err(error) => {
+                // Stored as "done" for this seq, so the same image is not retried until the next change.
+                log::error!("cannot filter {:?}: {error}", result.image);
+                None
+            }
+        };
+        self.images.set_filtered(result.image, result.seq, image);
+        if let Some(collage) = &self.collage {
+            let order: Vec<ImageId> = collage.cells().iter().map(|c| c.image.id()).collect();
+            if self
+                .images
+                .next_to_filter(&order, self.filter_seq)
+                .is_none()
+            {
+                log::info!("filtered previews ready: {} images", order.len());
+            }
+        }
+    }
+
+    /// The filter thread could not be started; the previews stay unfiltered.
+    pub(crate) fn filter_spawn_failed(&mut self) {
+        self.filter_in_flight = false;
+    }
+
+    /// The thumbnail job of the collage: the first picked image rendered once for every preset. `None` outside
+    /// the editor, without a collage, when thumbnails are stored, while a job runs or after a failure for
+    /// the same source image.
+    pub(crate) fn begin_thumbnails(&mut self) -> Option<ThumbnailJob> {
+        if self.thumbnails_in_flight
+            || self.screen != Screen::Editor
+            || self.collage.is_none()
+            || !self.images.preset_thumbnails().is_empty()
+        {
+            return None;
+        }
+        let (image, source) = self.images.thumbnail_source()?;
+        if self.thumbnails_failed == Some(image) {
+            return None;
+        }
+        self.thumbnails_in_flight = true;
+        Some(ThumbnailJob { image, source })
+    }
+
+    /// Installs the thumbnails of a finished job while their source image is still stored; a failure is
+    /// logged and remembered so the job is not retried.
+    pub(crate) fn finish_thumbnails(&mut self, result: ThumbnailResult) {
+        self.thumbnails_in_flight = false;
+        match result.thumbs {
+            Ok(thumbs) => {
+                if !self.images.set_preset_thumbnails(result.image, thumbs) {
+                    log::debug!("stale thumbnails dropped");
+                }
+            }
+            Err(error) => {
+                log::error!("cannot render preset thumbnails: {error}");
+                self.thumbnails_failed = Some(result.image);
+            }
+        }
+    }
+
+    /// The thumbnail thread could not be started; the strip keeps its default images.
+    pub(crate) fn thumbnail_spawn_failed(&mut self) {
+        self.thumbnails_in_flight = false;
+    }
+
+    /// The compare button was pressed (`true`) or released. Pressing works only in the editor with a
+    /// collage, not busy and without the back dialog.
+    pub(crate) fn set_comparing(&mut self, held: bool) {
+        self.comparing = held
+            && self.screen == Screen::Editor
+            && self.collage.is_some()
+            && self.busy.is_none()
+            && !self.confirm_back;
     }
 
     // --- settings (defaults for new collages and exports) ---
@@ -1419,6 +1708,7 @@ mod tests {
                 &state.images,
                 state.canvas,
                 SwapHighlight::default(),
+                false,
             );
             assert_eq!(views.len(), count);
             assert!(views.iter().all(|v| v.width > 0.0 && v.height > 0.0));
@@ -2114,6 +2404,7 @@ mod tests {
             &state.images,
             state.canvas,
             SwapHighlight::default(),
+            false,
         );
         assert_eq!(views.len(), 2);
         for v in &views {
@@ -2612,5 +2903,601 @@ mod tests {
         state.select_custom_quality();
         assert!(!state.reset_settings_to_factory());
         assert!(!state.custom_quality_mode);
+    }
+
+    // --- filter ---
+
+    const SATURATION: i32 = 4;
+
+    /// A loaded image whose preview is one opaque colour.
+    fn coloured(rgb: (u8, u8, u8)) -> Result<LoadedImage, CoreError> {
+        let mut preview = SharedPixelBuffer::<Rgba8Pixel>::new(16, 12);
+        for pixel in preview.make_mut_slice() {
+            *pixel = Rgba8Pixel {
+                r: rgb.0,
+                g: rgb.1,
+                b: rgb.2,
+                a: 255,
+            };
+        }
+        Ok(LoadedImage {
+            path: "c.png".into(),
+            width: 16,
+            height: 12,
+            preview,
+        })
+    }
+
+    fn colour_editor() -> AppState {
+        let mut state = AppState::new();
+        assert!(state.begin_loading());
+        state.finish_loading(
+            vec![coloured((200, 80, 40)), coloured((40, 80, 200))],
+            false,
+            0,
+        );
+        state.set_canvas_area(300.0, 300.0);
+        state.touch_target = 48.0;
+        state
+    }
+
+    /// Runs `job` the way the filter thread does and reports it back.
+    fn run_filter(state: &mut AppState, job: FilterJob) {
+        let pixels = crate::images::filter_preview(&job.source, job.adjustments);
+        state.finish_filter(FilterResult {
+            seq: job.seq,
+            image: job.image,
+            pixels,
+        });
+    }
+
+    /// Runs jobs until nothing is left; returns how many ran.
+    fn filter_all(state: &mut AppState) -> usize {
+        let mut count = 0;
+        while let Some(job) = state.begin_filter() {
+            run_filter(state, job);
+            count += 1;
+        }
+        count
+    }
+
+    fn cell_images(state: &AppState, comparing: bool) -> Vec<slint::Image> {
+        view::cell_views(
+            collage(state),
+            &state.images,
+            state.canvas,
+            SwapHighlight::default(),
+            comparing,
+        )
+        .into_iter()
+        .map(|v| v.image)
+        .collect()
+    }
+
+    fn preview_of(state: &AppState, id: ImageId) -> slint::Image {
+        state.images.get(id).unwrap().preview.clone()
+    }
+
+    fn cell_ids(state: &AppState) -> Vec<ImageId> {
+        collage(state)
+            .cells()
+            .iter()
+            .map(|c| c.image.id())
+            .collect()
+    }
+
+    #[test]
+    fn filter_preset_sets_all_sliders_and_starts_a_job() {
+        let mut state = colour_editor();
+        let sepia = Preset::ALL
+            .iter()
+            .position(|&p| p == Preset::Sepia)
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap();
+        state.select_filter_preset(sepia);
+        assert_eq!(collage(&state).adjustments(), Preset::Sepia.adjustments());
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Sepia));
+        assert!(state.begin_filter().is_some());
+    }
+
+    #[test]
+    fn filter_preset_ignores_unknown_index() {
+        let mut state = colour_editor();
+        state.select_filter_preset(-1);
+        state.select_filter_preset(8);
+        assert!(collage(&state).adjustments().is_neutral());
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+    }
+
+    const WARM: i32 = 2;
+
+    #[test]
+    fn filter_intensity_scales_the_preset() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.set_filter_intensity(50.0);
+        let a = collage(&state).adjustments();
+        assert_eq!((a.warmth, a.saturation, a.tint), (23, 5, 3));
+        assert_eq!(state.filter_intensity, 50);
+        state.set_filter_intensity(0.0);
+        assert!(collage(&state).adjustments().is_neutral());
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Warm));
+        state.set_filter_intensity(1000.0);
+        assert_eq!(state.filter_intensity, 100);
+        state.set_filter_intensity(-5.0);
+        assert_eq!(state.filter_intensity, 0);
+    }
+
+    #[test]
+    fn filter_preset_retap_resets_intensity_to_full() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.set_filter_intensity(50.0);
+        state.select_filter_preset(WARM);
+        assert_eq!(collage(&state).adjustments(), Preset::Warm.adjustments());
+        assert_eq!(state.filter_intensity, 100);
+    }
+
+    #[test]
+    fn filter_intensity_is_ignored_for_original_custom_and_nan() {
+        let mut state = colour_editor();
+        state.set_filter_intensity(50.0);
+        assert_eq!(state.filter_intensity, 100, "Original");
+        state.select_filter_preset(WARM);
+        state.set_filter_intensity(f32::NAN);
+        assert_eq!(state.filter_intensity, 100);
+        assert_eq!(collage(&state).adjustments(), Preset::Warm.adjustments());
+        state.set_filter_slider(SATURATION, 20.0);
+        let before = collage(&state).adjustments();
+        state.set_filter_intensity(10.0);
+        assert_eq!(collage(&state).adjustments(), before, "Custom");
+        assert_eq!(state.filter_intensity, 100);
+    }
+
+    #[test]
+    fn filter_slider_change_switches_to_custom() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.set_filter_slider(SATURATION, 40.0);
+        assert_eq!(state.filter_choice, FilterChoice::Custom);
+        let a = collage(&state).adjustments();
+        assert_eq!((a.warmth, a.saturation), (45, 40), "other values are kept");
+    }
+
+    #[test]
+    fn filter_slider_reset_switches_to_custom() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.reset_filter_slider(SATURATION);
+        assert_eq!(state.filter_choice, FilterChoice::Custom);
+        assert_eq!(collage(&state).adjustments().saturation, 0);
+        assert_eq!(collage(&state).adjustments().warmth, 45);
+    }
+
+    #[test]
+    fn filter_original_resets_everything() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.set_filter_slider(SATURATION, 40.0);
+        state.select_filter_preset(0);
+        assert!(collage(&state).adjustments().is_neutral());
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+        assert_eq!(state.filter_intensity, 100);
+    }
+
+    #[test]
+    fn filter_new_collage_starts_at_original() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.set_filter_intensity(40.0);
+        state.confirm_back();
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+        assert_eq!(state.filter_intensity, 100);
+        state.select_filter_preset(WARM);
+        state.set_filter_intensity(40.0);
+        assert!(state.begin_loading());
+        state.finish_loading(vec![coloured((1, 2, 3))], false, 0);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+        assert_eq!(state.filter_intensity, 100);
+        assert!(collage(&state).adjustments().is_neutral());
+    }
+
+    #[test]
+    fn filter_choice_survives_template_and_aspect_change() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.set_filter_intensity(50.0);
+        let before = collage(&state).adjustments();
+        state.select_template(0);
+        state.select_aspect(1);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Warm));
+        assert_eq!(state.filter_intensity, 50);
+        assert_eq!(collage(&state).adjustments(), before);
+    }
+
+    #[test]
+    fn filter_preset_and_intensity_are_blocked_while_busy() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.busy = Some(Busy::Exporting);
+        state.select_filter_preset(0);
+        state.set_filter_intensity(50.0);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Warm));
+        assert_eq!(state.filter_intensity, 100);
+        assert_eq!(collage(&state).adjustments(), Preset::Warm.adjustments());
+    }
+
+    #[test]
+    fn filter_job_tracer_slider_reaches_the_cell_images() {
+        let mut state = colour_editor();
+        state.set_filter_slider(SATURATION, -100.0);
+        assert_eq!(collage(&state).adjustments().saturation, -100);
+        let ids = cell_ids(&state);
+
+        let job = state.begin_filter().unwrap();
+        assert_eq!(job.image, ids[0]);
+        assert!(state.begin_filter().is_none());
+        run_filter(&mut state, job);
+
+        let images = cell_images(&state, false);
+        assert!(images[0] != preview_of(&state, ids[0]));
+        assert!(images[1] == preview_of(&state, ids[1]));
+        let pixels = images[0].to_rgba8().unwrap();
+        let first = pixels.as_slice().first().unwrap();
+        let spread = [first.r, first.g, first.b];
+        let (lo, hi) = (spread.iter().min().unwrap(), spread.iter().max().unwrap());
+        assert!(hi - lo <= 2, "not grey: {spread:?}");
+
+        let job = state.begin_filter().unwrap();
+        assert_eq!(job.image, ids[1]);
+        run_filter(&mut state, job);
+        assert!(state.begin_filter().is_none());
+    }
+
+    #[test]
+    fn filter_job_one_in_flight_and_newest_values_win() {
+        let mut state = colour_editor();
+        let ids = cell_ids(&state);
+        state.set_filter_slider(SATURATION, -50.0);
+        let old = state.begin_filter().unwrap();
+        state.set_filter_slider(SATURATION, -100.0);
+        assert!(state.begin_filter().is_none(), "one job at a time");
+
+        // The late result of the older value is installed, then the image is filtered again.
+        run_filter(&mut state, old);
+        let first_shown = cell_images(&state, false)[0].clone();
+        let again = state.begin_filter().unwrap();
+        assert_eq!((again.image, again.seq), (ids[0], 2));
+        assert_eq!(again.adjustments.saturation, -100);
+        run_filter(&mut state, again);
+        assert!(cell_images(&state, false)[0] != first_shown);
+        assert_eq!(filter_all(&mut state), 1, "only the second image is left");
+    }
+
+    #[test]
+    fn filter_job_drops_stale_and_unknown_results() {
+        let mut state = colour_editor();
+        let ids = cell_ids(&state);
+        state.set_filter_slider(SATURATION, -50.0);
+        let job = state.begin_filter().unwrap();
+        // Unknown image: dropped, the flag ends, nothing is shown.
+        state.finish_filter(FilterResult {
+            seq: job.seq,
+            image: ImageId(999),
+            pixels: Ok(job.source.clone()),
+        });
+        assert!(!state.filter_in_flight);
+        assert!(cell_images(&state, false)[0] == preview_of(&state, ids[0]));
+
+        // A result older than the stored one does not replace it.
+        state.set_filter_slider(SATURATION, -60.0);
+        state.set_filter_slider(SATURATION, -70.0);
+        let job = state.begin_filter().unwrap();
+        assert_eq!(job.seq, 3);
+        run_filter(&mut state, job);
+        let stored = cell_images(&state, false)[0].clone();
+        let mut old_pixels = SharedPixelBuffer::<Rgba8Pixel>::new(16, 12);
+        old_pixels.make_mut_slice().fill(Rgba8Pixel {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 255,
+        });
+        assert!(state.begin_filter().is_some());
+        state.finish_filter(FilterResult {
+            seq: 1,
+            image: ids[0],
+            pixels: Ok(old_pixels),
+        });
+        assert!(cell_images(&state, false)[0] == stored);
+    }
+
+    #[test]
+    fn filter_job_result_from_before_neutral_is_dropped() {
+        let mut state = colour_editor();
+        let ids = cell_ids(&state);
+        state.set_filter_slider(SATURATION, -50.0);
+        let job = state.begin_filter().unwrap();
+        state.set_filter_slider(SATURATION, 0.0);
+        run_filter(&mut state, job);
+        assert!(cell_images(&state, false)[0] == preview_of(&state, ids[0]));
+        assert!(state.begin_filter().is_none());
+
+        // Same with a new non-neutral value in between: the old result is below the neutral floor.
+        state.set_filter_slider(SATURATION, -30.0);
+        let job = state.begin_filter().unwrap();
+        assert_eq!(job.seq, 3);
+        state.set_filter_slider(SATURATION, 0.0);
+        state.set_filter_slider(SATURATION, -40.0);
+        run_filter(&mut state, job);
+        assert!(cell_images(&state, false)[0] == preview_of(&state, ids[0]));
+        assert_eq!(state.begin_filter().unwrap().seq, 5);
+    }
+
+    #[test]
+    fn filter_job_neutral_clears_filtered_previews() {
+        let mut state = colour_editor();
+        state.set_filter_slider(SATURATION, -80.0);
+        assert_eq!(filter_all(&mut state), 2);
+        let ids = cell_ids(&state);
+        assert!(cell_images(&state, false)[1] != preview_of(&state, ids[1]));
+
+        state.set_filter_slider(SATURATION, 0.0);
+        let images = cell_images(&state, false);
+        assert!(images[0] == preview_of(&state, ids[0]));
+        assert!(images[1] == preview_of(&state, ids[1]));
+        assert!(state.begin_filter().is_none());
+    }
+
+    #[test]
+    fn filter_job_failure_is_not_retried_for_the_same_seq() {
+        let mut state = colour_editor();
+        let ids = cell_ids(&state);
+        state.set_filter_slider(SATURATION, -80.0);
+        for expected in [ids[0], ids[1]] {
+            let job = state.begin_filter().unwrap();
+            assert_eq!(job.image, expected);
+            state.finish_filter(FilterResult {
+                seq: job.seq,
+                image: job.image,
+                pixels: Err(CoreError::Encode("filter panicked".to_owned())),
+            });
+        }
+        assert!(state.begin_filter().is_none());
+        let images = cell_images(&state, false);
+        assert!(images[0] == preview_of(&state, ids[0]));
+        assert!(images[1] == preview_of(&state, ids[1]));
+        // A new value tries again.
+        state.set_filter_slider(SATURATION, -20.0);
+        assert!(state.begin_filter().is_some());
+    }
+
+    #[test]
+    fn filter_job_survives_template_aspect_and_gestures() {
+        let mut state = colour_editor();
+        state.set_filter_slider(SATURATION, -80.0);
+        filter_all(&mut state);
+        let before = cell_images(&state, false);
+        let ids = cell_ids(&state);
+        assert!(before[0] != preview_of(&state, ids[0]));
+
+        assert!(state.templates.len() > 1);
+        state.select_template(1);
+        assert!(state.begin_filter().is_none());
+        state.select_aspect(3);
+        assert!(state.begin_filter().is_none());
+        let (x, y) = center_of_cell(&state, 0);
+        state.press(x, y);
+        state.move_to(x + 40.0, y + 5.0);
+        state.release(x + 40.0, y + 5.0);
+        assert!(state.begin_filter().is_none());
+        assert!(!state.filter_in_flight);
+
+        let after = cell_images(&state, false);
+        assert!(after[0] == before[0] && after[1] == before[1]);
+        assert_eq!(collage(&state).adjustments().saturation, -80);
+    }
+
+    #[test]
+    fn filter_job_reset_on_new_collage_and_back() {
+        let mut state = colour_editor();
+        state.set_filter_slider(SATURATION, -80.0);
+        let job = state.begin_filter().unwrap();
+        state.request_back();
+        state.confirm_back();
+        assert!(state.begin_filter().is_none());
+        // The late result is dropped and ends the in-flight flag.
+        run_filter(&mut state, job);
+        assert!(!state.filter_in_flight);
+
+        assert!(state.begin_loading());
+        state.finish_loading(vec![coloured((9, 9, 9))], false, 0);
+        assert!(collage(&state).adjustments().is_neutral());
+        assert!(state.begin_filter().is_none());
+        assert!(!state.comparing);
+    }
+
+    #[test]
+    fn filter_job_is_blocked_while_busy() {
+        let mut state = colour_editor();
+        assert!(state.begin_export(ExportAction::Save).is_some());
+        state.set_filter_slider(SATURATION, -80.0);
+        state.reset_filter_slider(SATURATION);
+        assert!(collage(&state).adjustments().is_neutral());
+        assert!(state.begin_filter().is_none());
+    }
+
+    #[test]
+    fn filter_compare_shows_unfiltered_previews() {
+        let mut state = colour_editor();
+        let ids = cell_ids(&state);
+        state.set_filter_slider(SATURATION, -80.0);
+        filter_all(&mut state);
+
+        state.set_comparing(true);
+        let images = cell_images(&state, state.comparing);
+        assert!(images[0] == preview_of(&state, ids[0]));
+        assert!(images[1] == preview_of(&state, ids[1]));
+        state.set_comparing(false);
+        let images = cell_images(&state, state.comparing);
+        assert!(images[0] != preview_of(&state, ids[0]));
+
+        // Refused outside the editor, with the back dialog open and while busy.
+        let mut start = AppState::new();
+        start.set_comparing(true);
+        assert!(!start.comparing);
+        state.request_back();
+        state.set_comparing(true);
+        assert!(!state.comparing);
+        state.cancel_back();
+        assert!(state.begin_export(ExportAction::Save).is_some());
+        state.set_comparing(true);
+        assert!(!state.comparing);
+    }
+
+    #[test]
+    fn filter_compare_is_released_by_export_back_and_filter_change() {
+        let mut state = colour_editor();
+        state.set_filter_slider(SATURATION, -80.0);
+
+        state.set_comparing(true);
+        assert!(state.comparing);
+        state.set_filter_slider(SATURATION, -60.0);
+        assert!(!state.comparing, "a filter change releases compare");
+
+        state.set_comparing(true);
+        state.reset_filter_slider(SATURATION);
+        assert!(!state.comparing);
+
+        state.set_filter_slider(SATURATION, -80.0);
+        state.set_comparing(true);
+        assert!(state.begin_export(ExportAction::Save).is_some());
+        assert!(!state.comparing);
+        state.export_failed();
+
+        state.set_comparing(true);
+        state.request_back();
+        assert!(!state.comparing);
+        state.set_comparing(true);
+        assert!(!state.comparing, "refused with the dialog open");
+        state.cancel_back();
+        state.set_comparing(true);
+        state.confirm_back();
+        assert!(!state.comparing);
+    }
+
+    #[test]
+    fn filter_slider_reset_sets_one_slider_to_neutral() {
+        let mut state = colour_editor();
+        let brightness = 0;
+        state.set_filter_slider(SATURATION, -80.0);
+        state.set_filter_slider(brightness, 30.0);
+        filter_all(&mut state);
+
+        state.reset_filter_slider(SATURATION);
+        let adjustments = collage(&state).adjustments();
+        assert_eq!((adjustments.saturation, adjustments.brightness), (0, 30));
+        assert!(state.begin_filter().is_some(), "values changed, re-filter");
+
+        state.reset_filter_slider(99);
+        state.reset_filter_slider(-1);
+        assert_eq!(collage(&state).adjustments().brightness, 30);
+
+        // Resetting the last non-neutral slider drops the filtered previews.
+        let mut state = colour_editor();
+        let ids = cell_ids(&state);
+        state.set_filter_slider(SATURATION, -80.0);
+        filter_all(&mut state);
+        state.reset_filter_slider(SATURATION);
+        assert!(cell_images(&state, false)[0] == preview_of(&state, ids[0]));
+        assert!(state.begin_filter().is_none());
+    }
+
+    #[test]
+    fn filter_slider_input_is_sanitized() {
+        let mut state = colour_editor();
+        state.set_filter_slider(SATURATION, f32::NAN);
+        assert!(collage(&state).adjustments().is_neutral());
+        state.set_filter_slider(SATURATION, f32::INFINITY);
+        assert_eq!(collage(&state).adjustments().saturation, 100);
+        state.set_filter_slider(SATURATION, f32::NEG_INFINITY);
+        assert_eq!(collage(&state).adjustments().saturation, -100);
+        state.set_filter_slider(SATURATION, 33.6);
+        assert_eq!(collage(&state).adjustments().saturation, 34);
+        state.set_filter_slider(9, 50.0);
+        state.set_filter_slider(-1, 50.0);
+        assert_eq!(collage(&state).adjustments().brightness, 0);
+    }
+
+    /// Runs `job` the way the thumbnails thread does and reports it back.
+    fn run_thumbnails(state: &mut AppState, job: ThumbnailJob) {
+        let thumbs = crate::images::preset_thumbnails(&job.source);
+        state.finish_thumbnails(ThumbnailResult {
+            image: job.image,
+            thumbs,
+        });
+    }
+
+    #[test]
+    fn filter_thumbnails_are_computed_once_per_collage() {
+        let mut state = colour_editor();
+        let ids = cell_ids(&state);
+        state.swap(CellId(0), CellId(1));
+        let job = state.begin_thumbnails().unwrap();
+        assert_eq!(
+            job.image,
+            ids.iter().copied().min_by_key(|id| id.0).unwrap()
+        );
+        assert!(state.begin_thumbnails().is_none(), "one job in flight");
+        run_thumbnails(&mut state, job);
+        assert_eq!(state.images.preset_thumbnails().len(), Preset::ALL.len());
+        assert!(state.begin_thumbnails().is_none());
+    }
+
+    #[test]
+    fn filter_thumbnails_failure_is_not_retried() {
+        let mut state = colour_editor();
+        let job = state.begin_thumbnails().unwrap();
+        state.finish_thumbnails(ThumbnailResult {
+            image: job.image,
+            thumbs: Err(CoreError::Encode("boom".to_owned())),
+        });
+        assert!(state.images.preset_thumbnails().is_empty());
+        assert!(state.begin_thumbnails().is_none());
+    }
+
+    #[test]
+    fn filter_thumbnails_follow_a_new_collage() {
+        let mut state = colour_editor();
+        let job = state.begin_thumbnails().unwrap();
+        let first = job.image;
+        run_thumbnails(&mut state, job);
+        state.confirm_back();
+        assert!(state.images.preset_thumbnails().is_empty());
+        assert!(state.begin_thumbnails().is_none(), "not in the editor");
+        assert!(state.begin_loading());
+        state.finish_loading(
+            vec![coloured((10, 20, 30)), coloured((30, 20, 10))],
+            false,
+            0,
+        );
+        assert!(state.images.preset_thumbnails().is_empty());
+        let job = state.begin_thumbnails().unwrap();
+        assert!(job.image.0 > first.0);
+    }
+
+    #[test]
+    fn filter_thumbnails_of_a_discarded_collage_are_dropped() {
+        let mut state = colour_editor();
+        let old = state.begin_thumbnails().unwrap();
+        let old_image = old.image;
+        state.confirm_back();
+        assert!(state.begin_loading());
+        state.finish_loading(vec![coloured((10, 20, 30))], false, 0);
+        assert!(state.begin_thumbnails().is_none(), "old job still runs");
+        run_thumbnails(&mut state, old);
+        assert!(state.images.preset_thumbnails().is_empty());
+        let job = state.begin_thumbnails().unwrap();
+        assert!(job.image.0 > old_image.0);
     }
 }
