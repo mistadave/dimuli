@@ -212,7 +212,7 @@ bewusst hingenommen, D-07): dort funktionieren Pinch-Zoom und das Ablegen beim T
    die Einstellungen (Format, Abstand, Radius, Farbe) aus, „Filter“ das Filter-Panel (`filter-panel.slint`, `preset-bar.slint`): Presets mit Vorschaubildern,
    Stärke (nur für Presets außer „Original“), 9 Regler (Doppeltipp setzt einen Regler zurück) und der Knopf „Vorher“ (`compare-button.slint`,
    gedrückt halten zeigt die ungefilterten Bilder). Hochformat: das Filter-Panel scrollt mit begrenzter Höhe (`Theme.filter-panel-max-height`);
-   Querformat: im Seitenpanel. Aktionen „Speichern“ und „Teilen“ in der oberen Leiste.
+   Querformat: im Seitenpanel. Aktionen „In Galerie speichern“ (JPEG-Export) und „Teilen“ in der oberen Leiste.
 
 Lizenzdateien (`crates/dimuli-app/licenses/`, Format: je Lizenztext ein Abschnitt aus den Zeilen `@@@@ LICENSE <Name>`,
 `@@@@ PACKAGES <a 1.0, b 2.0>`, `@@@@ TEXT` und dem vollen Text):
