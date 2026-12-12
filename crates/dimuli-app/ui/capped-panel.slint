@@ -1,0 +1,13 @@
+import { Theme } from "theme.slint";
+
+// Portrait editor panel: scrolls inside Theme.panel-max-height so the canvas keeps its space.
+// Content width is pinned to the viewport so wide children cannot widen the column.
+export component CappedPanel inherits Flickable {
+    height: min(column.preferred-height, Theme.panel-max-height);
+    content-width: self.width;
+    content-height: column.preferred-height;
+    column := VerticalLayout {
+        width: parent.width;
+        @children
+    }
+}

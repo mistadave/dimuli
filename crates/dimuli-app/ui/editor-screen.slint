@@ -5,6 +5,7 @@ import { FilterPanel } from "filter-panel.slint";
 import { TopBar } from "top-bar.slint";
 import { CollageCanvas } from "collage-canvas.slint";
 import { TemplateBar } from "template-bar.slint";
+import { CappedPanel } from "capped-panel.slint";
 import { SettingsPanel } from "settings-panel.slint";
 
 export component EditorScreen inherits Rectangle {
@@ -35,16 +36,11 @@ export component EditorScreen inherits Rectangle {
                 root.panel = root.panel == index ? -1 : index;
             }
         }
-        if root.panel == 0: SettingsPanel { }
-        if root.panel == 1: Flickable {
-            // Capped so the canvas keeps its space; content width pinned to the viewport.
-            height: min(filter-column.preferred-height, Theme.filter-panel-max-height);
-            content-width: self.width;
-            content-height: filter-column.preferred-height;
-            filter-column := VerticalLayout {
-                width: parent.width;
-                FilterPanel { }
-            }
+        if root.panel == 0: CappedPanel {
+            SettingsPanel { }
+        }
+        if root.panel == 1: CappedPanel {
+            FilterPanel { }
         }
     }
 
