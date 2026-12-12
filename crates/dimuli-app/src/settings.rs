@@ -414,6 +414,60 @@ fn write_temp(path: &Path, data: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// The quoted string literals of the `out property <[string]> name: [...]` line in `texts.slint`.
+    fn slint_labels(name: &str) -> Vec<String> {
+        let source = include_str!("../ui/texts.slint");
+        let prefix = format!("out property <[string]> {name}:");
+        let line = source
+            .lines()
+            .find(|line| line.trim_start().starts_with(&prefix))
+            .unwrap_or_default();
+        line.split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Numbers (digit runs) in `text`, e.g. "Niedrig (75 %)" gives `[75]`.
+    fn numbers(text: &str) -> Vec<u32> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    }
+
+    #[test]
+    fn export_size_labels_match_presets() {
+        let labels = slint_labels("export-size-labels");
+        let expected: Vec<String> = EXPORT_SIZE_PRESETS.iter().map(u32::to_string).collect();
+        assert_eq!(labels, expected);
+    }
+
+    #[test]
+    fn export_quality_labels_match_presets_plus_custom() {
+        let labels = slint_labels("export-quality-labels");
+        assert_eq!(labels.len(), JPEG_QUALITY_PRESETS.len() + 1);
+        for (label, quality) in labels.iter().zip(JPEG_QUALITY_PRESETS) {
+            assert_eq!(numbers(label), vec![u32::from(quality)], "label {label}");
+        }
+        assert!(numbers(labels.last().map_or("", String::as_str)).is_empty());
+    }
+
+    #[test]
+    fn aspect_labels_match_aspect_ratios() {
+        let labels = slint_labels("aspect-labels");
+        assert_eq!(labels.len(), AspectRatio::ALL.len());
+        for (label, aspect) in labels.iter().zip(AspectRatio::ALL) {
+            let parts = numbers(label);
+            let (w, h) = match parts.as_slice() {
+                [w, h] => (*w as f32, *h as f32),
+                _ => (0.0, 0.0),
+            };
+            assert!(w > 0.0, "label {label}");
+            assert!(close(h / w, aspect.size().height), "label {label}");
+        }
+    }
+
     const EPS: f32 = 1e-6;
 
     fn close(a: f32, b: f32) -> bool {

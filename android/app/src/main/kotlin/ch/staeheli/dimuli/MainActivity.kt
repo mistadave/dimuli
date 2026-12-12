@@ -123,7 +123,8 @@ class MainActivity : NativeActivity() {
             val stream = contentResolver.openOutputStream(inserted) ?: throw java.io.IOException("no stream")
             stream.use { it.write(jpeg) }
             val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-            contentResolver.update(inserted, done, null, null)
+            // Without the update the row stays pending and invisible; treat it as a failed save.
+            if (contentResolver.update(inserted, done, null, null) != 1) throw java.io.IOException("cannot publish")
             true
         } catch (e: Exception) {
             Log.e(TAG, "save failed: ${e.javaClass.simpleName}")
@@ -249,12 +250,12 @@ class MainActivity : NativeActivity() {
         return fromClip.ifEmpty { listOfNotNull(data.data) }
     }
 
+    private data class Copied(val paths: List<String>, val failed: Int)
+
     /**
      * Copies each URI to `cacheDir/picked/img-<index>` (app-private, never named after the URI) and
      * returns the paths of the copies that succeeded. Runs on [io].
      */
-    private data class Copied(val paths: List<String>, val failed: Int)
-
     private fun copyToCache(uris: List<Uri>): Copied {
         val dir = File(cacheDir, "picked")
         dir.deleteRecursively()

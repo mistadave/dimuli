@@ -511,8 +511,6 @@ impl AppState {
                 self.images.clear();
                 if !metas.is_empty() {
                     log::error!("cannot create collage: {error}");
-                }
-                if !metas.is_empty() {
                     self.show_error(texts::GENERIC_ERROR);
                 } else if unreadable == 0 && too_large > 0 {
                     self.show_error(texts::images_too_large(too_large));

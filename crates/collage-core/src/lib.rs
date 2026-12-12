@@ -28,7 +28,8 @@ pub use layout::{CellId, Divider, DividerId, LayoutNode, MIN_CELL_SIZE, SplitDir
 pub use render::{EXPORT_LONG_EDGE, ExportOptions, ImageSource, render};
 pub use templates::{Template, templates_for};
 
-/// Maximum number of images in one collage, a 6x6 grid.
+/// Maximum number of images in one collage, a 6x6 grid. The 36-image templates also include
+/// rows of 7 or 8 cells (e.g. `rows-7-7-7-7-8`), so the effective style scaling applies to those, too.
 ///
 /// Above it the 48 px divider handles cover too much of the cells on a phone for pan and swap
 /// (see `docs/ARCHITECTURE.md`). The core keeps rejecting more ([`CoreError::TooManyImages`], empty
