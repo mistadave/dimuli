@@ -72,6 +72,7 @@ Bei Konflikten gilt: diese Datei > allgemeine Konventionen. Abweichungen nur mit
 - Bilder nie mehrfach in voller Auflösung im Speicher halten. UI arbeitet mit Vorschaubildern (max. 2048 px Kante, ab 10 Bildern kleiner; Gesamtbudget wie bei 9 Bildern).
 - Teure Arbeit (Dekodieren, Export) nicht im UI-Thread: eigener Thread, Ergebnis via `invoke_from_event_loop`.
 - Keine Allokationen pro Frame in Gesten-Handlern, wenn vermeidbar; Models gezielt aktualisieren statt neu aufbauen.
+- Gefilterte Vorschauen nur, solange ein Filter aktiv ist; die ungefilterte Vorschau bleibt die einzige Quelle, gefiltert wird ein Bild pro Hintergrund-Job.
 
 ## 4. Slint
 

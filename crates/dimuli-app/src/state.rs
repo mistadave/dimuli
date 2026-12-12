@@ -1047,7 +1047,10 @@ impl AppState {
         let value = if value.is_nan() { 0.0 } else { value.round() };
         // Clamped into the i8 range first, so the cast cannot wrap; the core clamps to the slider's range.
         let value = value.clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8;
-        if self.set_adjustments(current.with(slider, value)) {
+        // Only a real change makes the choice custom (a neutral slider reset under "Original" keeps it).
+        if self.set_adjustments(current.with(slider, value))
+            && self.collage.as_ref().map(Collage::adjustments) != Some(current)
+        {
             self.filter_choice = FilterChoice::Custom;
         }
     }
@@ -1060,7 +1063,10 @@ impl AppState {
         let Some(current) = self.collage.as_ref().map(Collage::adjustments) else {
             return;
         };
-        if self.set_adjustments(current.with(slider, 0)) {
+        // Only a real change makes the choice custom (a neutral slider reset under "Original" keeps it).
+        if self.set_adjustments(current.with(slider, 0))
+            && self.collage.as_ref().map(Collage::adjustments) != Some(current)
+        {
             self.filter_choice = FilterChoice::Custom;
         }
     }
@@ -3163,15 +3169,49 @@ mod tests {
         state.set_filter_slider(SATURATION, -100.0);
         assert!(state.begin_filter().is_none(), "one job at a time");
 
-        // The late result of the older value is installed, then the image is filtered again.
+        // The late result of the older value is installed; the never-filtered image is next (round-robin),
+        // then the first one again with the newest values.
         run_filter(&mut state, old);
         let first_shown = cell_images(&state, false)[0].clone();
+        let next = state.begin_filter().unwrap();
+        assert_eq!((next.image, next.seq), (ids[1], 2));
+        assert_eq!(next.adjustments.saturation, -100);
+        run_filter(&mut state, next);
         let again = state.begin_filter().unwrap();
         assert_eq!((again.image, again.seq), (ids[0], 2));
-        assert_eq!(again.adjustments.saturation, -100);
         run_filter(&mut state, again);
         assert!(cell_images(&state, false)[0] != first_shown);
-        assert_eq!(filter_all(&mut state), 1, "only the second image is left");
+        assert!(state.begin_filter().is_none());
+    }
+
+    #[test]
+    fn filter_job_round_robin_during_continuous_drag() {
+        let mut state = colour_editor();
+        let ids = cell_ids(&state);
+        state.set_filter_slider(SATURATION, -10.0);
+        let first = state.begin_filter().unwrap();
+        assert_eq!(first.image, ids[0]);
+        run_filter(&mut state, first);
+        // The value changes mid-run: image 1 (never filtered) comes before image 0 again.
+        state.set_filter_slider(SATURATION, -20.0);
+        let second = state.begin_filter().unwrap();
+        assert_eq!((second.image, second.seq), (ids[1], 2));
+        run_filter(&mut state, second);
+        // Another change: image 0 (seq 1) is older than image 1 (seq 2).
+        state.set_filter_slider(SATURATION, -30.0);
+        let third = state.begin_filter().unwrap();
+        assert_eq!((third.image, third.seq), (ids[0], 3));
+    }
+
+    #[test]
+    fn resetting_a_neutral_slider_keeps_the_filter_choice() {
+        let mut state = colour_editor();
+        state.reset_filter_slider(SATURATION);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+        state.set_filter_slider(SATURATION, 0.0);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+        state.set_filter_slider(SATURATION, 10.0);
+        assert_eq!(state.filter_choice, FilterChoice::Custom);
     }
 
     #[test]

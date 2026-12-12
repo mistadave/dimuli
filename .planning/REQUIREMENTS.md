@@ -81,12 +81,12 @@ Moved from v2 by the Phase 9 discussion on 2026-11-17; committed follow-up work 
 
 ### Filters
 
-- [ ] **FILT-01**: Filters and adjustments apply to the whole collage with one filter state for all images (D-01) and only to image pixels; background, spacing and padding keep their colour (D-02). `collage-core` stores the adjustments (9 integer sliders, neutral 0) on `Collage` like `Style`; they survive template and format changes and are reset only by "Original" or a new collage (D-03). One shared function applies them for preview and export; a neutral filter leaves the export bit-identical.
-- [ ] **FILT-02**: The clarity slider ("Klarheit") is a luma unsharp mask whose radius is a fixed fraction (`DETAIL_SIGMA_REL`) of the image's short edge at the resolution being filtered, so the preview (previews up to 2048 px) and the export look the same at any zoom (D-09); host tests prove scale invariance.
-- [ ] **FILT-03**: User can pick one of 8 presets (Original, Lebendig, Warm, Kühl, Vintage, Schwarzweiß, Sepia, Dramatisch) that are only sets of slider values (D-04, D-05), scale it with an intensity slider 0-100 % that visibly moves the sliders (D-07), and fine-tune 9 sliders (Helligkeit, Kontrast, Lichter, Schatten, Sättigung, Wärme, Tönung, Verblassen, Klarheit; D-08). Moving a slider switches to "Benutzerdefiniert" and disables the intensity slider (D-10); "Original" resets everything and a double tap resets one slider (D-11).
-- [ ] **FILT-04**: The preview updates live while a slider is dragged: filtered previews are computed off the UI thread, one image per short-lived job, the newest values win and stale results are dropped (D-14); the unfiltered previews stay as the source; filtered buffers exist only while the filter is not neutral; the filter is not persisted and every new collage starts at "Original" (D-15).
-- [ ] **FILT-05**: The editor has a "Stil | Filter" toggle; the filter panel shows the preset strip with thumbnails rendered from the first image (D-06), the intensity slider and the 9 sliders, and works in portrait (scrollable, below the canvas) and landscape (side panel) (D-12); holding "Vorher" shows the unfiltered previews (D-13).
-- [ ] **FILT-06**: Verified on the emulator with 9 and 36 large photos and on a real device: live slider drags keep the UI responsive, peak memory with an active filter, compare and export is recorded and stays below 1 GiB, a finger double tap resets a slider, and the exported JPEG matches the preview.
+- [x] **FILT-01**: Filters and adjustments apply to the whole collage with one filter state for all images (D-01) and only to image pixels; background, spacing and padding keep their colour (D-02). `collage-core` stores the adjustments (9 integer sliders, neutral 0) on `Collage` like `Style`; they survive template and format changes and are reset only by "Original" or a new collage (D-03). One shared function applies them for preview and export; a neutral filter leaves the export bit-identical.
+- [x] **FILT-02**: The clarity slider ("Klarheit") is a luma unsharp mask whose radius is a fixed fraction (`DETAIL_SIGMA_REL`) of the image's short edge at the resolution being filtered, so the preview (previews up to 2048 px) and the export look the same at any zoom (D-09); host tests prove scale invariance.
+- [x] **FILT-03**: User can pick one of 8 presets (Original, Lebendig, Warm, Kühl, Vintage, Schwarzweiß, Sepia, Dramatisch) that are only sets of slider values (D-04, D-05), scale it with an intensity slider 0-100 % that visibly moves the sliders (D-07), and fine-tune 9 sliders (Helligkeit, Kontrast, Lichter, Schatten, Sättigung, Wärme, Tönung, Verblassen, Klarheit; D-08). Moving a slider switches to "Benutzerdefiniert" and disables the intensity slider (D-10); "Original" resets everything and a double tap resets one slider (D-11).
+- [x] **FILT-04**: The preview updates live while a slider is dragged: filtered previews are computed off the UI thread, one image per short-lived job, the newest values win and stale results are dropped (D-14); the unfiltered previews stay as the source; filtered buffers exist only while the filter is not neutral; the filter is not persisted and every new collage starts at "Original" (D-15).
+- [x] **FILT-05**: The editor has a "Stil | Filter" toggle; the filter panel shows the preset strip with thumbnails rendered from the first image (D-06), the intensity slider and the 9 sliders, and works in portrait (scrollable, below the canvas) and landscape (side panel) (D-12); holding "Vorher" shows the unfiltered previews (D-13).
+- [x] **FILT-06**: Verified on the emulator with 9 and 36 large photos and on a real device: live slider drags keep the UI responsive, peak memory with an active filter, compare and export is recorded and stays below 1 GiB, a finger double tap resets a slider, and the exported JPEG matches the preview.
 
 ## v2 Requirements
 
@@ -161,12 +161,12 @@ Which phases cover which requirements. Phase N corresponds to `docs/PLAN.md` mil
 | MANY-01 | Phase 8 | Complete |
 | MANY-02 | Phase 8 | Complete |
 | MANY-03 | Phase 8 | Complete |
-| FILT-01 | Phase 9 | Pending |
-| FILT-02 | Phase 9 | Pending |
-| FILT-03 | Phase 9 | Pending |
-| FILT-04 | Phase 9 | Pending |
-| FILT-05 | Phase 9 | Pending |
-| FILT-06 | Phase 9 | Pending |
+| FILT-01 | Phase 9 | Complete |
+| FILT-02 | Phase 9 | Complete |
+| FILT-03 | Phase 9 | Complete |
+| FILT-04 | Phase 9 | Complete |
+| FILT-05 | Phase 9 | Complete |
+| FILT-06 | Phase 9 | Complete |
 
 **Coverage:**
 - v1 requirements: 35 total (35 complete)

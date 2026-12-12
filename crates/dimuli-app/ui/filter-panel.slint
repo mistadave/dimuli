@@ -43,6 +43,7 @@ export component FilterPanel inherits Rectangle {
             value: slider.value;
             minimum: slider.minimum;
             maximum: slider.maximum;
+            reset-on-double-tap: true;
             changed(v) => {
                 Backend.filter-slider-changed(index, v);
             }

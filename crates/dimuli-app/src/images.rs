@@ -253,9 +253,12 @@ pub(crate) fn preset_thumbnails(
         .iter()
         .map(|preset| {
             let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(edge, edge);
-            for (dst, &src) in buffer.make_mut_bytes().iter_mut().zip(base.as_raw()) {
-                *dst = src;
+            let bytes = buffer.make_mut_bytes();
+            // Both sides are `edge * edge * 4` bytes; the guard keeps `copy_from_slice` from panicking.
+            if bytes.len() != base.as_raw().len() {
+                return Err(invalid());
             }
+            bytes.copy_from_slice(base.as_raw());
             apply_adjustments(
                 buffer.make_mut_bytes(),
                 edge,
@@ -322,16 +325,23 @@ impl ImageStore {
             .collect()
     }
 
-    /// The first image of `order` that is stored and not yet filtered for `seq`, with its unfiltered pixels.
+    /// The image of `order` that is stored, not yet filtered for `seq` and filtered longest ago (never filtered
+    /// first; ties by cell order), with its unfiltered pixels. Round-robin, so a continuous drag refreshes
+    /// every image instead of only the first.
     pub(crate) fn next_to_filter(
         &self,
         order: &[ImageId],
         seq: u64,
     ) -> Option<(ImageId, SharedPixelBuffer<Rgba8Pixel>)> {
-        order.iter().find_map(|&id| {
-            let stored = self.images.get(&id)?;
-            (stored.filtered_seq != Some(seq)).then(|| (id, stored.source.clone()))
-        })
+        order
+            .iter()
+            .filter_map(|&id| {
+                let stored = self.images.get(&id)?;
+                (stored.filtered_seq != Some(seq)).then_some((id, stored))
+            })
+            // `min_by_key` keeps the first of equal keys; `None` sorts before `Some`.
+            .min_by_key(|(_, stored)| stored.filtered_seq)
+            .map(|(id, stored)| (id, stored.source.clone()))
     }
 
     /// Stores the result of a filter job (`None`: the job failed, the image stays unfiltered). Ignored, and

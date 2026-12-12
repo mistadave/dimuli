@@ -9,6 +9,7 @@ export component SliderRow inherits HorizontalLayout {
     in property <float> maximum;
     in property <length> label-width: Theme.label-width;
     in property <bool> enabled: true;
+    in property <bool> reset-on-double-tap: false;
     callback changed(float);
     callback released();
     callback reset();
@@ -26,6 +27,7 @@ export component SliderRow inherits HorizontalLayout {
         minimum: root.minimum;
         maximum: root.maximum;
         enabled: root.enabled;
+        reset-on-double-tap: root.reset-on-double-tap;
         reset => {
             root.reset();
         }

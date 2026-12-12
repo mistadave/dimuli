@@ -6,6 +6,8 @@ export component ValueSlider inherits Rectangle {
     in property <float> minimum: 0.0;
     in property <float> maximum: 1.0;
     in property <bool> enabled: true;
+    // Enables double tap -> `reset`; only the filter sliders use it, so other sliders emit on every down.
+    in property <bool> reset-on-double-tap: false;
     callback changed(float);
     // Double tap: back to neutral. The first tap of a double tap already emits a value, the second sets neutral (D-11).
     callback reset();
@@ -21,6 +23,15 @@ export component ValueSlider inherits Rectangle {
     // Position of the value 0 inside the range; the fill runs from here to the thumb (centre of a bipolar slider).
     property <float> zero-fraction: root.span > 0 ? max(0.0, min(1.0, (0.0 - root.minimum) / root.span)) : 0.0;
     property <color> accent: root.enabled ? Theme.primary : Theme.disabled;
+
+    // Double-tap detection. `TouchArea.double-clicked` is unreliable on Android touch: every tap ends with a
+    // pointer exit that resets its click count, so the second tap would start at 0.
+    property <bool> has-last-down: false;
+    property <duration> last-down-time;
+    property <length> last-down-x;
+    property <length> last-down-y;
+    // Set by a reset so the rest of that gesture (`moved`) does not overwrite the neutral value.
+    property <bool> gesture-reset: false;
 
     Rectangle {
         x: root.track-start;
@@ -56,17 +67,35 @@ export component ValueSlider inherits Rectangle {
         }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                self.emit-value();
+                if (root.reset-on-double-tap
+                    && root.has-last-down
+                    && animation-tick() - root.last-down-time < Theme.double-tap-time
+                    && abs(touch.mouse-x - root.last-down-x) < Theme.double-tap-slop
+                    && abs(touch.mouse-y - root.last-down-y) < Theme.double-tap-slop) {
+                    // Second tap: reset instead of emitting; clear the state so a third tap starts afresh.
+                    root.has-last-down = false;
+                    root.gesture-reset = true;
+                    root.reset();
+                } else {
+                    if (root.reset-on-double-tap) {
+                        root.has-last-down = true;
+                        root.last-down-time = animation-tick();
+                        root.last-down-x = touch.mouse-x;
+                        root.last-down-y = touch.mouse-y;
+                    }
+                    root.gesture-reset = false;
+                    self.emit-value();
+                }
             }
             if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                root.gesture-reset = false;
                 root.released();
             }
         }
         moved => {
-            self.emit-value();
-        }
-        double-clicked => {
-            root.reset();
+            if (!root.gesture-reset) {
+                self.emit-value();
+            }
         }
     }
 }

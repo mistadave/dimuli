@@ -26,6 +26,11 @@ export global Theme {
     out property <length> touch-target: 48px;
     // Smaller height for the editor panel toggle and the compare button (owner request).
     out property <length> compact-button-height: 36px;
+    // Double tap on a slider: maximum time between the taps and maximum distance between the touch points.
+    out property <duration> double-tap-time: 500ms;
+    out property <length> double-tap-slop: 10px;
+    // Smallest width of the compare button.
+    out property <length> compare-button-min-width: 64px;
     out property <length> template-thumb: 56px;
     out property <length> swatch: 40px;
     out property <length> handle-length: 32px;

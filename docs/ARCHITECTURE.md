@@ -17,7 +17,7 @@ Problem sie verlangt.
 └────────┼───────────────────────────────────────────────────┼───────┘
          │                                                   ▼
    Kotlin-Activity                                  collage-core (reine Logik)
-   (Photo Picker, Umwandlung HEIC/WebP,             Layout, Geometrie, Zuschnitt,
+   (Photo Picker, Umwandlung HEIC/WebP,             Layout, Geometrie, Zuschnitt, Filter,
     MediaStore, Teilen, Edge-to-Edge, Zurück-Geste) Export-Renderer
 ```
 
@@ -28,7 +28,7 @@ Problem sie verlangt.
 | 1 | **Ein Zustand** (`AppState`) im UI-Thread, nur der Controller verändert ihn | Keine Synchronisation, ein Ort für die Wahrheit |
 | 2 | **Einbahn-Datenfluss:** Event → Controller → Core → View-Models → UI | Nachvollziehbar, UI bleibt dumm |
 | 3 | Core rechnet in **Collage-Einheiten** (1.0 = Collage-Breite) | Gleiche Logik für Bildschirm und Export, unabhängig von Pixelgrößen; Abstände sind in x und y gleich groß |
-| 4 | **Eine Zuschnitt-Funktion** für Vorschau *und* Export | Export sieht garantiert aus wie die Vorschau |
+| 4 | **Eine Zuschnitt- und eine Filterfunktion** für Vorschau *und* Export (Filter nach dem Verkleinern: `apply_adjustments`) | Export sieht garantiert aus wie die Vorschau; Presets sind nur Reglerwerte, es gibt keinen presetspezifischen Pixelcode |
 | 5 | Layout als **Binärbaum aus Splits** | Jede Trennlinie = ein `ratio`; Vorlagen und Ziehen werden trivial |
 | 6 | Hintergrundarbeit nur in **kurzlebigen Threads** mit eigenen Daten | Kein Shared State, kein Async-Runtime nötig |
 | 7 | Plattform hinter **einem Trait** + Ergebnis als `PlatformEvent` | Desktop zum Entwickeln, Android nur als dünne Hülle |
@@ -46,7 +46,8 @@ Reine Rust-Logik ohne UI- oder Plattformabhängigkeit. Module:
 | `collage` | `Collage` (Gesamtmodell) und alle Bearbeitungsoperationen; `effective_style` (Stil für Geometrie, Vorschau und Export) |
 | `crop` | Zuschnitt: aus Bildgröße, Zellgröße und `CellTransform` das sichtbare Quellrechteck |
 | `decode` | `decode_unoriented(path)` (Dekodieren mit Limits `DECODE_MAX_*`, liefert Bild + EXIF-Orientierung) und `decode_image(path)` (zusätzlich orientiert); geteilt von Export und App-Vorschau |
-| `render` | Export: `compose` (Bilder einzeln über `decode_unoriented` dekodieren, den `placements()`-Crop in gespeicherte Pixel zurückrechnen, ohne Kopie als View direkt auf Zellgröße verkleinern und erst die kleine Zelle orientieren – Spitzenspeicher ≈ dekodiertes Bild + Zelle; 16-Bit/Float/Graustufen+Alpha brauchen zusätzlich eine 8-Bit-RGBA-Kopie des sichtbaren Ausschnitts; Quellen mit Alpha werden premultipliziert skaliert, damit keine Farbsäume entstehen; Eckenradius per antialiasierter Abdeckungsmaske, Kantenrundung der Pixelrechtecke ohne Lücken) und `render` (JPEG-Kodierung); `ExportOptions { long_edge, jpeg_quality }` wird geklemmt (`1..=MAX_EXPORT_LONG_EDGE` = 8192, Qualität 1–100); Hintergrund mit Alpha wird über Weiß gemischt |
+| `render` | Export: `compose` (Bilder einzeln über `decode_unoriented` dekodieren, den `placements()`-Crop in gespeicherte Pixel zurückrechnen, ohne Kopie als View direkt auf Zellgröße verkleinern und erst die kleine Zelle orientieren – Spitzenspeicher ≈ dekodiertes Bild + Zelle; 16-Bit/Float/Graustufen+Alpha brauchen zusätzlich eine 8-Bit-RGBA-Kopie des sichtbaren Ausschnitts; Quellen mit Alpha werden premultipliziert skaliert, damit keine Farbsäume entstehen; Eckenradius per antialiasierter Abdeckungsmaske, Kantenrundung der Pixelrechtecke ohne Lücken) und `render` (JPEG-Kodierung); `ExportOptions { long_edge, jpeg_quality }` wird geklemmt (`1..=MAX_EXPORT_LONG_EDGE` = 8192, Qualität 1–100); Hintergrund mit Alpha wird über Weiß gemischt; jede Zelle wird vor dem Einblenden mit `apply_adjustments` gefiltert (Filterfunktion der Vorschau, `detail_px_for_crop` für den Klarheitsradius), der Hintergrund nie |
+| `filter` | `Adjustments` (9 Regler als `i8`, 0 = neutral; Verblassen 0–100, sonst −100–100), `FilterSlider` (Reihenfolge der Regler im Panel), 8 `Preset`s als reine Reglerwerte (`Preset::adjustments`, `Adjustments::scaled` für die Stärke), `FilterLuts` (aus den Reglern einmal berechnet), `apply_adjustments` (Ton-LUT für Helligkeit/Kontrast/Lichter/Schatten, Sättigung, Weißabgleich und Verblassen als LUT, Klarheit als Luma-Unschärfemaske mit bildrelativem Radius; neutrale Regler lassen alle Pixel unberührt), `detail_px_for_crop` |
 | `error` | `CoreError` (`thiserror`) |
 
 ### Datenmodell
@@ -55,6 +56,7 @@ Reine Rust-Logik ohne UI- oder Plattformabhängigkeit. Module:
 pub struct Collage {
     aspect: AspectRatio,              // 8 Formate, siehe `AspectRatio::ALL`
     style: Style,                     // spacing, padding, corner_radius, background: Rgba
+    adjustments: Adjustments,         // 9 Filterregler für alle Bilder; Hintergrund und Abstände bleiben unberührt
     layout: LayoutNode,
     cells: Vec<Cell>,                 // index = CellId; Felder privat, Zugriff über Methoden
 }
@@ -95,10 +97,16 @@ impl Collage {
     pub fn set_style(&mut self, style: Style);       // klemmt auf gültige Werte
     pub fn effective_style(&self) -> Style;          // Stil für Geometrie, Vorschau und Export; style() bleibt der gespeicherte Wert
     pub fn cell_at(&self, point: Vec2) -> Option<CellId>; // Hit-Test für Tauschen
+    pub fn adjustments(&self) -> Adjustments;
+    pub fn set_adjustments(&mut self, adjustments: Adjustments); // klemmt auf die Reglerbereiche; Vorlagen- und Formatwechsel behalten sie
 }
 
 pub fn source_crop(image: Size, cell: Size, t: CellTransform) -> Rect; // crop-Modul
 pub fn render(collage: &Collage, sources: &[ImageSource], opts: ExportOptions) -> Result<Vec<u8>, CoreError>;
+
+// filter-Modul: dieselbe Funktion filtert Vorschau, Vorschaubilder der Presets und Export-Zellen (RGBA8 in place;
+// `detail_px` = kurze Kante des ganzen Bildes in Pixeln der Puffer-Auflösung, Grundlage des Klarheitsradius)
+pub fn apply_adjustments(rgba: &mut [u8], width: u32, height: u32, luts: &FilterLuts, detail_px: f32) -> Result<(), CoreError>;
 ```
 
 ## dimuli-app
@@ -107,10 +115,10 @@ pub fn render(collage: &Collage, sources: &[ImageSource], opts: ExportOptions) -
 |---|---|
 | `lib.rs` | `run(platform)`: UI erstellen, Controller verdrahten |
 | `main.rs` | Desktop-Einstieg: `run(DesktopPlatform)`; wählt standardmäßig winit mit Software-Renderer (WSLg-OpenGL-Problem), `SLINT_BACKEND` überschreibt das |
-| `state.rs` | `AppState { screen, collage, images, busy: Option<Busy> (Laden, Export, `Picking`: Bildauswahl offen, unsichtbar; `Copying`: Kotlin kopiert, `Decoding`: Rust dekodiert; beide unsichtbar, Overlay erst nach 250 ms als `CopyingShown` bzw. `Loading`), message, templates, canvas_area, canvas, confirm_back, gesture, share_supported }` samt allen Zustandsübergängen (Gesten-Zustandsmaschine `Gesture`, Laden, Export, Zurück, Stil); Meldungen haben eine Art (Fehler/Hinweis/Erfolg) und eine Sequenznummer; `canvas` wird aus `canvas_area` und dem Collage-Format berechnet; reines Rust, ohne Fenster testbar |
-| `images.rs` | Laden im Hintergrund-Thread (Dekodieren über `collage_core::decode_unoriented`, danach Vorschau ≤ `preview_max_edge(n)` verkleinern und orientieren, mit nur einer Kopie des Pixelpuffers; Fehler sind `CoreError`); `ImageStore`: `ImageId → { path, preview: slint::Image, preview_size }`, `sources(&Collage)` liefert die `ImageSource`s für den Export |
-| `controller.rs` | Dünn: verbindet UI-Callbacks und `PlatformEvent`s mit `AppState`-Übergängen und stößt danach `refresh` an; `post()` bringt Aktionen aus anderen Threads in den UI-Thread (Controller per `thread_local` auffindbar); `update_gesture` aktualisiert bei Gesten nur die betroffenen Zeilen; ein `Timer` blendet Erfolgsmeldungen aus |
-| `view.rs` | Reine Umrechnung Collage-Einheiten ↔ Pixel (1.0 = Canvas-Breite in px), `source-clip-*`, Trennlinien-Touchflächen (≥ 48 px), Wheel-Zoom; `fit_canvas` (größte Canvas mit Collage-Format in der verfügbaren Fläche, ungültige Werte ergeben 0); Gesten-Schnellpfad (bei geänderter Meldung oder anderem Bildschirm voller Refresh); `Models::snapshot/apply` schreibt `CellView`/`DividerView`/`TemplateView` in die Slint-Models (nur geänderte Zeilen) |
+| `state.rs` | `AppState { screen, collage, images, busy: Option<Busy> (Laden, Export, `Picking`: Bildauswahl offen, unsichtbar; `Copying`: Kotlin kopiert, `Decoding`: Rust dekodiert; beide unsichtbar, Overlay erst nach 250 ms als `CopyingShown` bzw. `Loading`), message, templates, canvas_area, canvas, confirm_back, gesture, share_supported }` samt allen Zustandsübergängen (Gesten-Zustandsmaschine `Gesture`, Laden, Export, Zurück, Stil, Filter); Meldungen haben eine Art (Fehler/Hinweis/Erfolg) und eine Sequenznummer; `canvas` wird aus `canvas_area` und dem Collage-Format berechnet; Filterzustand: `filter_choice` (`FilterChoice`: Preset oder `Custom`), `filter_intensity` (Stärke 0–100 %), `comparing` (Vorher gedrückt) und `filter_seq` (zählt Reglerwechsel; gefilterte Vorschauen merken sich ihre Nummer), dazu die Übergänge `select_filter_preset`, `set_filter_intensity`, `set_filter_slider`, `reset_filter_slider`, `set_comparing` sowie `begin_filter`/`finish_filter` und `begin_thumbnails`/`finish_thumbnails` (je höchstens ein Job gleichzeitig); reines Rust, ohne Fenster testbar |
+| `images.rs` | Laden im Hintergrund-Thread (Dekodieren über `collage_core::decode_unoriented`, danach Vorschau ≤ `preview_max_edge(n)` verkleinern und orientieren, mit nur einer Kopie des Pixelpuffers; Fehler sind `CoreError`); `ImageStore`: `ImageId → { path, preview: slint::Image, preview_size }`, `sources(&Collage)` liefert die `ImageSource`s für den Export; zusätzlich je Bild die ungefilterte Quelle (`source`, geteilter Pixelpuffer, bleibt die einzige Quelle) und, nur solange ein Filter aktiv ist, die gefilterte Vorschau (`filtered` samt `filtered_seq`; `shown(comparing)` wählt die angezeigte); `filter_preview` (filtert eine Kopie der Quelle mit `apply_adjustments`, Klarheitsradius aus der kurzen Bildkante), `preset_thumbnails` (alle 8 Presets auf dem mittigen Quadrat des ersten Bildes, höchstens `PRESET_THUMB_PX` groß), `next_to_filter` (wählt das am längsten nicht gefilterte Bild) |
+| `controller.rs` | Dünn: verbindet UI-Callbacks und `PlatformEvent`s mit `AppState`-Übergängen und stößt danach `refresh` an; `post()` bringt Aktionen aus anderen Threads in den UI-Thread (Controller per `thread_local` auffindbar); `update_gesture` aktualisiert bei Gesten nur die betroffenen Zeilen; ein `Timer` blendet Erfolgsmeldungen aus; nach jedem `update` startet `schedule_filter` (Thread `filter`) bzw. `schedule_thumbnails` (Thread `thumbnails`) den nächsten Hintergrund-Job, falls einer fällig ist (`catch_unwind`, Ergebnis per `post`) |
+| `view.rs` | Reine Umrechnung Collage-Einheiten ↔ Pixel (1.0 = Canvas-Breite in px), `source-clip-*`, Trennlinien-Touchflächen (≥ 48 px), Wheel-Zoom; `fit_canvas` (größte Canvas mit Collage-Format in der verfügbaren Fläche, ungültige Werte ergeben 0); Gesten-Schnellpfad (bei geänderter Meldung oder anderem Bildschirm voller Refresh); `Models::snapshot/apply` schreibt `CellView`/`DividerView`/`TemplateView` und die Filter-Models (`FilterSliderView` der 9 Regler, Preset-Namen und -Vorschaubilder) in die Slint-Models (nur geänderte Zeilen); `cell_views` nimmt je Feld das gefilterte Vorschaubild, bei gehaltenem „Vorher“ (`comparing`) oder ohne aktiven Filter das ungefilterte |
 | `licenses.rs` | Lizenzhinweise der Info-Seite: bettet `licenses/rust-crates.txt` (generiert) und `licenses/other-components.txt` (von Hand) per `include_str!` ein und parst sie (`parse`, panikfrei) zu `LicenseEntry { name, packages, text }`; `Models::attach` übergibt sie als Modell an `Backend.licenses`, zusammen mit `CARGO_PKG_VERSION` |
 | `settings.rs` | `AppSettings` (Standardwerte des Benutzers, `Default` = Werkseinstellung): Format, Abstand, Rand, Ecken, Hintergrund (Preset-Index oder eigene Farbe), Export-Langkante (`EXPORT_SIZE_PRESETS` 2000/3000/4000/6000 px) und JPEG-Qualität (`JPEG_QUALITY_PRESETS` 75/85/95 plus „Eigene“ 25–100 in 1er-Schritten, `set_jpeg_quality`); Setter liefern „geändert“ (= Speichern nötig); `to_text`/`parse` (tolerant, nie Fehler); `load`/`save` (atomar: Temp-Datei + `rename`); Details siehe „Einstellungen“ unten |
 | `texts.rs` | Vom Rust-Code erzeugte deutsche Meldungen (Texte der `.slint`-Dateien: `ui/texts.slint`) |
@@ -200,8 +208,11 @@ bewusst hingenommen, D-07): dort funktionieren Pinch-Zoom und das Ablegen beim T
    Lizenzkarten; alles unter der festen Zurück-Leiste scrollt als eine `ScrollView` (Tippen klappt den vollen Text auf; welcher Eintrag offen ist, ist reiner UI-Zustand in
    `about-screen.slint`). Erreichbar nur von den Einstellungen ohne laufende Arbeit (`AppState::open_about`);
    Zurück (Button und Geste) führt zu den Einstellungen und ist `Handled`, die App schließt sich dabei nicht.
-4. **Editor:** Canvas, darunter Vorlagenleiste; Einstellungen (Format, Abstand, Radius, Farbe) als ausklappbares Panel;
-   Aktionen „Speichern“ und „Teilen“ in der oberen Leiste.
+4. **Editor:** Canvas, darunter Vorlagenleiste; darunter die Umschalter „Stil | Filter“ (`ChoiceRow`, 36 px gezeichnet, 48 px Touchfläche). „Stil“ klappt
+   die Einstellungen (Format, Abstand, Radius, Farbe) aus, „Filter“ das Filter-Panel (`filter-panel.slint`, `preset-bar.slint`): Presets mit Vorschaubildern,
+   Stärke (nur für Presets außer „Original“), 9 Regler (Doppeltipp setzt einen Regler zurück) und der Knopf „Vorher“ (`compare-button.slint`,
+   gedrückt halten zeigt die ungefilterten Bilder). Hochformat: das Filter-Panel scrollt mit begrenzter Höhe (`Theme.filter-panel-max-height`);
+   Querformat: im Seitenpanel. Aktionen „Speichern“ und „Teilen“ in der oberen Leiste.
 
 Lizenzdateien (`crates/dimuli-app/licenses/`, Format: je Lizenztext ein Abschnitt aus den Zeilen `@@@@ LICENSE <Name>`,
 `@@@@ PACKAGES <a 1.0, b 2.0>`, `@@@@ TEXT` und dem vollen Text):
@@ -231,6 +242,24 @@ Bildgröße + erzeugt Vorschaubild → Controller erstellt `Collage` mit erster 
 Thread `exporter`: `render()` (Panic wird per `catch_unwind` zum Fehler) → `post` → `AppState::finish_export` beendet `busy` (Ende des Ladezustands ist das Render-Ende, nicht die Antwort der Plattform) →
 bei Erfolg `platform.save_to_gallery(bytes)` bzw. `share(bytes)` → `Saved/Shared` → Meldung (Teilen zeigt bei Erfolg keine Meldung, D-11); bei Fehler wird der `CoreError` geloggt und eine deutsche Meldung gezeigt
 (Quellbild fehlt/unlesbar vs. allgemein). Während des Exports schluckt das Overlay alle Eingaben und die Zurück-Geste ist `Handled` (ohne Wirkung).
+
+**Filtern:** Regler oder Preset (Slint) → `AppState` setzt die `Adjustments` der `Collage` und erhöht `filter_seq` (jede Änderung beendet auch ein gehaltenes „Vorher“) →
+nach jedem `update` startet `begin_filter` höchstens einen Job (`filter_in_flight`): das Bild in Zellreihenfolge, das für die aktuelle Nummer noch nicht gefiltert ist, bei gleichem Stand das am längsten
+nicht gefilterte (reihum, damit ein langes Ziehen alle Bilder auffrischt und nicht nur das erste) → Thread `filter`: `filter_preview` filtert eine Kopie der ungefilterten Quelle (`catch_unwind`) → `post` → `finish_filter` installiert das Ergebnis und
+verwirft veraltete (Nummer nicht größer als `neutral_seq`), neutrale und unbekannte Ergebnisse; danach startet derselbe `update` das nächste Bild. Es gewinnt immer der neueste Reglerstand: ein Bild, das während des Ziehens fertig wird,
+wird beim nächsten Stand neu gefiltert. Wird der Filter neutral (Original, alle Regler 0), löscht `clear_filtered` die gefilterten Vorschauen; neutrale Regler berühren keinen Pixel.
+Gesten (`update_gesture`) starten nie einen Job, im UI-Thread läuft keine Pixelarbeit. Ein Fehler wird geloggt und für diese Nummer nicht wiederholt (das Bild bleibt ungefiltert).
+Die Vorschaubilder der Presets rendert Thread `thumbnails` einmal pro Collage aus dem ersten Bild (`begin_thumbnails`/`finish_thumbnails`, `preset_thumbnails` mit denselben Presetwerten wie die Regler).
+Der Export filtert jede Zelle nach dem Verkleinern mit `apply_adjustments` und `detail_px_for_crop`; bei Klarheit weicht er am Zellrand minimal von der Vorschau ab (Clamp-to-Edge statt der Nachbarpixel außerhalb des Zuschnitts), bewusst hingenommen.
+Der Filter wird nicht gespeichert: jede neue Collage beginnt bei „Original“ (Zurücksetzen in `finish_loading` und `confirm_back`), Vorlagen- und Formatwechsel behalten ihn.
+
+### Filter-Regler und Touch-Ziele
+
+- **Doppeltipp auf einen Regler** (setzt ihn auf neutral): `ValueSlider` erkennt ihn selbst, weil `TouchArea.double-clicked` bei Touch auf Android nie auslöst (jedes Antippen endet mit einem Pointer-Exit, der den Klickzähler zurücksetzt). Im `pointer-event` zählen zwei
+  Linksdrücke innerhalb von `Theme.double-tap-time` (500 ms, gemessen mit `animation-tick()`) und `Theme.double-tap-slop` (10 px) als Doppeltipp; der zweite löst `reset` statt eines Werts aus, `gesture-reset` unterdrückt den Rest der Geste (`moved`).
+  Nur Regler mit `reset-on-double-tap: true` (die 9 Filterregler) tun das, die Regler im Stil-Panel und in den Einstellungen bleiben unverändert und melden bei jedem Drücken einen Wert. Der Reset setzt die Wahl nur dann auf „Benutzerdefiniert“, wenn sich ein Wert wirklich ändert.
+- **Touch-Muster 36/48:** Kompakte Knöpfe („Stil | Filter“ über `ChoiceRow.button-height`, „Vorher“ als `CompareButton`) sind nur `Theme.compact-button-height` = 36 px hoch gezeichnet, ihre Zelle und `TouchArea` aber `Theme.touch-target` = 48 px hoch; der gezeichnete Knopf sitzt mittig darin (Layout je Reihe 12 px höher).
+  So bleibt die Richtlinie (Touch-Ziele ≥ 48 px) eingehalten.
 
 ### Formate
 
@@ -298,6 +327,9 @@ nie durch geänderte Einstellungen; Änderungen sind während `busy` gesperrt.
 | `MAX_IMAGES` | 36 | 6x6-Raster; darüber verdecken die 48-px-Griffe der Trennlinien auf dem Handy zu viel der Felder für Verschieben und Tauschen (D-06); der Photo Picker wird mit 36 geöffnet, der Desktop kürzt längere Argumentlisten mit Hinweis |
 | `PREVIEW_MAX_EDGE` | 2048 px | Speicher in der UI begrenzen; bis 9 Bilder 2048 px, darüber `preview_max_edge(n)` = abgerundet 2048 · √(9/n) (36 Bilder: 1024 px), damit der Vorschauspeicher auf dem Stand von 9 Bildern bleibt |
 | `FULL_STYLE_CELLS_PER_LINE` | 4 | Bis 4 Felder pro Zeile/Spalte gilt der Stil unverändert (1–9 Bilder pixelgleich); ab 5 wirken Abstand, Rand und Eckenradius mit dem Faktor 4/n (`Collage::effective_style`, Vorschau und Export gleich, D-01/D-02) |
+| `DETAIL_SIGMA_REL` | 0.005 | Sigma der Klarheits-Unschärfe als Anteil der kurzen Kante des ganzen Bildes (D-09, bildrelativ, in Vorschau und Export gleich); kleiner als `SIGMA_MIN_PX` = 0,8 px lässt Klarheit aus; vom Besitzer in 09-08 so bestätigt |
+| `SLIDER_MAX` | 100 | Reglerbereich −100…100, Verblassen 0…100; Stärke eines Presets 0–100 % (`FULL_INTENSITY`) |
+| `PRESET_THUMB_PX` | 168 px | Längste Kante der Preset-Vorschaubilder (`Theme.preset-thumb` 64 logische px bei etwa 2,6 Geräte-Pixeln je logischem Pixel) |
 | `EXPORT_LONG_EDGE` | 3000 px | Gute Qualität bei vertretbarer Dateigröße |
 | `DECODE_MAX_PIXELS` | 64 MP | Schutz vor manipulierten/riesigen Bildern; 64 MP RGBA sind 256 MB, der Export braucht nur 3000 px, Android verkleinert größere Bilder schon beim Kopieren |
 | `DECODE_MAX_EDGE` | 16 384 px | Längste erlaubte Kante |
@@ -310,8 +342,12 @@ nie durch geänderte Einstellungen; Änderungen sind während `busy` gesperrt.
 
 Überschreitet ein Bild eine der `DECODE_*`-Grenzen, sieht der Benutzer die Meldung „zu groß“ (nicht „unlesbar“).
 
+Speicher mit Filter: Mit aktivem Filter hält jedes Bild die ungefilterte Quelle und die gefilterte Vorschau, also etwa das Doppelte des Vorschaubudgets; ohne aktiven Filter gibt es keine gefilterten Vorschauen.
+Im Emulator (09-09, echte 12-MP-Fotos) lag `VmHWM` mit 9 Fotos und „Dramatisch“ bei 615 MB, mit 36 Fotos und „Lebendig“ samt Ziehen bei 587 MB (Phase 8 ohne Filter: 486 MB bei 25 Fotos), also etwa +100 bis +115 MB.
+Der Filter konvergierte in 2,4 s (9 Fotos) bzw. 3,4 s (36 Fotos); der Export von 36 Fotos dauerte etwa 40 s.
+
 ## Bewusst nicht in v1
 
-Persistenz/Projekte speichern, Undo/Redo, Text/Sticker, Filter, freie Anordnung,
-Übersetzungen (nur vorbereitet). Die Architektur verbaut nichts davon: Undo z. B. wäre ein Stapel von
+Persistenz/Projekte speichern, Undo/Redo, Text/Sticker, freie Anordnung,
+Übersetzungen (nur vorbereitet). Ebenfalls nicht gebaut (Filter sind es): Vignette, Filter pro Bild und ein Standardfilter in den Einstellungen. Die Architektur verbaut nichts davon: Undo z. B. wäre ein Stapel von
 `Collage`-Klonen im Controller.

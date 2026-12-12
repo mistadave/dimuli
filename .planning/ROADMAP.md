@@ -22,7 +22,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 6: Polish and v1 Acceptance** - Lifecycle, performance with large images, error messages, open review notes, real-device acceptance
 - [x] **Phase 7: Developer Docs for the Android Build** - Replace `cargo-apk` commands in `CLAUDE.md` with the `cargo ndk` + Gradle flow
 - [x] **Phase 8: More Than 9 Images** - Grid generator for counts above 9; raise `MAX_IMAGES` to 36 (D-06)
-- [ ] **Phase 9: Filters and Adjustments** - Filter presets plus manual adjustments (brightness, contrast, saturation, tint, fade, warmth, ...) in preview and export
+- [x] **Phase 9: Filters and Adjustments** - Filter presets plus manual adjustments (brightness, contrast, saturation, tint, fade, warmth, ...) in preview and export (completed 2026-12-12)
 
 ## Phase Details
 
@@ -174,7 +174,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
   4. The filter survives template and format changes, is not saved, and every new collage starts at "Original"
   5. On the emulator with 9 and 36 large photos peak memory with an active filter, compare and export stays below 1 GiB, and on a real device a finger double tap resets a slider
 **Depends on:** Phase 8
-**Plans:** 8/11 plans executed
+**Plans:** 11/11 plans complete
 
 Plans:
 **Wave 1**
@@ -200,10 +200,10 @@ Plans:
 - [x] 09-08-PLAN.md — Owner tunes preset values and slider strengths on the desktop (checkpoint:decision), constants applied
 
 **Wave 8** *(blocked on Wave 7 completion)*
-- [ ] 09-09-PLAN.md — Emulator: 9 and 36 photos, preset convergence, live drag without ANR, compare, double tap, export, peak memory below 1 GiB
+- [x] 09-09-PLAN.md — Emulator: 9 and 36 photos, preset convergence, live drag without ANR, compare, double tap, export, peak memory below 1 GiB
 
 **Wave 9** *(blocked on Wave 8 completion)*
-- [ ] 09-10-PLAN.md — Code review + critical fixes, full gates, docs record filters as built
+- [x] 09-10-PLAN.md — Code review + critical fixes, full gates, docs record filters as built
 
 **Wave 10** *(blocked on Wave 9 completion)*
-- [ ] 09-11-PLAN.md — Owner check on desktop, phone or emulator; milestone 12 ticked
+- [x] 09-11-PLAN.md — Owner check on desktop, phone or emulator; milestone 12 ticked

@@ -4,25 +4,31 @@ import { Backend } from "backend.slint";
 
 // Press-and-hold before/after button (D-13): held shows the unfiltered collage, release shows the filter again.
 // Rust also ends a stuck compare on export, back and filter changes.
+// The drawn button is `compact-button-height` high; the touch area is a full touch target high.
 export component CompareButton inherits Rectangle {
     in property <bool> enabled: true;
 
-    min-width: 64px;
-    min-height: Theme.compact-button-height;
-    max-height: Theme.compact-button-height;
-    border-radius: Theme.radius-s;
-    background: !root.enabled ? Theme.surface : (area.pressed ? Theme.primary : Theme.surface-raised);
+    min-width: Theme.compare-button-min-width;
+    min-height: max(Theme.compact-button-height, Theme.touch-target);
+    max-height: max(Theme.compact-button-height, Theme.touch-target);
 
-    label := Text {
-        x: Theme.spacing-s;
-        width: parent.width - 2 * Theme.spacing-s;
-        height: parent.height;
-        text: Texts.compare;
-        overflow: elide;
-        font-size: Theme.font-s;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        color: !root.enabled ? Theme.disabled : area.pressed ? Theme.on-primary : Theme.on-surface;
+    visual := Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: Theme.compact-button-height;
+        border-radius: Theme.radius-s;
+        background: !root.enabled ? Theme.surface : (area.pressed ? Theme.primary : Theme.surface-raised);
+
+        label := Text {
+            x: Theme.spacing-s;
+            width: parent.width - 2 * Theme.spacing-s;
+            height: parent.height;
+            text: Texts.compare;
+            overflow: elide;
+            font-size: Theme.font-s;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: !root.enabled ? Theme.disabled : area.pressed ? Theme.on-primary : Theme.on-surface;
+        }
     }
 
     area := TouchArea {
@@ -37,5 +43,5 @@ export component CompareButton inherits Rectangle {
         }
     }
 
-    preferred-width: label.preferred-width + 2 * Theme.spacing-s;
+    preferred-width: visual.preferred-width + 2 * Theme.spacing-s;
 }

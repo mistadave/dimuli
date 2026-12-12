@@ -14,11 +14,19 @@ export component ChoiceRow inherits VerticalLayout {
     for row in Math.ceil(root.labels.length / root.columns): HorizontalLayout {
         spacing: Theme.spacing-s;
         for column in root.columns: Rectangle {
-            min-height: root.button-height;
-            max-height: root.button-height;
+            // The cell is at least a touch target high; a smaller button is drawn centred in it, and the
+            // empty margin above and below still selects it.
+            min-height: max(root.button-height, Theme.touch-target);
+            max-height: max(root.button-height, Theme.touch-target);
+            if row * root.columns + column < root.labels.length: TouchArea {
+                clicked => {
+                    root.choose(row * root.columns + column);
+                }
+            }
             if row * root.columns + column < root.labels.length: AppButton {
+                y: (parent.height - self.height) / 2;
                 width: parent.width;
-                height: parent.height;
+                height: root.button-height;
                 compact: true;
                 text: root.labels[row * root.columns + column];
                 primary: row * root.columns + column == root.selected;

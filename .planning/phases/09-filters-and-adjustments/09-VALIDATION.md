@@ -3,9 +3,9 @@ phase: "9"
 slug: "filters-and-adjustments"
 # status lifecycle: draft (seeded by plan-phase) → validated (set by validate-phase §6)
 # audit-milestone §5.5 distinguishes NOT-VALIDATED (draft) from PARTIAL (validated + nyquist_compliant: false) (#2117)
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: validated
+nyquist_compliant: true
+wave_0_complete: true
 created: "2026-11-17"
 ---
 
@@ -43,19 +43,19 @@ Requirement-level map from `09-RESEARCH.md` § Validation Architecture; task IDs
 
 | Requirement | Behavior | Test Type | Automated Command | File Exists | Status |
 |-------------|----------|-----------|-------------------|-------------|--------|
-| FILT-01 | Neutral adjustments bit-identical; `compose` with neutral filter equals today's output | unit | `cargo test -p collage-core --lib neutral` | ❌ W0 | ⬜ pending |
-| FILT-01 | Direction tests per slider; tone LUT monotonic at all extremes | unit | `cargo test -p collage-core --lib filter::tests` | ❌ W0 | ⬜ pending |
-| FILT-01 | `Adjustments::sanitized` / `set_adjustments` clamp; template/aspect changes keep adjustments (D-03) | unit | `cargo test -p collage-core --lib adjustments` | ❌ W0 | ⬜ pending |
-| FILT-01 | Export applies filter to image cells only; background/padding unchanged (D-02) | unit | `cargo test -p collage-core --lib render` | ❌ W0 | ⬜ pending |
-| FILT-02 | Box blur variance ≈ σ², flat unchanged, oversize radius safe | unit | `cargo test -p collage-core --lib blur` | ❌ W0 | ⬜ pending |
-| FILT-02 | Sharpening is scale invariant (N=32 vs N=64, σ = c·N) (D-09) | unit | `cargo test -p collage-core --lib sharpen_is_scale_invariant` | ❌ W0 | ⬜ pending |
-| FILT-02 | `detail_px_for_crop` consistent between preview and export | unit | `cargo test -p collage-core --lib detail` | ❌ W0 | ⬜ pending |
-| FILT-03 | 8 presets, Original neutral, intensity scaling | unit | `cargo test -p collage-core --lib preset` | ❌ W0 | ⬜ pending |
-| FILT-03 | State: preset/intensity/Custom/double-tap reset/Original/new collage (D-10, D-11, D-15) | unit | `cargo test -p dimuli-app --lib filter` | ❌ W0 | ⬜ pending |
-| FILT-04 | Job scheduling: one in flight, stale seq dropped, neutral clears (D-14) | unit | `cargo test -p dimuli-app --lib filter_job` | ❌ W0 | ⬜ pending |
-| FILT-04 | `filter_preview` leaves source buffer untouched | unit | `cargo test -p dimuli-app --lib filter_preview` | ❌ W0 | ⬜ pending |
-| FILT-04/05 | `cell_views` picks filtered vs unfiltered (compare, D-13) | unit | `cargo test -p dimuli-app --lib cell_views` | ❌ W0 | ⬜ pending |
-| FILT-01/04 | Preview == export end to end (±2 levels) | integration | `cargo test -p dimuli-app --lib preview_matches_export` | ❌ W0 | ⬜ pending |
+| FILT-01 | Neutral adjustments bit-identical; `compose` with neutral filter equals today's output | unit | `cargo test -p collage-core --lib neutral` | ✅ | ✅ green |
+| FILT-01 | Direction tests per slider; tone LUT monotonic at all extremes | unit | `cargo test -p collage-core --lib filter::tests` | ✅ | ✅ green |
+| FILT-01 | `Adjustments::sanitized` / `set_adjustments` clamp; template/aspect changes keep adjustments (D-03) | unit | `cargo test -p collage-core --lib adjustments` | ✅ | ✅ green |
+| FILT-01 | Export applies filter to image cells only; background/padding unchanged (D-02) | unit | `cargo test -p collage-core --lib render` | ✅ | ✅ green |
+| FILT-02 | Box blur variance ≈ σ², flat unchanged, oversize radius safe | unit | `cargo test -p collage-core --lib blur` | ✅ | ✅ green |
+| FILT-02 | Sharpening is scale invariant (N=32 vs N=64, σ = c·N) (D-09) | unit | `cargo test -p collage-core --lib sharpen_is_scale_invariant` | ✅ | ✅ green |
+| FILT-02 | `detail_px_for_crop` consistent between preview and export | unit | `cargo test -p collage-core --lib detail` | ✅ | ✅ green |
+| FILT-03 | 8 presets, Original neutral, intensity scaling | unit | `cargo test -p collage-core --lib preset` | ✅ | ✅ green |
+| FILT-03 | State: preset/intensity/Custom/double-tap reset/Original/new collage (D-10, D-11, D-15) | unit | `cargo test -p dimuli-app --lib filter` | ✅ | ✅ green |
+| FILT-04 | Job scheduling: one in flight, stale seq dropped, neutral clears (D-14) | unit | `cargo test -p dimuli-app --lib filter_job` | ✅ | ✅ green |
+| FILT-04 | `filter_preview` leaves source buffer untouched | unit | `cargo test -p dimuli-app --lib filter_preview` | ✅ | ✅ green |
+| FILT-04/05 | `cell_views` picks filtered vs unfiltered (compare, D-13) | unit | `cargo test -p dimuli-app --lib cell_views` | ✅ | ✅ green |
+| FILT-01/04 | Preview == export end to end (±2 levels) | integration | `cargo test -p dimuli-app --lib preview_matches_export` | ✅ | ✅ green |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
@@ -63,11 +63,11 @@ Requirement-level map from `09-RESEARCH.md` § Validation Architecture; task IDs
 
 ## Wave 0 Requirements
 
-- [ ] `crates/collage-core/src/filter.rs` with its test module (neutral, directions, monotonic LUT, presets, box blur, scale invariance, detail scale)
-- [ ] `crates/collage-core/src/render.rs` tests: filter in export, background untouched, neutral bit-identical, sharpness on 1 and 36 images
-- [ ] `crates/dimuli-app/src/state.rs` tests: filter choice transitions, scheduling/stale drop, compare resets
-- [ ] `crates/dimuli-app/src/images.rs` tests: `filter_preview` CoW, preview == export
-- [ ] `crates/dimuli-app/src/view.rs` tests: cell image selection
+- [x] `crates/collage-core/src/filter.rs` with its test module (neutral, directions, monotonic LUT, presets, box blur, scale invariance, detail scale)
+- [x] `crates/collage-core/src/render.rs` tests: filter in export, background untouched, neutral bit-identical, sharpness on 1 and 36 images
+- [x] `crates/dimuli-app/src/state.rs` tests: filter choice transitions, scheduling/stale drop, compare resets
+- [x] `crates/dimuli-app/src/images.rs` tests: `filter_preview` CoW, preview == export
+- [x] `crates/dimuli-app/src/view.rs` tests: cell image selection
 
 No framework install needed.
 
@@ -85,11 +85,11 @@ No framework install needed.
 
 ## Validation Sign-Off
 
-- [ ] All tasks have `<automated>` verify or Wave 0 dependencies
-- [ ] Sampling continuity: no 3 consecutive tasks without automated verify
-- [ ] Wave 0 covers all MISSING references
-- [ ] No watch-mode flags
-- [ ] Feedback latency < 120s
-- [ ] `nyquist_compliant: true` set in frontmatter
+- [x] All tasks have `<automated>` verify or Wave 0 dependencies
+- [x] Sampling continuity: no 3 consecutive tasks without automated verify
+- [x] Wave 0 covers all MISSING references
+- [x] No watch-mode flags
+- [x] Feedback latency < 120s
+- [x] `nyquist_compliant: true` set in frontmatter
 
-**Approval:** pending
+**Approval:** 2026-12-12 - approved by owner (desktop and emulator; real-phone finger check not performed, device not attached)
