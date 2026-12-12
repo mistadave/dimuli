@@ -17,8 +17,9 @@ use crate::geometry::Rect;
 
 /// Default length of the longer edge of the exported image in pixels.
 pub const EXPORT_LONG_EDGE: u32 = 3000;
-/// Largest long edge accepted by the renderer (bounds memory for the output image).
-pub const MAX_EXPORT_LONG_EDGE: u32 = 8192;
+/// Largest long edge accepted by the renderer (bounds memory for the output image). Equals the largest
+/// size the app offers (6000 px, about 144 MB of RGBA for a square collage).
+pub const MAX_EXPORT_LONG_EDGE: u32 = 6000;
 /// Default JPEG quality (1–100).
 pub const EXPORT_JPEG_QUALITY: u8 = 95;
 
@@ -630,7 +631,7 @@ mod tests {
         assert_eq!(output_size(&collage, 0), (1, 1));
         assert_eq!(
             output_size(&collage, u32::MAX),
-            (4608, MAX_EXPORT_LONG_EDGE)
+            (3375, MAX_EXPORT_LONG_EDGE)
         );
         let bytes = render(
             &collage,

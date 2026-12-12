@@ -17,6 +17,8 @@ use crate::view::{self, BACKGROUND_PRESETS, SwapHighlight};
 
 /// Movement in pixels after which a press becomes a drag instead of a (long) press.
 const DRAG_SLOP_PX: f32 = 10.0;
+/// Canvas area change (px per axis) above which a running gesture is cancelled (rotation, not rounding).
+const CANVAS_RESET_TOLERANCE: f32 = 1.0;
 
 /// Which screen is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -653,6 +655,13 @@ impl AppState {
     /// Stores the space the UI offers for the canvas (invalid values are ignored) and refits the canvas.
     pub(crate) fn set_canvas_area(&mut self, width: f32, height: f32) {
         if width.is_finite() && height.is_finite() && width >= 0.0 && height >= 0.0 {
+            // A rotation recreates the canvas and its touch area, which may never deliver up/cancel to a
+            // running gesture; drop it (and its highlight). Sub-pixel relayouts must not cancel a gesture.
+            let changed = (width - self.canvas_area.width).abs() > CANVAS_RESET_TOLERANCE
+                || (height - self.canvas_area.height).abs() > CANVAS_RESET_TOLERANCE;
+            if changed {
+                self.gesture = Gesture::Idle;
+            }
             self.canvas_area = Size::new(width, height);
             self.refit_canvas();
         }
@@ -2382,6 +2391,23 @@ mod tests {
         assert_eq!(collage(&state).aspect(), AspectRatio::Landscape16x9);
         state.select_aspect(8);
         assert_eq!(collage(&state).aspect(), AspectRatio::Landscape16x9);
+    }
+
+    #[test]
+    fn significant_canvas_area_change_cancels_a_swap_gesture() {
+        let mut state = editor(&[(100, 100), (100, 100), (100, 100)]);
+        let (x, y) = (state.canvas.width * 0.1, state.canvas.height * 0.1);
+        state.press(x, y);
+        state.long_press();
+        assert!(matches!(state.gesture, Gesture::Swapping { .. }));
+        // Sub-pixel relayout keeps the gesture.
+        let area = state.canvas_area;
+        state.set_canvas_area(area.width + 0.25, area.height);
+        assert!(matches!(state.gesture, Gesture::Swapping { .. }));
+        // Rotation: the gesture and its highlight are gone.
+        state.set_canvas_area(area.height, area.width + 50.0);
+        assert_eq!(state.gesture, Gesture::Idle);
+        assert_eq!(state.swap_highlight(), SwapHighlight::default());
     }
 
     #[test]

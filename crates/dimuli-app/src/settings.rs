@@ -397,11 +397,25 @@ pub(crate) fn save(dir: &Path, settings: &AppSettings) -> io::Result<()> {
     let temp = dir.join(TEMP_FILE_NAME);
     let result = write_temp(&temp, settings.to_text().as_bytes())
         .and_then(|()| fs::rename(&temp, dir.join(FILE_NAME)));
+    if result.is_ok() {
+        sync_dir(dir);
+    }
     if result.is_err() {
         // Best effort: a leftover temp file is overwritten by the next save anyway.
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// Persists the rename itself by syncing the directory (Unix only). Failures are only logged: the file is
+/// already in place, and some platforms cannot open or sync a directory.
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Err(error) = fs::File::open(dir).and_then(|d| d.sync_all()) {
+        log::warn!("cannot sync settings directory {}: {error}", dir.display());
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 fn write_temp(path: &Path, data: &[u8]) -> io::Result<()> {

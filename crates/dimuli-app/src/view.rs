@@ -250,11 +250,16 @@ pub(crate) fn cell_views(
     comparing: bool,
 ) -> Vec<CellView> {
     let mut out = Vec::new();
-    cell_views_into(&mut out, collage, images, canvas, highlight, comparing);
+    let missing = cell_views_into(&mut out, collage, images, canvas, highlight, comparing);
+    // Logged here (full refresh) and not per cell in `cell_views_into`, which runs on every pointer event.
+    if missing > 0 {
+        log::error!("no preview for {missing} cell image(s)");
+    }
     out
 }
 
 /// Like [`cell_views`] (`comparing`: show the unfiltered previews), but clears and refills `out` so a gesture can reuse one buffer.
+/// Returns how many cells were skipped because their image is missing; the caller decides whether to log.
 pub(crate) fn cell_views_into(
     out: &mut Vec<CellView>,
     collage: &Collage,
@@ -262,14 +267,15 @@ pub(crate) fn cell_views_into(
     canvas: Size,
     highlight: SwapHighlight,
     comparing: bool,
-) {
+) -> usize {
     out.clear();
+    let mut missing = 0;
     let scale = pixels_per_unit(canvas);
     // The export draws the effective radius (scaled for dense grids); the preview must match.
     let radius = collage.effective_style().corner_radius;
     for placement in collage.placements() {
         let Some(stored) = images.get(placement.image) else {
-            log::error!("no preview for image {:?}", placement.image);
+            missing += 1;
             continue;
         };
         let rect = rect_to_pixels(placement.rect, scale);
@@ -289,6 +295,7 @@ pub(crate) fn cell_views_into(
             swap_target: highlight.target == Some(placement.cell),
         });
     }
+    missing
 }
 
 /// The nine filter sliders with value and range, in the order of [`FilterSlider::ALL`].
