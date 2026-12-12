@@ -144,15 +144,18 @@ class MainActivity : NativeActivity() {
 
     /**
      * Rust: `share(jpeg: ByteArray) -> void` (`AndroidPlatform::share` in platform/android.rs), JNI
-     * signature `([B)V`. Returns at once; writes `cacheDir/share/dimuli-collage.jpg` on [io], then opens
-     * the system chooser on the UI thread. The file stays (the receiver reads it asynchronously) and is
-     * overwritten by the next share. The outcome is reported through [nativeShared].
+     * signature `([B)V`. Returns at once; writes `cacheDir/share/dimuli-<millis>.jpg` on [io], then opens
+     * the system chooser on the UI thread. The file stays (the receiver reads it asynchronously); earlier
+     * share files are deleted before the next share, so an old grant never reads a newer collage. The outcome is reported through [nativeShared].
      */
     fun share(jpeg: ByteArray) = runOnIo({ native { nativeShared(false) } }) {
+        val name: String
         try {
             val dir = File(cacheDir, "share")
             if (!dir.isDirectory && !dir.mkdirs()) throw java.io.IOException("cannot create share dir")
-            File(dir, ShareProvider.FILE_NAME).writeBytes(jpeg)
+            dir.listFiles()?.forEach { if (ShareProvider.isShareName(it.name)) it.delete() }
+            name = ShareProvider.newName()
+            File(dir, name).writeBytes(jpeg)
         } catch (e: Exception) {
             Log.e(TAG, "cannot write the share file: ${e.javaClass.simpleName}")
             native { nativeShared(false) }
@@ -160,7 +163,7 @@ class MainActivity : NativeActivity() {
         }
         runOnUiThread {
             try {
-                val uri = ShareProvider.uri()
+                val uri = ShareProvider.uri(name)
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "image/jpeg"
                     putExtra(Intent.EXTRA_STREAM, uri)
