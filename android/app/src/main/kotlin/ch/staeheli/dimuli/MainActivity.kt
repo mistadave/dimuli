@@ -29,6 +29,8 @@ class MainActivity : NativeActivity() {
     private var backCallback: OnBackInvokedCallback? = null
     @Volatile private var collageOpen = false
     @Volatile private var collageLost = false
+    /** MediaStore URI of the last collage saved by [saveToGallery]; null after a failed save or if none. */
+    @Volatile private var lastSavedUri: Uri? = null
 
     /** Single worker for file copies; never block the UI thread with I/O. */
     private val io = Executors.newSingleThreadExecutor()
@@ -109,6 +111,9 @@ class MainActivity : NativeActivity() {
      * outcome is reported through [nativeSaved]. MediaStore needs no permission for own inserts.
      */
     fun saveToGallery(jpeg: ByteArray) = runOnIo({ native { nativeSaved(false) } }) {
+        // A new save replaces the remembered file; a failed one must not leave an older file shareable,
+        // because Rust forgets its fingerprint on any failed save.
+        lastSavedUri = null
         var uri: Uri? = null
         val ok = try {
             val values = ContentValues().apply {
@@ -138,8 +143,46 @@ class MainActivity : NativeActivity() {
             }
             false
         }
+        if (ok) lastSavedUri = uri
         // Reported outside the try: a failure while reporting must not delete the finished row.
         native { nativeSaved(ok) }
+    }
+
+    /**
+     * Rust: `share_saved() -> void` (`AndroidPlatform::share_saved` in platform/android.rs), JNI signature
+     * `()V`. Opens the chooser for the gallery file written by the last successful [saveToGallery] (no copy
+     * in the cache). Returns at once; checks on [io] that the row still exists (the user may have deleted
+     * it) and opens the chooser on the UI thread. The outcome is always reported through [nativeShared].
+     */
+    fun shareSaved() = runOnIo({ native { nativeShared(false) } }) {
+        val uri = lastSavedUri
+        val exists = uri != null && try {
+            contentResolver.query(uri, arrayOf(MediaStore.Images.Media._ID), null, null, null)?.use { it.moveToFirst() } == true
+        } catch (e: Exception) {
+            Log.e(TAG, "cannot check the saved image: ${e.javaClass.simpleName}")
+            false
+        }
+        if (uri == null || !exists) {
+            Log.w(TAG, "saved image is gone")
+            lastSavedUri = null
+            native { nativeShared(false) }
+            return@runOnIo
+        }
+        runOnUiThread {
+            try {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/jpeg"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri(null, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(send, null))
+                native { nativeShared(true) }
+            } catch (e: RuntimeException) {
+                Log.e(TAG, "cannot open the share sheet: ${e.javaClass.simpleName}")
+                native { nativeShared(false) }
+            }
+        }
     }
 
     /**

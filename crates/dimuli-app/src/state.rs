@@ -99,6 +99,27 @@ pub(crate) enum ExportAction {
     Save,
     /// Open the system share dialog.
     Share,
+    /// Store it in the gallery, then share (see [`AppState::save_finished`]).
+    SaveAndShare,
+}
+
+/// Fingerprint of the last collage stored in the gallery: the exact editor state it was rendered from.
+/// Holds a cloned [`Collage`] (ids and numbers, no pixels, no JPEG); the platform remembers the file itself.
+#[derive(Debug)]
+struct SavedExport {
+    collage: Collage,
+    options: ExportOptions,
+}
+
+/// What follows a finished gallery save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AfterSave {
+    /// A plain save (or a late answer): nothing more to do.
+    Nothing,
+    /// "Save and share" and the save worked: share the gallery file itself (`Platform::share_saved`).
+    ShareSavedFile,
+    /// "Save and share" and the save failed: share the held bytes through the cache copy (`Platform::share`).
+    ShareBytes(Vec<u8>),
 }
 
 /// Why the UI is blocked. Input is ignored for every variant; only some show the busy overlay.
@@ -119,6 +140,8 @@ pub(crate) enum Busy {
     Loading,
     /// The collage is being rendered.
     Exporting,
+    /// The gallery save runs until the platform answers (`Saved`); a "save and share" then opens the share dialog.
+    Saving,
 }
 
 impl Busy {
@@ -130,12 +153,16 @@ impl Busy {
                 texts::LOADING
             }
             Busy::Exporting => texts::EXPORTING,
+            Busy::Saving => texts::SAVING,
         }
     }
 
     /// Whether the busy overlay is shown (input is blocked by the state either way).
     pub(crate) fn is_visible(self) -> bool {
-        matches!(self, Busy::CopyingShown | Busy::Loading | Busy::Exporting)
+        matches!(
+            self,
+            Busy::CopyingShown | Busy::Loading | Busy::Exporting | Busy::Saving
+        )
     }
 }
 
@@ -225,6 +252,14 @@ pub(crate) struct AppState {
     /// Side of the square divider handles in pixels (the UI theme's touch-target size); set by the controller.
     pub(crate) touch_target: f32,
     pub(crate) confirm_back: bool,
+    /// The "also save to the gallery?" dialog of the share button is open.
+    pub(crate) confirm_share: bool,
+    /// The JPEG waiting for the gallery save of a "save and share" to answer; shared afterwards, then dropped.
+    pending_share: Option<Vec<u8>>,
+    /// Collage and options of the running export; the fingerprint of the JPEG it produces.
+    export_stamp: Option<(Collage, ExportOptions)>,
+    /// The last collage saved to the gallery; "share" shares that file while the editor state is unchanged.
+    saved_export: Option<SavedExport>,
     pub(crate) gesture: Gesture,
     /// User defaults for new collages and exports; an open collage keeps the values it was created with.
     pub(crate) settings: AppSettings,
@@ -270,6 +305,10 @@ impl AppState {
             share_supported: true,
             touch_target: 0.0,
             confirm_back: false,
+            confirm_share: false,
+            pending_share: None,
+            export_stamp: None,
+            saved_export: None,
             gesture: Gesture::Idle,
             settings: AppSettings::default(),
             settings_unsaved: false,
@@ -335,7 +374,11 @@ impl AppState {
     }
 
     /// Result of saving to the gallery: a success message, the platform's message on failure.
-    pub(crate) fn save_finished(&mut self, result: Result<(), String>) {
+    /// Ends a save ([`Busy::Saving`]) and says how to continue a "save and share": the saved gallery file on
+    /// success (the held bytes are dropped), the held bytes on failure. A late result in any other state only
+    /// shows its message.
+    pub(crate) fn save_finished(&mut self, result: Result<(), String>) -> AfterSave {
+        let saved = result.is_ok();
         match result {
             Ok(()) => self.show_success(texts::SAVED),
             Err(message) => {
@@ -343,6 +386,45 @@ impl AppState {
                 self.show_error(message);
             }
         }
+        if self.busy != Some(Busy::Saving) {
+            return AfterSave::Nothing;
+        }
+        self.busy = None;
+        let share = self.pending_share.take();
+        let stamp = self.export_stamp.take();
+        // The platform forgets its remembered file on a failed save, so the fingerprint goes too.
+        self.saved_export = match stamp {
+            Some((collage, options)) if saved => Some(SavedExport { collage, options }),
+            _ => None,
+        };
+        match share {
+            Some(_) if saved => AfterSave::ShareSavedFile,
+            Some(jpeg) => AfterSave::ShareBytes(jpeg),
+            None => AfterSave::Nothing,
+        }
+    }
+
+    /// The render of a plain "save" is done: blocks input until the gallery save answers, so no second
+    /// save or share can start while this answer is outstanding. `false` (nothing changed) unless nothing is busy.
+    pub(crate) fn begin_saving(&mut self) -> bool {
+        if self.busy.is_some() {
+            return false;
+        }
+        self.busy = Some(Busy::Saving);
+        self.pending_share = None;
+        true
+    }
+
+    /// The render of a "save and share" is done: keeps `jpeg` for the share dialog and blocks input until the
+    /// gallery save answers. Returns the bytes for [`Platform::save_to_gallery`](crate::platform::Platform).
+    /// `None` (nothing changed) unless nothing is busy, i.e. directly after a successful [`AppState::finish_export`].
+    pub(crate) fn begin_saving_for_share(&mut self, jpeg: Vec<u8>) -> Option<Vec<u8>> {
+        if self.busy.is_some() {
+            return None;
+        }
+        self.busy = Some(Busy::Saving);
+        self.pending_share = Some(jpeg.clone());
+        Some(jpeg)
     }
 
     /// Result of opening the share sheet. Success shows nothing: the sheet itself is the feedback
@@ -352,6 +434,9 @@ impl AppState {
             Ok(()) => log::info!("share sheet opened"),
             Err(message) => {
                 log::error!("sharing failed: {message}");
+                // The saved gallery file may be gone (deleted by the user); the next share asks again
+                // and exports a fresh copy instead of failing the same way.
+                self.saved_export = None;
                 self.show_error(message);
             }
         }
@@ -525,6 +610,61 @@ impl AppState {
 
     // --- export ---
 
+    /// The share button: asks whether to save to the gallery as well. Only in the editor while nothing is
+    /// busy and no other dialog is open. Without a share dialog on the platform nothing is asked or rendered.
+    /// If the current state was already saved to the gallery unchanged, no dialog opens and `true` is returned:
+    /// the caller shares the saved gallery file (no new export).
+    pub(crate) fn request_share(&mut self) -> bool {
+        if self.busy.is_some()
+            || self.screen != Screen::Editor
+            || self.collage.is_none()
+            || self.confirm_back
+            || self.confirm_share
+            || self.color_picker.is_some()
+        {
+            return false;
+        }
+        if !self.share_supported {
+            log::error!("sharing is not available on this platform");
+            self.show_error(texts::SHARE_UNAVAILABLE);
+            return false;
+        }
+        self.comparing = false;
+        self.gesture = Gesture::Idle;
+        if self.saved_export_is_current() {
+            return true;
+        }
+        self.confirm_share = true;
+        false
+    }
+
+    /// The collage and export options are exactly those of the last gallery save.
+    fn saved_export_is_current(&self) -> bool {
+        self.saved_export.as_ref().is_some_and(|saved| {
+            self.collage.as_ref() == Some(&saved.collage)
+                && self.settings.export_options() == saved.options
+        })
+    }
+
+    /// The share dialog was dismissed (outside tap or back): nothing happens.
+    pub(crate) fn cancel_share(&mut self) {
+        self.confirm_share = false;
+    }
+
+    /// The user answered the share dialog: starts the export, which also saves first if `save_too`.
+    /// `None` if the dialog was not open or the export must not start.
+    pub(crate) fn answer_share(&mut self, save_too: bool) -> Option<ExportJob> {
+        if !self.confirm_share {
+            return None;
+        }
+        self.confirm_share = false;
+        self.begin_export(if save_too {
+            ExportAction::SaveAndShare
+        } else {
+            ExportAction::Share
+        })
+    }
+
     /// Starts an export: only in the editor and when nothing else is running. Returns the data for the
     /// render thread, or `None` if the export must not start. The collage is cloned, so the render does not
     /// depend on what happens in the UI afterwards.
@@ -532,16 +672,20 @@ impl AppState {
         if self.busy.is_some() || self.screen != Screen::Editor {
             return None;
         }
-        if action == ExportAction::Share && !self.share_supported {
+        if action != ExportAction::Save && !self.share_supported {
             log::error!("sharing is not available on this platform");
             self.show_error(texts::SHARE_UNAVAILABLE);
             return None;
         }
         let collage = self.collage.clone()?;
         let sources = self.images.sources(&collage);
+        let options = self.settings.export_options();
+        self.export_stamp = Some((collage.clone(), options));
         self.busy = Some(Busy::Exporting);
         self.message = None;
         self.confirm_back = false;
+        self.confirm_share = false;
+        self.pending_share = None;
         self.comparing = false;
         // A finger that is still down must not keep editing once the overlay appears.
         self.gesture = Gesture::Idle;
@@ -549,7 +693,7 @@ impl AppState {
             action,
             collage,
             sources,
-            options: self.settings.export_options(),
+            options,
         })
     }
 
@@ -576,6 +720,8 @@ impl AppState {
     /// The export could not start (e.g. the render thread could not be spawned).
     pub(crate) fn export_failed(&mut self) {
         self.busy = None;
+        self.pending_share = None;
+        self.export_stamp = None;
         self.show_error(texts::GENERIC_ERROR);
     }
 
@@ -606,7 +752,10 @@ impl AppState {
     /// editor. On the start screen (also while loading) there is nothing to go back to.
     /// While exporting, back is swallowed: neither the app closes nor the collage is discarded mid-render.
     pub(crate) fn request_back(&mut self) -> BackOutcome {
-        if self.busy == Some(Busy::Exporting) {
+        if matches!(self.busy, Some(Busy::Exporting | Busy::Saving)) {
+            BackOutcome::Handled
+        } else if self.confirm_share {
+            self.confirm_share = false;
             BackOutcome::Handled
         } else if self.confirm_back {
             self.confirm_back = false;
@@ -636,6 +785,10 @@ impl AppState {
     /// Discards the collage and returns to the start screen.
     pub(crate) fn confirm_back(&mut self) {
         self.confirm_back = false;
+        self.confirm_share = false;
+        self.pending_share = None;
+        self.export_stamp = None;
+        self.saved_export = None;
         self.screen = Screen::Start;
         self.collage = None;
         self.templates.clear();
@@ -1188,7 +1341,8 @@ impl AppState {
             && self.screen == Screen::Editor
             && self.collage.is_some()
             && self.busy.is_none()
-            && !self.confirm_back;
+            && !self.confirm_back
+            && !self.confirm_share;
     }
 
     // --- settings (defaults for new collages and exports) ---
@@ -1287,7 +1441,7 @@ impl AppState {
     /// Opens the colour picker for the screen in front: the collage background in the editor, the default
     /// background in the settings. `false` (nothing changed) elsewhere or while busy.
     pub(crate) fn open_color_picker(&mut self) -> bool {
-        if self.busy.is_some() || self.confirm_back {
+        if self.busy.is_some() || self.confirm_back || self.confirm_share {
             return false;
         }
         self.color_picker = match self.screen {
@@ -1752,6 +1906,371 @@ mod tests {
         assert!(state.collage.is_none());
         assert_eq!(state.images.len(), 0);
         assert!(!state.confirm_back);
+    }
+
+    /// Runs "save and share" up to the pending gallery save; returns the rendered bytes.
+    fn save_and_share_until_saving(state: &mut AppState) -> Vec<u8> {
+        state.request_share();
+        assert!(state.answer_share(true).is_some());
+        let jpeg = state.finish_export(Ok(vec![7, 8, 9])).unwrap();
+        assert_eq!(
+            state.begin_saving_for_share(jpeg.clone()),
+            Some(jpeg.clone())
+        );
+        jpeg
+    }
+
+    #[test]
+    fn share_dialog_opens_only_when_sharing_is_supported() {
+        let mut state = editor(&[(40, 30)]);
+        state.share_supported = false;
+        state.request_share();
+        assert!(!state.confirm_share);
+        assert!(state.busy.is_none());
+        let message = state.message.as_ref().unwrap();
+        assert_eq!(message.kind, MessageKind::Error);
+        assert_eq!(message.text, texts::SHARE_UNAVAILABLE);
+        assert!(state.answer_share(true).is_none());
+
+        state.share_supported = true;
+        state.request_share();
+        assert!(state.confirm_share);
+        assert!(
+            state.busy.is_none(),
+            "nothing is exported before the answer"
+        );
+    }
+
+    #[test]
+    fn share_dialog_is_refused_outside_the_editor_while_busy_or_with_another_dialog() {
+        let mut state = AppState::new();
+        state.request_share();
+        assert!(!state.confirm_share);
+
+        let mut state = editor(&[(40, 30)]);
+        state.busy = Some(Busy::Loading);
+        state.request_share();
+        assert!(!state.confirm_share);
+
+        state.busy = None;
+        state.request_back();
+        state.request_share();
+        assert!(!state.confirm_share);
+    }
+
+    #[test]
+    fn cancelling_the_share_dialog_exports_nothing() {
+        let mut state = editor(&[(40, 30)]);
+        state.request_share();
+        state.cancel_share();
+        assert!(!state.confirm_share);
+        assert!(state.busy.is_none());
+        assert!(state.answer_share(false).is_none());
+        assert!(state.answer_share(true).is_none());
+        assert!(state.busy.is_none());
+
+        // Back (gesture) cancels as well and does not open the discard dialog.
+        state.request_share();
+        assert_eq!(state.request_back(), BackOutcome::Handled);
+        assert!(!state.confirm_share);
+        assert!(!state.confirm_back);
+        assert_eq!(state.screen, Screen::Editor);
+    }
+
+    #[test]
+    fn share_only_exports_for_sharing_without_saving() {
+        let mut state = editor(&[(40, 30)]);
+        state.request_share();
+        let job = state.answer_share(false).unwrap();
+        assert_eq!(job.action, ExportAction::Share);
+        assert!(!state.confirm_share);
+        assert_eq!(state.busy, Some(Busy::Exporting));
+        assert_eq!(state.finish_export(Ok(vec![1, 2])), Some(vec![1, 2]));
+        assert!(state.busy.is_none());
+        assert!(state.pending_share.is_none());
+    }
+
+    #[test]
+    fn save_and_share_saves_first_then_hands_out_the_same_bytes() {
+        let mut state = editor(&[(40, 30)]);
+        state.request_share();
+        let job = state.answer_share(true).unwrap();
+        assert_eq!(job.action, ExportAction::SaveAndShare);
+        let jpeg = state.finish_export(Ok(vec![7, 8, 9])).unwrap();
+        let to_save = state.begin_saving_for_share(jpeg).unwrap();
+        assert_eq!(state.busy, Some(Busy::Saving));
+        assert!(Busy::Saving.is_visible());
+
+        // After a successful save the gallery file is shared and the held bytes are released.
+        assert_eq!(to_save, vec![7, 8, 9]);
+        assert_eq!(state.save_finished(Ok(())), AfterSave::ShareSavedFile);
+        assert!(state.busy.is_none());
+        assert!(state.pending_share.is_none());
+        let message = state.message.as_ref().unwrap();
+        assert_eq!(message.kind, MessageKind::Success);
+        assert_eq!(message.text, texts::SAVED);
+        assert_eq!(state.success_seq(), Some(message.seq));
+        // A second save answer does not share again.
+        assert_eq!(state.save_finished(Ok(())), AfterSave::Nothing);
+    }
+
+    #[test]
+    fn save_failure_shows_the_error_and_still_shares() {
+        let mut state = editor(&[(40, 30)]);
+        let jpeg = save_and_share_until_saving(&mut state);
+        assert_eq!(
+            state.save_finished(Err("full".to_owned())),
+            AfterSave::ShareBytes(jpeg)
+        );
+        assert!(state.busy.is_none());
+        assert!(state.pending_share.is_none());
+        let message = state.message.as_ref().unwrap();
+        assert_eq!(message.kind, MessageKind::Error);
+        assert_eq!(message.text, "full");
+    }
+
+    #[test]
+    fn back_is_swallowed_while_saving_for_share() {
+        let mut state = editor(&[(40, 30)]);
+        save_and_share_until_saving(&mut state);
+        assert_eq!(state.request_back(), BackOutcome::Handled);
+        assert_eq!(state.busy, Some(Busy::Saving));
+        assert!(!state.confirm_back);
+        assert_eq!(state.screen, Screen::Editor);
+        // Input stays blocked until the platform answers, then the lock is released.
+        assert!(state.begin_export(ExportAction::Save).is_none());
+        state.request_share();
+        assert!(!state.confirm_share);
+        state.save_finished(Ok(()));
+        assert!(state.busy.is_none());
+    }
+
+    #[test]
+    fn plain_save_result_never_shares() {
+        let mut state = editor(&[(40, 30)]);
+        state.begin_export(ExportAction::Save).unwrap();
+        assert!(state.finish_export(Ok(vec![1])).is_some());
+        assert!(state.begin_saving());
+        assert_eq!(state.save_finished(Ok(())), AfterSave::Nothing);
+        assert!(state.busy.is_none());
+    }
+
+    #[test]
+    fn plain_save_locks_until_saved_so_a_late_answer_cannot_end_a_later_share() {
+        let mut state = editor(&[(40, 30)]);
+        state.begin_export(ExportAction::Save).unwrap();
+        assert!(state.finish_export(Ok(vec![1])).is_some());
+        assert!(state.begin_saving());
+        assert_eq!(state.busy, Some(Busy::Saving));
+        // While the save answer is outstanding, no second save or share can start.
+        assert!(state.begin_export(ExportAction::Save).is_none());
+        state.request_share();
+        assert!(!state.confirm_share);
+        assert!(!state.begin_saving());
+        assert_eq!(state.begin_saving_for_share(vec![2]), None);
+        assert!(state.pending_share.is_none());
+        // The answer releases the lock without sharing.
+        assert_eq!(state.save_finished(Ok(())), AfterSave::Nothing);
+        assert!(state.busy.is_none());
+        // Now "save and share" can start and is ended only by its own answer. The collage changed, so the
+        // share button asks instead of sharing the saved file.
+        state.set_spacing(0.03);
+        state.request_share();
+        let job = state.answer_share(true).unwrap();
+        assert_eq!(job.action, ExportAction::SaveAndShare);
+        assert!(state.finish_export(Ok(vec![3])).is_some());
+        assert!(state.begin_saving_for_share(vec![3]).is_some());
+        assert_eq!(state.save_finished(Ok(())), AfterSave::ShareSavedFile);
+    }
+
+    /// Saves the current state to the gallery (plain "save") with the given bytes.
+    fn save_plainly(state: &mut AppState, jpeg: &[u8]) {
+        state.begin_export(ExportAction::Save).unwrap();
+        assert!(state.finish_export(Ok(jpeg.to_vec())).is_some());
+        assert!(state.begin_saving());
+        assert_eq!(state.save_finished(Ok(())), AfterSave::Nothing);
+    }
+
+    #[test]
+    fn share_after_an_unchanged_save_shares_the_saved_file_without_dialog_or_export() {
+        let mut state = editor(&[(40, 30), (30, 40)]);
+        save_plainly(&mut state, &[7, 8, 9]);
+        assert!(state.request_share());
+        assert!(!state.confirm_share);
+        assert!(state.busy.is_none());
+        // Still shareable again.
+        assert!(state.request_share());
+    }
+
+    #[test]
+    fn share_after_save_and_share_is_direct() {
+        let mut state = editor(&[(40, 30)]);
+        save_and_share_until_saving(&mut state);
+        assert_eq!(state.save_finished(Ok(())), AfterSave::ShareSavedFile);
+        assert!(state.request_share());
+        assert!(!state.confirm_share);
+    }
+
+    type Change = (&'static str, fn(&mut AppState));
+
+    #[test]
+    fn share_asks_again_after_any_change_since_the_save() {
+        let changes: [Change; 13] = [
+            ("divider", |s| {
+                let c = s.collage.as_mut().unwrap();
+                let id = c.dividers().first().unwrap().id;
+                c.drag_divider(id, Vec2 { x: 0.05, y: 0.05 }).unwrap();
+            }),
+            ("pan", |s| {
+                let c = s.collage.as_mut().unwrap();
+                let id = c.layout().cell_ids()[0];
+                c.zoom(id, 2.0, Vec2 { x: 0.5, y: 0.5 }).unwrap();
+                c.pan(id, Vec2 { x: 0.1, y: 0.1 }).unwrap();
+            }),
+            ("zoom", |s| {
+                let c = s.collage.as_mut().unwrap();
+                let id = c.layout().cell_ids()[0];
+                c.zoom(id, 1.5, Vec2 { x: 0.5, y: 0.5 }).unwrap();
+            }),
+            ("swap", |s| {
+                let c = s.collage.as_mut().unwrap();
+                let ids = c.layout().cell_ids();
+                c.swap(ids[0], ids[1]).unwrap();
+            }),
+            ("template", |s| s.select_template(1)),
+            ("spacing", |s| s.set_spacing(0.03)),
+            ("padding", |s| s.set_padding(0.03)),
+            ("corners", |s| s.set_corner_radius(0.03)),
+            ("aspect", |s| s.select_aspect(1)),
+            ("background", |s| s.select_background(1)),
+            ("filter", |s| s.select_filter_preset(1)),
+            ("export size", |s| {
+                assert!(s.set_export_size(3));
+            }),
+            ("export quality", |s| {
+                assert!(s.set_export_quality(0));
+            }),
+        ];
+        for (name, change) in changes {
+            let mut state = editor(&[(40, 30), (30, 40), (20, 20)]);
+            save_plainly(&mut state, &[1]);
+            change(&mut state);
+            assert!(!state.request_share(), "{name}");
+            assert!(state.confirm_share, "{name}");
+        }
+    }
+
+    #[test]
+    fn share_asks_after_a_failed_save() {
+        let mut state = editor(&[(40, 30)]);
+        state.begin_export(ExportAction::Save).unwrap();
+        assert!(state.finish_export(Ok(vec![1])).is_some());
+        assert!(state.begin_saving());
+        state.save_finished(Err("full".to_owned()));
+        assert!(!state.request_share());
+        assert!(state.confirm_share);
+
+        // A failed save of "save and share" remembers nothing either.
+        let mut state = editor(&[(40, 30)]);
+        save_and_share_until_saving(&mut state);
+        state.save_finished(Err("full".to_owned()));
+        assert!(!state.request_share());
+        assert!(state.confirm_share);
+    }
+
+    #[test]
+    fn failed_save_after_a_good_one_forgets_the_fingerprint() {
+        let mut state = editor(&[(40, 30)]);
+        save_plainly(&mut state, &[1]);
+        state.begin_export(ExportAction::Save).unwrap();
+        assert!(state.finish_export(Ok(vec![1])).is_some());
+        assert!(state.begin_saving());
+        state.save_finished(Err("full".to_owned()));
+        assert!(!state.request_share());
+        assert!(state.confirm_share);
+    }
+
+    #[test]
+    fn failed_share_of_the_saved_file_makes_the_next_share_ask_again() {
+        let mut state = editor(&[(40, 30)]);
+        save_plainly(&mut state, &[1]);
+        assert!(state.request_share());
+        state.share_finished(Err("gone".to_owned()));
+        assert_eq!(state.message.as_ref().unwrap().kind, MessageKind::Error);
+        assert!(!state.request_share());
+        assert!(state.confirm_share);
+    }
+
+    #[test]
+    fn plain_save_of_an_unchanged_saved_collage_still_exports() {
+        let mut state = editor(&[(40, 30)]);
+        save_plainly(&mut state, &[1]);
+        assert!(state.begin_export(ExportAction::Save).is_some());
+    }
+
+    #[test]
+    fn discarding_the_collage_forgets_the_saved_jpeg() {
+        let mut state = editor(&[(40, 30)]);
+        save_plainly(&mut state, &[1]);
+        state.confirm_back();
+        assert!(state.saved_export.is_none());
+        assert!(state.export_stamp.is_none());
+    }
+
+    #[test]
+    fn unsupported_sharing_stays_unavailable_even_after_a_save() {
+        let mut state = editor(&[(40, 30)]);
+        save_plainly(&mut state, &[1]);
+        state.share_supported = false;
+        assert!(!state.request_share());
+        assert!(!state.confirm_share);
+        assert_eq!(
+            state.message.as_ref().unwrap().text,
+            texts::SHARE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn late_save_result_does_not_release_a_different_busy_state() {
+        let mut state = editor(&[(40, 30)]);
+        state.busy = Some(Busy::Loading);
+        assert_eq!(state.save_finished(Ok(())), AfterSave::Nothing);
+        assert_eq!(state.busy, Some(Busy::Loading));
+    }
+
+    #[test]
+    fn discarding_the_collage_drops_a_pending_share() {
+        let mut state = editor(&[(40, 30)]);
+        state.pending_share = Some(vec![1]);
+        state.confirm_share = true;
+        state.confirm_back();
+        assert!(state.pending_share.is_none());
+        assert!(!state.confirm_share);
+    }
+
+    #[test]
+    fn export_failure_after_the_share_dialog_releases_the_lock() {
+        let mut state = editor(&[(40, 30)]);
+        state.request_share();
+        state.answer_share(true).unwrap();
+        assert_eq!(state.finish_export(Err(CoreError::NoImages)), None);
+        assert!(state.busy.is_none());
+        assert!(state.pending_share.is_none());
+        assert_eq!(state.message.as_ref().unwrap().kind, MessageKind::Error);
+
+        state.request_share();
+        state.answer_share(true).unwrap();
+        state.export_failed();
+        assert!(state.busy.is_none());
+    }
+
+    #[test]
+    fn begin_saving_for_share_is_refused_while_busy() {
+        let mut state = editor(&[(40, 30)]);
+        state.busy = Some(Busy::Loading);
+        assert_eq!(state.begin_saving_for_share(vec![1]), None);
+        assert_eq!(state.busy, Some(Busy::Loading));
+        assert!(state.pending_share.is_none());
     }
 
     #[test]

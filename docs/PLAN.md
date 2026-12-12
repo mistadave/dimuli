@@ -7,7 +7,7 @@ Galerie speichert oder teilt. Das Repo enthält bisher nur `CLAUDE.md`. Für die
 - Vorlagen je Bildanzahl, deren Trennlinien sich verschieben lassen
 - Bild im Feld verschieben und zoomen, Bilder zwischen Feldern tauschen
 - Abstand, Rand/Eckenradius, Hintergrundfarbe und Seitenverhältnis (1:1, 4:5, 9:16, 16:9)
-- Export in die Galerie und über den Teilen-Dialog
+- Export in die Galerie und über den Teilen-Dialog (Teilen fragt, ob die Collage zusätzlich in der Galerie gespeichert werden soll)
 - Entwicklung und Test komplett in WSL2: Der Android-Emulator läuft dort über KVM, sein Fenster erscheint über WSLg
 
 Ist-Zustand der Werkzeuge: Rust 1.99 ist installiert. Es fehlen Android SDK/NDK, `adb`, `cargo-ndk` und die Android-Targets.

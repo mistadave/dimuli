@@ -172,6 +172,17 @@ impl Platform for AndroidPlatform {
         }
     }
 
+    fn share_saved(&self) {
+        let result = self.with_activity(|env, activity| {
+            env.call_method(activity, jni_str!("shareSaved"), jni_sig!(() -> void), &[])?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::error!("cannot open the share sheet: {error}");
+            post_event(PlatformEvent::Shared(Err(texts::SHARE_FAILED.to_owned())));
+        }
+    }
+
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.app.internal_data_path()
     }

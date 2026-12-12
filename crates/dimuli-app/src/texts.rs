@@ -7,6 +7,7 @@ pub(crate) const NO_IMAGES_LOADED: &str =
     "Die Bilder konnten nicht geladen werden. Bitte wähle andere Dateien aus.";
 pub(crate) const GENERIC_ERROR: &str =
     "Das hat leider nicht geklappt. Bitte versuche es noch einmal.";
+pub(crate) const SAVING: &str = "Collage wird gespeichert …";
 pub(crate) const EXPORTING: &str = "Collage wird erstellt …";
 pub(crate) const EXPORT_SOURCE_UNREADABLE: &str = "Ein Bild der Collage konnte nicht gelesen werden. Bitte prüfe, ob die Datei noch vorhanden ist, oder starte mit neuen Bildern.";
 pub(crate) const NO_IMAGE_ARGUMENTS: &str = "Keine Bilder angegeben. Starte die App mit Dateipfaden, z. B.: cargo run -p dimuli-app -- a.jpg b.png";

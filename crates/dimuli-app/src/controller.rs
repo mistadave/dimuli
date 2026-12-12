@@ -17,8 +17,8 @@ use crate::images;
 use crate::platform::{Platform, PlatformEvent};
 use crate::settings;
 use crate::state::{
-    AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult, Screen,
-    ThumbnailJob, ThumbnailResult,
+    AfterSave, AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult,
+    Screen, ThumbnailJob, ThumbnailResult,
 };
 use crate::ui::{AppWindow, Backend, Theme};
 use crate::view::Models;
@@ -129,7 +129,10 @@ impl Controller {
         on!(on_back_confirmed, |c| c.update(AppState::confirm_back));
         on!(on_back_cancelled, |c| c.update(AppState::cancel_back));
         on!(on_save_requested, |c| c.start_export(ExportAction::Save));
-        on!(on_share_requested, |c| c.start_export(ExportAction::Share));
+        on!(on_share_requested, |c| c.request_share());
+        on!(on_share_cancelled, |c| c.update(AppState::cancel_share));
+        on!(on_share_only_chosen, |c| c.answer_share(false));
+        on!(on_share_and_save_chosen, |c| c.answer_share(true));
         on!(on_dismiss_message, |c| c.update(AppState::dismiss_message));
 
         on!(on_canvas_area_resized, |c, w, h| c
@@ -408,7 +411,17 @@ impl Controller {
                 log::error!("picking images failed: {message}");
                 self.update(|s| s.pick_failed(message));
             }
-            PlatformEvent::Saved(result) => self.update(|s| s.save_finished(result)),
+            PlatformEvent::Saved(result) => {
+                // A "save and share" shares after the save, whatever its outcome: the gallery file if it
+                // was written, else the held bytes through the cache.
+                let next = self.state.borrow_mut().save_finished(result);
+                self.refresh();
+                match next {
+                    AfterSave::Nothing => {}
+                    AfterSave::ShareSavedFile => self.platform.share_saved(),
+                    AfterSave::ShareBytes(jpeg) => self.platform.share(jpeg),
+                }
+            }
             PlatformEvent::Shared(result) => self.update(|s| s.share_finished(result)),
             PlatformEvent::BackPressed => {
                 let outcome = self.state.borrow_mut().request_back();
@@ -450,10 +463,31 @@ impl Controller {
     /// the render finishes; the platform's answer arrives later: `Saved` shows a notice, `Shared` only
     /// shows a message on failure (D-11).
     fn start_export(&self, action: ExportAction) {
-        let Some(job) = self.state.borrow_mut().begin_export(action) else {
+        let job = self.state.borrow_mut().begin_export(action);
+        self.run_export(job);
+    }
+
+    /// The share button: opens the dialog, or shares the file already saved to the gallery directly if nothing changed since.
+    fn request_share(&self) {
+        let share_saved = self.state.borrow_mut().request_share();
+        self.refresh();
+        if share_saved {
+            self.platform.share_saved();
+        }
+    }
+
+    /// The user's answer to the share dialog: export, and save to the gallery first if `save_too`.
+    fn answer_share(&self, save_too: bool) {
+        let job = self.state.borrow_mut().answer_share(save_too);
+        self.run_export(job);
+    }
+
+    /// Renders `job` on a background thread; `None` (the export must not start) only refreshes the view.
+    fn run_export(&self, job: Option<ExportJob>) {
+        self.refresh();
+        let Some(job) = job else {
             return;
         };
-        self.refresh();
 
         let action = job.action;
         let spawned = std::thread::Builder::new()
@@ -470,13 +504,27 @@ impl Controller {
 
     fn finish_export(&self, action: ExportAction, result: Result<Vec<u8>, CoreError>) {
         let jpeg = self.state.borrow_mut().finish_export(result);
-        self.refresh();
-        if let Some(jpeg) = jpeg {
-            match action {
-                ExportAction::Save => self.platform.save_to_gallery(jpeg),
-                ExportAction::Share => self.platform.share(jpeg),
+        let Some(jpeg) = jpeg else {
+            self.refresh();
+            return;
+        };
+        match action {
+            // Locked until `PlatformEvent::Saved`, so a late answer cannot end a later "save and share".
+            ExportAction::Save => {
+                if self.state.borrow_mut().begin_saving() {
+                    self.platform.save_to_gallery(jpeg);
+                }
+            }
+            ExportAction::Share => self.platform.share(jpeg),
+            // The share dialog follows once the save answers (`PlatformEvent::Saved`).
+            ExportAction::SaveAndShare => {
+                let to_save = self.state.borrow_mut().begin_saving_for_share(jpeg);
+                if let Some(to_save) = to_save {
+                    self.platform.save_to_gallery(to_save);
+                }
             }
         }
+        self.refresh();
     }
 }
 

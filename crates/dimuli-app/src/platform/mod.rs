@@ -30,6 +30,9 @@ pub trait Platform {
     fn set_collage_open(&self, open: bool);
     /// Opens the system share dialog for a JPEG. Answers with [`PlatformEvent::Shared`].
     fn share(&self, jpeg: Vec<u8>);
+    /// Opens the system share dialog for the file the last successful [`Platform::save_to_gallery`] wrote to the
+    /// gallery (no copy). Answers with [`PlatformEvent::Shared`]; an error means the file is gone or unknown.
+    fn share_saved(&self);
     /// A writable directory for this installation's settings, or `None` if there is none. Android: the
     /// app-private internal storage (no permission, removed on uninstall); desktop: the user's config directory.
     fn data_dir(&self) -> Option<PathBuf>;

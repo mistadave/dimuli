@@ -1,13 +1,26 @@
 import { Theme } from "theme.slint";
-import { Texts } from "texts.slint";
-import { Backend } from "backend.slint";
 import { AppButton } from "app-button.slint";
 
+// A modal question with two buttons: the left one (`cancelled`) and the primary right one (`confirmed`).
+// A tap on the scrim outside the dialog sends `dismissed`; callers that do not want that leave it unhandled.
 export component ConfirmDialog inherits Rectangle {
-    visible: Backend.confirm-back-visible;
+    in property <bool> shown;
+    in property <string> title;
+    in property <string> question;
+    in property <string> cancel-text;
+    in property <string> confirm-text;
+    callback cancelled();
+    callback confirmed();
+    callback dismissed();
+
+    visible: root.shown;
     background: Theme.scrim;
 
-    TouchArea { }
+    TouchArea {
+        clicked => {
+            root.dismissed();
+        }
+    }
 
     Rectangle {
         width: min(parent.width - 2 * Theme.spacing-l, Theme.dialog-max-width);
@@ -15,16 +28,20 @@ export component ConfirmDialog inherits Rectangle {
         background: Theme.surface;
         border-radius: Theme.radius-m;
 
+        // Swallows taps inside the dialog so they do not reach the scrim.
+        TouchArea { }
+
         content := VerticalLayout {
             padding: Theme.spacing-l;
             spacing: Theme.spacing-m;
             Text {
-                text: Texts.back-title;
+                text: root.title;
+                wrap: word-wrap;
                 font-size: Theme.font-l;
                 color: Theme.on-surface;
             }
             Text {
-                text: Texts.back-question;
+                text: root.question;
                 wrap: word-wrap;
                 font-size: Theme.font-m;
                 color: Theme.on-surface-muted;
@@ -34,17 +51,17 @@ export component ConfirmDialog inherits Rectangle {
                 alignment: end;
                 AppButton {
                     compact: true;
-                    text: Texts.back-cancel;
+                    text: root.cancel-text;
                     clicked => {
-                        Backend.back-cancelled();
+                        root.cancelled();
                     }
                 }
                 AppButton {
                     compact: true;
-                    text: Texts.back-confirm;
+                    text: root.confirm-text;
                     primary: true;
                     clicked => {
-                        Backend.back-confirmed();
+                        root.confirmed();
                     }
                 }
             }

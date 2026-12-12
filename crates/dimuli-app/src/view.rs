@@ -350,6 +350,7 @@ pub(crate) struct Snapshot {
     busy_text: &'static str,
     message: Option<(String, MessageKind)>,
     confirm_back: bool,
+    confirm_share: bool,
     cells: Vec<CellView>,
     dividers: Vec<DividerView>,
     /// Set only when the template list changed.
@@ -509,6 +510,7 @@ impl Models {
             busy_text: state.busy.filter(|b| b.is_visible()).map_or("", Busy::text),
             message: state.message.as_ref().map(|m| (m.text.clone(), m.kind)),
             confirm_back: state.confirm_back,
+            confirm_share: state.confirm_share,
             cells,
             dividers,
             templates: templates_changed.then(|| {
@@ -625,6 +627,7 @@ impl Models {
             Some(MessageKind::Notice) | None => MessageStyle::Notice,
         });
         backend.set_confirm_back_visible(snapshot.confirm_back);
+        backend.set_confirm_share_visible(snapshot.confirm_share);
         backend.set_active_template(snapshot.active_template);
         backend.set_collage_background(snapshot.background);
         backend.set_aspect_index(snapshot.aspect_index);

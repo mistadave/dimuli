@@ -75,6 +75,10 @@ impl Platform for DesktopPlatform {
             texts::SHARE_UNAVAILABLE.to_owned()
         )));
     }
+
+    fn share_saved(&self) {
+        self.share(Vec::new());
+    }
 }
 
 /// `$XDG_CONFIG_HOME/dimuli`, else `$HOME/.config/dimuli`. Relative or empty values are ignored, as the

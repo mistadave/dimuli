@@ -1,6 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Backend } from "backend.slint";
+import { Texts } from "texts.slint";
 import { Screen } from "types.slint";
 import { StartScreen } from "start-screen.slint";
 import { SettingsScreen } from "settings-screen.slint";
@@ -45,7 +46,36 @@ export component AppWindow inherits Window {
             width: parent.width - 2 * Theme.spacing-s;
         }
         BusyOverlay { }
-        ConfirmDialog { }
+        ConfirmDialog {
+            shown: Backend.confirm-back-visible;
+            title: Texts.back-title;
+            question: Texts.back-question;
+            cancel-text: Texts.back-cancel;
+            confirm-text: Texts.back-confirm;
+            cancelled => {
+                Backend.back-cancelled();
+            }
+            confirmed => {
+                Backend.back-confirmed();
+            }
+        }
+        // Tapping outside the dialog cancels; the two buttons are the two ways to share.
+        ConfirmDialog {
+            shown: Backend.confirm-share-visible;
+            title: Texts.share-title;
+            question: Texts.share-question;
+            cancel-text: Texts.share-only;
+            confirm-text: Texts.share-and-save;
+            cancelled => {
+                Backend.share-only-chosen();
+            }
+            confirmed => {
+                Backend.share-and-save-chosen();
+            }
+            dismissed => {
+                Backend.share-cancelled();
+            }
+        }
         if Backend.color-picker-visible: ColorPickerDialog { }
     }
 }
