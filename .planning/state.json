@@ -42,12 +42,17 @@
       "number": "8",
       "name": "More Than 9 Images",
       "status": "complete"
+    },
+    {
+      "number": "10",
+      "name": "Review Follow-ups and Release Prep",
+      "status": "pending"
     }
   ],
   "next": {
-    "command": "/gsd-new-milestone",
-    "label": "Start a new milestone",
-    "reason": "All phases complete — start a new milestone"
+    "command": "/gsd-progress",
+    "label": "Show progress",
+    "reason": "Unsure of state — showing progress"
   },
-  "updated_at": "2026-12-12T17:41:58.502Z"
+  "updated_at": "2026-12-13T12:04:56.229Z"
 }
