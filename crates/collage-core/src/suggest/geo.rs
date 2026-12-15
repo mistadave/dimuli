@@ -215,8 +215,8 @@ pub fn sun_elevation_deg(utc_ms: i64, at: GeoPoint) -> f32 {
 }
 
 fn solar_parameters(t: f64) -> (f64, f64) {
-    let mean_lon = (280.46646 + t * (36_000.76983 + t * 0.0003032)).rem_euclid(360.0);
-    let mean_anomaly = (357.52911 + t * (35_999.05029 - 0.0001537 * t)).to_radians();
+    let mean_lon = (280.46646 + t * (36_000.769_83 + t * 0.0003032)).rem_euclid(360.0);
+    let mean_anomaly = (357.52911 + t * (35_999.050_29 - 0.0001537 * t)).to_radians();
     let eccentricity = 0.016708634 - t * (0.000042037 + 0.0000001267 * t);
     let centre = mean_anomaly.sin() * (1.914602 - t * (0.004817 + 0.000014 * t))
         + (2.0 * mean_anomaly).sin() * (0.019993 - 0.000101 * t)

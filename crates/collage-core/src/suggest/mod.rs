@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+mod color;
 mod date;
 #[cfg(test)]
 mod fixtures;
@@ -9,6 +10,7 @@ pub mod geo;
 mod select;
 mod time;
 
+pub use color::{HUE_BINS, SATURATION_FOR_HUE, color_stats};
 pub use date::{
     Date, days_in_month, easter_sunday, is_leap_year, local_day, local_minute_of_day,
     previous_month,
@@ -40,7 +42,7 @@ pub struct ColorStats {
     /// Share of pixels classified as saturated.
     pub saturated_share: f32,
     /// Shares of saturated pixels in bins centred at 0, 30, …, 330 degrees.
-    pub hue_share: [f32; 12],
+    pub hue_share: [f32; HUE_BINS],
 }
 
 /// Metadata about one available gallery photo.
