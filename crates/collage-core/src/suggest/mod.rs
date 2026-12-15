@@ -1,0 +1,655 @@
+//! Deterministic gallery suggestions from photo metadata, without platform I/O or a clock.
+
+use std::sync::Arc;
+
+mod date;
+#[cfg(test)]
+mod fixtures;
+mod select;
+mod time;
+
+pub use date::{
+    Date, days_in_month, easter_sunday, is_leap_year, local_day, local_minute_of_day,
+    previous_month,
+};
+
+/// A position in geographic degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GeoPoint {
+    /// Latitude, positive north.
+    pub lat: f64,
+    /// Longitude, positive east.
+    pub lon: f64,
+}
+
+/// Face detection results for an image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FaceInfo {
+    /// Number of detected faces.
+    pub count: u8,
+    /// Share of the image area occupied by the largest face.
+    pub largest_area: f32,
+}
+
+/// Saturation and hue of a preview.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorStats {
+    /// Mean pixel saturation.
+    pub mean_saturation: f32,
+    /// Share of pixels classified as saturated.
+    pub saturated_share: f32,
+    /// Shares of saturated pixels in bins centred at 0, 30, …, 330 degrees.
+    pub hue_share: [f32; 12],
+}
+
+/// Metadata about one available gallery photo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhotoInfo {
+    /// Stable gallery identifier.
+    pub id: u64,
+    /// Capture time in milliseconds since the Unix epoch.
+    pub taken_utc_ms: i64,
+    /// Offset from UTC at capture time, in minutes.
+    pub utc_offset_min: i16,
+    /// Whether the timestamp represents capture time rather than a fallback.
+    pub date_exact: bool,
+    /// Width and height after applying orientation, in pixels.
+    pub size: (u32, u32),
+    /// Location, when available and allowed by the user.
+    pub gps: Option<GeoPoint>,
+    /// Altitude above sea level in metres, when available.
+    pub altitude_m: Option<f32>,
+    /// Whether this photo is marked as a favourite.
+    pub favorite: bool,
+    /// Album or folder name, when known.
+    pub bucket: Option<Arc<str>>,
+    /// Whether the front camera took this photo, when known.
+    pub front_camera: Option<bool>,
+    /// Face detection results, when available.
+    pub faces: Option<FaceInfo>,
+    /// Colour analysis results, when available.
+    pub colors: Option<ColorStats>,
+}
+
+impl PhotoInfo {
+    /// Returns the local capture day as days since 1970-01-01.
+    pub fn local_day(&self) -> i64 {
+        local_day(self.taken_utc_ms, self.utc_offset_min)
+    }
+}
+
+/// A gallery suggestion criterion, in K1–K17 order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Criterion {
+    /// Same local calendar day.
+    SameDay = 1,
+    /// Event or period of related photos.
+    Event,
+    /// Same place.
+    SamePlace,
+    /// This day in earlier years.
+    OnThisDay,
+    /// Trip away from home.
+    Trip,
+    /// Repeat visits to a place.
+    Revisits,
+    /// Weekend.
+    Weekend,
+    /// Month, season, or year review.
+    Period,
+    /// Swiss holiday.
+    Holiday,
+    /// Mountain photos.
+    Mountains,
+    /// Golden or blue hour.
+    GoldenHour,
+    /// Favourite photos.
+    Favorites,
+    /// Gallery album or folder.
+    Album,
+    /// Selfies.
+    Selfies,
+    /// Colour theme or black and white.
+    Colors,
+    /// Shared image orientation.
+    Orientation,
+    /// Group photos or landscapes.
+    GroupsAndLandscapes,
+}
+
+impl Criterion {
+    /// All supported criteria in K1–K17 order.
+    pub const ALL: [Self; 17] = [
+        Self::SameDay,
+        Self::Event,
+        Self::SamePlace,
+        Self::OnThisDay,
+        Self::Trip,
+        Self::Revisits,
+        Self::Weekend,
+        Self::Period,
+        Self::Holiday,
+        Self::Mountains,
+        Self::GoldenHour,
+        Self::Favorites,
+        Self::Album,
+        Self::Selfies,
+        Self::Colors,
+        Self::Orientation,
+        Self::GroupsAndLandscapes,
+    ];
+
+    /// Returns the criterion number from 1 to 17.
+    pub const fn number(self) -> u8 {
+        self as u8
+    }
+
+    /// Whether this criterion depends on location or altitude metadata.
+    pub const fn needs_location(self) -> bool {
+        matches!(
+            self,
+            Self::SamePlace | Self::Trip | Self::Revisits | Self::Mountains | Self::GoldenHour
+        )
+    }
+}
+
+/// A meteorological season.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Season {
+    /// Winter.
+    Winter,
+    /// Spring.
+    Spring,
+    /// Summer.
+    Summer,
+    /// Autumn.
+    Autumn,
+}
+
+/// A holiday used to group photos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Holiday {
+    /// New Year's Day.
+    NewYear,
+    /// Easter.
+    Easter,
+    /// Ascension.
+    Ascension,
+    /// Pentecost.
+    Pentecost,
+    /// Swiss National Day.
+    NationalDay,
+    /// Christmas.
+    Christmas,
+    /// New Year's Eve.
+    NewYearsEve,
+}
+
+/// Structured title information for the app to localize.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SuggestionTitle {
+    /// A single local date.
+    Day(Date),
+    /// A span of days.
+    Range {
+        /// First day.
+        first: Date,
+        /// Last day.
+        last: Date,
+    },
+    /// A place during a span of days.
+    Place {
+        /// First visit day.
+        first: Date,
+        /// Last visit day.
+        last: Date,
+    },
+    /// The corresponding day in an earlier year.
+    YearsAgo {
+        /// Years before today.
+        years: u16,
+        /// Date in the earlier year.
+        day: Date,
+    },
+    /// A trip away from home.
+    Trip {
+        /// Duration in days.
+        days: u16,
+        /// First trip day.
+        first: Date,
+    },
+    /// Repeat visits to a place.
+    Revisits {
+        /// Number of visits.
+        visits: u16,
+    },
+    /// A weekend identified by its Saturday.
+    Weekend {
+        /// Saturday of the weekend.
+        saturday: Date,
+    },
+    /// A calendar month.
+    Month {
+        /// Calendar year.
+        year: i32,
+        /// Calendar month from 1 to 12.
+        month: u8,
+    },
+    /// A meteorological season.
+    Season {
+        /// Season being reviewed.
+        season: Season,
+        /// Year associated with the season.
+        year: i32,
+    },
+    /// A calendar year review.
+    YearReview {
+        /// Year being reviewed.
+        year: i32,
+    },
+    /// A holiday in a given year.
+    Holiday {
+        /// Holiday being celebrated.
+        holiday: Holiday,
+        /// Calendar year.
+        year: i32,
+    },
+    /// Mountain photos.
+    Mountains {
+        /// Representative altitude in metres.
+        altitude_m: u16,
+    },
+    /// Photos during golden or blue hour.
+    GoldenHour,
+    /// Favourite photos.
+    Favorites,
+    /// A gallery album.
+    Album {
+        /// Album display name.
+        name: Arc<str>,
+    },
+    /// Selfies.
+    Selfies,
+    /// Photos sharing a hue.
+    HueTheme {
+        /// Hue bin from 0 to 11.
+        bin: u8,
+    },
+    /// Photos with very low saturation.
+    BlackWhite,
+    /// Photos with matching orientation.
+    Orientation {
+        /// True for portrait orientation.
+        portrait: bool,
+        /// First day.
+        first: Date,
+        /// Last day.
+        last: Date,
+    },
+    /// Group photos in a calendar month.
+    GroupPhotos {
+        /// Calendar year.
+        year: i32,
+        /// Calendar month from 1 to 12.
+        month: u8,
+    },
+    /// Landscape photos in a calendar month.
+    Landscapes {
+        /// Calendar year.
+        year: i32,
+        /// Calendar month from 1 to 12.
+        month: u8,
+    },
+}
+
+/// A set of gallery photos offered as one collage suggestion.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Suggestion {
+    /// Criterion that led to the suggestion.
+    pub criterion: Criterion,
+    /// Data used by the app to format the title.
+    pub title: SuggestionTitle,
+    /// Selected gallery IDs in capture order.
+    pub photos: Vec<u64>,
+    /// Number of photos in the group before selection.
+    pub group_size: usize,
+    /// Score used to order suggestions.
+    pub score: f32,
+    /// Newest capture time in the group, in UTC milliseconds.
+    pub newest_utc_ms: i64,
+}
+
+/// Thresholds and weights for gallery suggestions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SuggestParams {
+    /// Maximum gap in milliseconds for photos from one burst.
+    pub burst_gap_ms: i64,
+    /// Minimum number of photos to select.
+    pub min_select: usize,
+    /// Maximum selected photos in a normal suggestion.
+    pub max_select: usize,
+    /// Maximum selected photos in a long review.
+    pub max_select_long: usize,
+    /// Overlap above which two suggestions are duplicates.
+    pub dedupe_jaccard: f32,
+    /// Age in days at which the recency score is halved.
+    pub recency_half_life_days: f32,
+    /// Bonus for photos from today.
+    pub score_today_bonus: f32,
+    /// Weight of the favourite share.
+    pub score_favorite_weight: f32,
+    /// Weight of the group size.
+    pub score_size_weight: f32,
+    /// Group size at which the size contribution stops increasing.
+    pub score_size_cap: usize,
+    /// Maximum suggestions on the start screen.
+    pub start_count: usize,
+    /// Minimum score for the start screen.
+    pub start_min_score: f32,
+    /// Minimum photos on the same local day.
+    pub day_min: usize,
+    /// Maximum gap in milliseconds within an event.
+    pub event_gap_ms: i64,
+    /// Maximum distance in metres within an event.
+    pub event_jump_m: f64,
+    /// Maximum event length in local days.
+    pub event_max_days: i64,
+    /// Minimum photos in an event.
+    pub event_min: usize,
+    /// Radius in metres of a place cluster.
+    pub place_radius_m: f64,
+    /// Minimum photos at the same place.
+    pub place_min: usize,
+    /// Minimum share of gallery days associated with home.
+    pub home_day_share: f32,
+    /// Allowed distance in days from a past anniversary.
+    pub on_this_day_tolerance_days: i64,
+    /// Minimum photos in an anniversary suggestion.
+    pub on_this_day_min: usize,
+    /// Minimum distance in metres from home for a trip.
+    pub trip_home_distance_m: f64,
+    /// Minimum photos on a trip.
+    pub trip_min: usize,
+    /// Minimum distinct days represented at a revisited place.
+    pub revisit_min_days: usize,
+    /// Minimum interval in days between visits.
+    pub revisit_gap_days: i64,
+    /// Minimum photos during a weekend.
+    pub weekend_min: usize,
+    /// Minimum distinct days in a weekend suggestion.
+    pub weekend_min_days: usize,
+    /// Local minute on Friday when the weekend starts.
+    pub weekend_friday_from_min: u32,
+    /// Minimum photos in a month review.
+    pub month_min: usize,
+    /// Minimum photos in a season review.
+    pub season_min: usize,
+    /// Minimum photos in a year review.
+    pub year_review_min: usize,
+    /// Minimum photos on a holiday.
+    pub holiday_min: usize,
+    /// Altitude threshold for mountain photos in metres.
+    pub mountain_altitude_m: f32,
+    /// Minimum mountain photos.
+    pub mountain_min: usize,
+    /// Lowest solar elevation for golden or blue hour.
+    pub golden_min_deg: f32,
+    /// Highest solar elevation for golden or blue hour.
+    pub golden_max_deg: f32,
+    /// Minimum photos during golden or blue hour.
+    pub golden_min: usize,
+    /// Minimum favourite photos.
+    pub favorites_min: usize,
+    /// Minimum photos in an album.
+    pub album_min: usize,
+    /// Face area share threshold for selfies.
+    pub selfie_face_area: f32,
+    /// Minimum selfies.
+    pub selfie_min: usize,
+    /// Mean saturation threshold for black and white.
+    pub bw_saturation: f32,
+    /// Minimum share of saturated pixels in a hue bin.
+    pub theme_share: f32,
+    /// Minimum photos in a colour or black and white suggestion.
+    pub color_min: usize,
+    /// Minimum group size to consider orientation variants.
+    pub orientation_group_min: usize,
+    /// Minimum photos with the same orientation.
+    pub orientation_min: usize,
+    /// Aspect ratio tolerance for square photos.
+    pub square_tolerance: f32,
+    /// Minimum faces in a group photo.
+    pub group_faces: u8,
+    /// Saturation threshold for landscape photos.
+    pub landscape_saturation: f32,
+    /// Minimum photos in a group or landscape suggestion.
+    pub people_min: usize,
+    /// Criteria disabled for this invocation.
+    pub hidden: Vec<Criterion>,
+}
+
+impl Default for SuggestParams {
+    fn default() -> Self {
+        Self {
+            burst_gap_ms: 3000,
+            min_select: 4,
+            max_select: 9,
+            max_select_long: 12,
+            dedupe_jaccard: 0.6,
+            recency_half_life_days: 30.0,
+            score_today_bonus: 0.5,
+            score_favorite_weight: 0.3,
+            score_size_weight: 0.3,
+            score_size_cap: 30,
+            start_count: 3,
+            start_min_score: 0.25,
+            day_min: 4,
+            event_gap_ms: 3 * 60 * 60 * 1000,
+            event_jump_m: 50_000.0,
+            event_max_days: 14,
+            event_min: 5,
+            place_radius_m: 1000.0,
+            place_min: 5,
+            home_day_share: 0.20,
+            on_this_day_tolerance_days: 1,
+            on_this_day_min: 3,
+            trip_home_distance_m: 50_000.0,
+            trip_min: 8,
+            revisit_min_days: 3,
+            revisit_gap_days: 7,
+            weekend_min: 6,
+            weekend_min_days: 2,
+            weekend_friday_from_min: 1020,
+            month_min: 10,
+            season_min: 10,
+            year_review_min: 10,
+            holiday_min: 4,
+            mountain_altitude_m: 1500.0,
+            mountain_min: 4,
+            golden_min_deg: -4.0,
+            golden_max_deg: 6.0,
+            golden_min: 4,
+            favorites_min: 4,
+            album_min: 4,
+            selfie_face_area: 0.08,
+            selfie_min: 4,
+            bw_saturation: 0.05,
+            theme_share: 0.40,
+            color_min: 6,
+            orientation_group_min: 8,
+            orientation_min: 4,
+            square_tolerance: 0.10,
+            group_faces: 3,
+            landscape_saturation: 0.15,
+            people_min: 4,
+            hidden: Vec::new(),
+        }
+    }
+}
+
+pub(crate) struct Group<'a> {
+    criterion: Criterion,
+    title: SuggestionTitle,
+    photos: Vec<&'a PhotoInfo>,
+    long: bool,
+}
+
+/// Finds suggestions using local dates and returns them in descending score order.
+///
+/// The caller supplies the date and all metadata. Hidden criteria produce no suggestions.
+pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) -> Vec<Suggestion> {
+    let mut sorted: Vec<_> = photos.iter().collect();
+    sorted.sort_unstable_by_key(|photo| (photo.taken_utc_ms, photo.id));
+
+    let mut suggestions: Vec<_> = time::groups(&sorted, today_local, params)
+        .iter()
+        .filter(|group| !params.hidden.contains(&group.criterion))
+        .filter_map(|group| select::finish(group, today_local, params))
+        .collect();
+    suggestions.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.criterion.number().cmp(&b.criterion.number()))
+            .then_with(|| b.newest_utc_ms.cmp(&a.newest_utc_ms))
+            .then_with(|| a.photos.first().cmp(&b.photos.first()))
+    });
+    suggestions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{PhotoBuilder, fixed_today};
+    use super::{Criterion, Date, SuggestParams, SuggestionTitle, suggest};
+
+    fn day(when: u8, count: u64) -> Vec<super::PhotoInfo> {
+        (0..count)
+            .map(|i| {
+                PhotoBuilder::new(i)
+                    .local_time(2026, 12, when, u8::try_from(i).unwrap_or(0), 0, 0)
+                    .build()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn suggest_turns_a_day_with_four_photos_into_one_same_day_suggestion() {
+        let result = suggest(&day(12, 4), fixed_today(), &SuggestParams::default());
+        assert_eq!(result.len(), 1);
+        let Some(item) = result.first() else {
+            unreachable!()
+        };
+        assert_eq!(item.criterion, Criterion::SameDay);
+        assert_eq!(
+            item.title,
+            SuggestionTitle::Day(Date {
+                year: 2026,
+                month: 12,
+                day: 12
+            })
+        );
+        assert_eq!(item.photos, [0, 1, 2, 3]);
+        assert_eq!(item.group_size, 4);
+    }
+
+    #[test]
+    fn suggest_skips_a_day_with_three_photos() {
+        assert!(suggest(&day(12, 3), fixed_today(), &SuggestParams::default()).is_empty());
+    }
+
+    #[test]
+    fn suggest_uses_the_local_date_not_utc() {
+        let photos: Vec<_> = (0..4)
+            .map(|i| {
+                PhotoBuilder::new(i)
+                    .local_time(2026, 12, 12, 1, 30, 120)
+                    .build()
+            })
+            .collect();
+        let result = suggest(&photos, fixed_today(), &SuggestParams::default());
+        assert_eq!(
+            result.first().map(|s| &s.title),
+            Some(&SuggestionTitle::Day(Date {
+                year: 2026,
+                month: 12,
+                day: 12
+            }))
+        );
+    }
+
+    #[test]
+    fn suggest_without_photos_returns_nothing() {
+        assert!(suggest(&[], fixed_today(), &SuggestParams::default()).is_empty());
+    }
+
+    #[test]
+    fn suggest_is_deterministic_for_shuffled_input() {
+        let mut photos = day(12, 20);
+        photos.extend(day(14, 10).into_iter().map(|mut photo| {
+            photo.id += 100;
+            photo
+        }));
+        let params = SuggestParams::default();
+        let expected = suggest(&photos, fixed_today(), &params);
+        photos.reverse();
+        assert_eq!(suggest(&photos, fixed_today(), &params), expected);
+        photos.rotate_left(7);
+        assert_eq!(suggest(&photos, fixed_today(), &params), expected);
+    }
+
+    #[test]
+    fn suggest_skips_hidden_criteria() {
+        let params = SuggestParams {
+            hidden: vec![Criterion::SameDay],
+            ..SuggestParams::default()
+        };
+        assert!(suggest(&day(12, 4), fixed_today(), &params).is_empty());
+    }
+
+    #[test]
+    fn suggest_selects_at_most_max_select_photos_spread_over_the_day() {
+        let result = suggest(&day(12, 20), fixed_today(), &SuggestParams::default());
+        let Some(item) = result.first() else {
+            unreachable!()
+        };
+        assert_eq!(item.photos.len(), 9);
+        assert_eq!(item.photos.first(), Some(&0));
+        assert_eq!(item.photos.last(), Some(&19));
+        assert!(
+            item.photos
+                .iter()
+                .zip(item.photos.iter().skip(1))
+                .all(|(a, b)| a < b)
+        );
+    }
+
+    #[test]
+    fn suggest_scores_newer_days_higher() {
+        let mut photos = day(12, 4);
+        photos.extend((0..4).map(|i| {
+            PhotoBuilder::new(i + 4)
+                .local_time(2026, 10, 16, 12, 0, 0)
+                .build()
+        }));
+        let result = suggest(&photos, fixed_today(), &SuggestParams::default());
+        let [newer, older] = result.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(newer.photos, [0, 1, 2, 3]);
+        assert!(newer.score > older.score);
+    }
+
+    #[test]
+    fn criterion_all_lists_seventeen_criteria_in_k_order() {
+        assert_eq!(
+            Criterion::ALL.map(Criterion::number),
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+        );
+        let location: Vec<_> = Criterion::ALL
+            .into_iter()
+            .filter(|criterion| criterion.needs_location())
+            .map(Criterion::number)
+            .collect();
+        assert_eq!(location, [3, 5, 6, 10, 11]);
+    }
+}

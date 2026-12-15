@@ -13,6 +13,7 @@ pub mod filter;
 pub mod geometry;
 pub mod layout;
 pub mod render;
+pub mod suggest;
 pub mod templates;
 
 pub use collage::{AspectRatio, Cell, CellPlacement, Collage, ImageId, ImageMeta, Rgba, Style};
