@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# APK gate: 16 KB zip/ELF alignment, no permissions, SDK levels, label.
+# APK gate: 16 KB zip/ELF alignment, exactly the three media permissions, SDK levels, label.
 # Usage: android/scripts/check-apk.sh [APK]
 set -euo pipefail
 
@@ -53,11 +53,17 @@ for abi in arm64-v8a x86_64; do
     done <<< "$load_lines"
 done
 
-# (c) the merged manifest requests no permissions.
+# (c) the merged manifest requests exactly the three media permissions.
 perms="$("$AAPT2" dump permissions "$APK" 2>&1)" || fail "aapt2 dump permissions"
-if printf '%s\n' "$perms" | grep -q 'uses-permission'; then
-    printf '%s\n' "$perms" | grep 'uses-permission'
-    fail "APK declares uses-permission"
+permission_lines="$(printf '%s\n' "$perms" | sed -n '/^[[:space:]]*uses-permission[^:]*:/p')"
+actual="$(printf '%s\n' "$permission_lines" | sed -E "s/^[[:space:]]*uses-permission[^:]*:[[:space:]]+name='([^']+)'.*/\1/" | LC_ALL=C sort -u)"
+expected="$(printf '%s\n' \
+    android.permission.ACCESS_MEDIA_LOCATION \
+    android.permission.READ_MEDIA_IMAGES \
+    android.permission.READ_MEDIA_VISUAL_USER_SELECTED)"
+if [ "$actual" != "$expected" ]; then
+    printf 'Actual permissions:\n%s\nExpected permissions:\n%s\n' "${actual:-<none>}" "$expected"
+    fail "APK permissions differ from the allowed set"
 fi
 
 # (d) package, SDK levels and label.
