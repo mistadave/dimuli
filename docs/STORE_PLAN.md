@@ -37,6 +37,10 @@ die offizielle Play-Console-Hilfe prüfen.
 - Bei Organisationskonto: D-U-N-S-Nummer beantragen (kann Wochen dauern).
 
 ### S2. Release-Build
+
+> **Reihenfolge:** Upload-Schlüssel erzeugen und das signierte Release bauen ist der allerletzte Schritt des
+> Projekts, erst nach Meilenstein 14 (Auto-Collage, [`AUTO_COLLAGE_PLAN.md`](AUTO_COLLAGE_PLAN.md)). Die
+> Signier-Konfiguration in Gradle (unten „Erledigt“) bleibt davon unberührt.
 - Upload-Schlüssel erzeugen (einmalig, Passwörter werden interaktiv abgefragt), **außerhalb des Repos**:
   ```sh
   mkdir -p ~/schluessel

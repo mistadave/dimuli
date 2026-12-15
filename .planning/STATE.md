@@ -76,6 +76,7 @@ Progress: [███████░░░] 67% of planned plans
 ### Roadmap Evolution
 
 - Phase 9 added: Filters and Adjustments (filter presets + brightness, contrast, saturation, tint, fade, warmth, ...)
+- Phase 10.1 inserted after Phase 10: Auto-Collage: Galerie-Vorschläge nach docs/AUTO_COLLAGE_PLAN.md; vor Phase 11 (Upload-Schlüssel bleibt letzter Schritt)
 
 ### Decisions
 

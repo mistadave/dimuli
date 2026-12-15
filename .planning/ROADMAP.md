@@ -24,6 +24,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 8: More Than 9 Images** - Grid generator for counts above 9; raise `MAX_IMAGES` to 36 (D-06)
 - [x] **Phase 9: Filters and Adjustments** - Filter presets plus manual adjustments (brightness, contrast, saturation, tint, fade, warmth, ...) in preview and export (completed 2026-12-12)
 - [ ] **Phase 10: Review Follow-ups and Release Prep** - signed Gradle release build, filter back to "Original", quit on bridge failure, edit the picked selection, dialog button padding
+- [ ] **Phase 10.1: Auto-Collage**
 - [ ] **Phase 11: Owner Upload Key**
 
 ## Phase Details
@@ -152,7 +153,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 10.1 → 11 (Phase 11, the store upload key, stays last)
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -165,6 +166,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 7. Developer Docs for the Android Build | 1/1 | Complete | 2026-11-15 |
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
 | 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
+| 10.1. Auto-Collage | 0/0 | Not started | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -253,11 +255,22 @@ Plans:
 **Wave 8** *(blocked on Wave 7 completion)*
 - [ ] 10-13-PLAN.md — Owner check on desktop, phone or emulator; milestone 13 ticked
 
+### Phase 10.1: Auto-Collage (INSERTED)
+
+**Goal:** dimuli suggests collages from the device gallery: 2-3 automatic suggestions on the start screen as mini previews, more through a criteria catalogue (17 criteria K1-K17: day, event, place, on this day, trip, revisits, weekend, month/season/year, holidays, mountains, golden hour, favourites, album, selfies, colour theme/black-and-white, same orientation, group photos/landscapes). Gallery access only after an explainer screen and the system dialog; GPS only after a separate second consent; everything stays on the device. Spec: docs/AUTO_COLLAGE_PLAN.md (subtasks A1-A10).
+**Requirements**: TBD (derive from docs/AUTO_COLLAGE_PLAN.md during planning)
+**Depends on:** Phase 10
+**Open decisions:** O1 Play-Store flavor split (READ_MEDIA_IMAGES policy), O2-O5 (see spec)
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 10.1 to break down)
+
 ### Phase 11: Owner Upload Key
 
 **Goal:** The owner creates the real Play upload key outside the repository (one-way once published, D-02) and a release APK signed with it passes check-apk, apksigner, not-debuggable and the emulator smoke test. Moved out of Phase 10 so the owner can do it whenever they choose; the release mechanism itself is done and proven with a test key in Phase 10.
 **Requirements**: REL-01, REL-02 (owner-key part)
-**Depends on:** Phase 10
+**Depends on:** Phase 10.1 (the store signing is the very last step, after Auto-Collage)
 **Plans:** 1 plan
 
 Plans:
