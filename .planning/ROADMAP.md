@@ -166,7 +166,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 7. Developer Docs for the Android Build | 1/1 | Complete | 2026-11-15 |
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
 | 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
-| 10.1. Auto-Collage | 3/24 | In Progress | - |
+| 10.1. Auto-Collage | 4/24 | In Progress | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -270,7 +270,7 @@ Plans:
 6. Every criterion K1-K17 and the shared rules have host tests (positive, threshold just missed, missing data); `cargo test --workspace`, clippy and fmt are green; the owner accepted the feature on desktop and Android
 
 **Depends on:** Phase 10
-**Plans:** 3/24 plans executed
+**Plans:** 4/24 plans executed
 
 Plans:
 **Wave 1**
@@ -279,7 +279,7 @@ Plans:
 - [x] 10.1-03-PLAN.md — Manifest with exactly three media permissions + exact-set check-apk gate (CONS-05); test-gallery generator and verified emulator push/index recipe
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 10.1-04-PLAN.md — Core: render_preview (D-15), haversine, 1 km grid clustering, NOAA sun elevation, color_stats
+- [x] 10.1-04-PLAN.md — Core: render_preview (D-15), haversine, 1 km grid clustering, NOAA sun elevation, color_stats
 - [ ] 10.1-05-PLAN.md — Kotlin GalleryScanner (MediaStore, EXIF, loadThumbnail, FaceDetector, batches) and the 3000-photo throughput spike
 
 **Wave 3** *(blocked on Wave 2 completion)*
