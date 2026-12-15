@@ -1,0 +1,242 @@
+package ch.staeheli.dimuli
+
+import android.content.Context
+import android.database.Cursor
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.provider.MediaStore.Images.Media
+import android.util.Log
+import java.io.File
+import java.util.TimeZone
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+
+/**
+ * Scans Android's MediaStore on executors separate from the Activity's picker.
+ *
+ * Each batch consists of [STRIDE] longs per row, a batch-local dictionary, and the thumbnail
+ * directory. [ABSENT] means absent unless another sentinel is specified below.
+ *
+ * | Index | Field |
+ * | ----- | ----- |
+ * | 0 | MediaStore ID |
+ * | 1 | Date taken, epoch milliseconds |
+ * | 2 | Date modified, epoch seconds |
+ * | 3 | Date added, epoch seconds |
+ * | 4 | UTC offset in minutes (device zone for base rows, EXIF for extra rows) |
+ * | 5, 6 | Raw width, height in pixels |
+ * | 7 | Orientation in degrees |
+ * | 8 | Flags: bit 0 favourite, bit 1 thumbnail written, bit 2 offset from EXIF |
+ * | 9, 10 | Bucket, lens dictionary indices (-1 if absent) |
+ * | 11, 12 | Latitude, longitude in degrees times 10⁷ |
+ * | 13 | Altitude in decimetres |
+ * | 14 | Detected faces (-1 if not analysed) |
+ * | 15 | Largest eye distance in thumbnail pixels times 100 (-1 if absent) |
+ * | 16, 17 | Thumbnail width, height in pixels |
+ *
+ * [KIND_BASE] supplies fields 0–9, [KIND_EXTRA] supplies 0, 4, 8 and 10–17, and
+ * [KIND_LOCATIONS] supplies 0 and 11–13.
+ */
+internal class GalleryScanner(context: Context, workers: Int) {
+    /** Receives batches and a terminal result on the scan executor. */
+    interface Sink {
+        fun batch(kind: Int, data: LongArray, strings: Array<String>, dir: String)
+        fun done(complete: Boolean)
+    }
+
+    private val resolver = context.applicationContext.contentResolver
+    private val thumbnailDir = File(context.cacheDir, "suggest")
+    private val coordinator = Executors.newSingleThreadExecutor()
+    private val workerCount = workers.coerceIn(1, 8)
+    private val workerPool = Executors.newFixedThreadPool(workerCount)
+    private val priorityExecutor = Executors.newSingleThreadExecutor()
+    private val lock = Any()
+    private var generation = 0L
+    private var closed = false
+    private val signals = mutableSetOf<CancellationSignal>()
+
+    private data class PhotoRow(val id: Long, val timeMs: Long)
+
+    /** Starts a complete gallery metadata pass, replacing any existing scan. */
+    @Suppress("UNUSED_PARAMETER") // The analysis window and location consent apply in stage 2.
+    fun scan(sinceMs: Long, maxPhotos: Int, withLocation: Boolean, sink: Sink) {
+        val (scanGeneration, oldSignals) = synchronized(lock) {
+            if (closed) {
+                sink.done(false)
+                return
+            }
+            ++generation to signals.toList().also { signals.clear() }
+        }
+        oldSignals.forEach { it.cancel() }
+        try {
+            coordinator.execute {
+                var complete = false
+                try {
+                    if (isCurrent(scanGeneration)) {
+                        queryRows(scanGeneration, sink)
+                        complete = isCurrent(scanGeneration)
+                    }
+                } catch (_: OperationCanceledException) {
+                    // Cancellation is a normal terminal result.
+                } catch (_: RuntimeException) {
+                    // Provider exceptions can carry image names or paths. Log only the failure.
+                    Log.w(TAG, "scan: stage1 failed")
+                } finally {
+                    sink.done(complete)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            sink.done(false)
+        }
+    }
+
+    /** Cancels all work from the current generation. */
+    fun cancel() {
+        stopWork(close = false)
+    }
+
+    /** Cancels work and permanently releases this scanner's executors. */
+    fun shutdown() {
+        stopWork(close = true)
+        coordinator.shutdown()
+        workerPool.shutdownNow()
+        priorityExecutor.shutdownNow()
+    }
+
+    private fun stopWork(close: Boolean) {
+        val oldSignals = synchronized(lock) {
+            closed = closed || close
+            generation++
+            signals.toList().also { signals.clear() }
+        }
+        // Cancellation can enter the provider. Never hold the scanner lock across IPC.
+        oldSignals.forEach { it.cancel() }
+    }
+
+    private fun isCurrent(scanGeneration: Long) = synchronized(lock) {
+        !closed && generation == scanGeneration
+    }
+
+    private fun startSignal(scanGeneration: Long) = synchronized(lock) {
+        if (closed || generation != scanGeneration) throw OperationCanceledException()
+        CancellationSignal().also { signals.add(it) }
+    }
+
+    private fun releaseSignal(signal: CancellationSignal) {
+        synchronized(lock) { signals.remove(signal) }
+    }
+
+    private fun queryRows(scanGeneration: Long, sink: Sink): List<PhotoRow> {
+        val start = SystemClock.elapsedRealtime()
+        val zone = TimeZone.getDefault()
+        val rows = mutableListOf<PhotoRow>()
+        val words = LongArray(BATCH_SIZE * STRIDE)
+        val dictionary = linkedMapOf<String, Long>()
+        var batched = 0
+
+        fun flush() {
+            if (batched == 0 || !isCurrent(scanGeneration)) return
+            sink.batch(
+                KIND_BASE, words.copyOf(batched * STRIDE), dictionary.keys.toTypedArray(),
+                thumbnailDir.absolutePath,
+            )
+            dictionary.clear()
+            batched = 0
+        }
+
+        val signal = startSignal(scanGeneration)
+        try {
+            val cursor = resolver.query(
+                Media.getContentUri(MediaStore.VOLUME_EXTERNAL), columns, selection, selectionArgs,
+                "${Media.DATE_TAKEN} DESC", signal,
+            ) ?: throw IllegalStateException("no gallery cursor")
+            cursor.use {
+                val indices = columns.map(cursor::getColumnIndexOrThrow)
+                while (isCurrent(scanGeneration) && cursor.moveToNext()) {
+                    val id = cursor.longOrAbsent(indices[0])
+                    if (id <= 0) continue
+                    val taken = cursor.longOrAbsent(indices[1])
+                    val modified = cursor.longOrAbsent(indices[2])
+                    val added = cursor.longOrAbsent(indices[3])
+                    val timeMs = when {
+                        taken > 0 -> taken
+                        modified in 1..Long.MAX_VALUE / 1_000 -> modified * 1_000
+                        added in 1..Long.MAX_VALUE / 1_000 -> added * 1_000
+                        else -> ABSENT
+                    }
+                    val bucket = cursor.getString(indices[8])
+                    val offset = batched * STRIDE
+                    words.fill(ABSENT, offset, offset + STRIDE)
+                    words[offset + ID] = id
+                    words[offset + DATE_TAKEN] = taken
+                    words[offset + DATE_MODIFIED] = modified
+                    words[offset + DATE_ADDED] = added
+                    if (timeMs != ABSENT) words[offset + UTC_OFFSET] = zone.getOffset(timeMs) / 60_000L
+                    words[offset + WIDTH] = cursor.longOrAbsent(indices[4])
+                    words[offset + HEIGHT] = cursor.longOrAbsent(indices[5])
+                    words[offset + ORIENTATION] = cursor.longOrAbsent(indices[6])
+                    words[offset + FLAGS] = if (cursor.getInt(indices[7]) == 1) FAVORITE else 0L
+                    words[offset + BUCKET] = if (bucket.isNullOrEmpty()) -1L
+                    else dictionary.getOrPut(bucket) { dictionary.size.toLong() }
+                    words[offset + LENS] = -1
+                    words[offset + FACES] = -1
+                    words[offset + EYE_DISTANCE] = -1
+                    rows.add(PhotoRow(id, timeMs))
+                    if (++batched == BATCH_SIZE) flush()
+                }
+                flush()
+            }
+        } finally {
+            releaseSignal(signal)
+        }
+        Log.i(TAG, "scan: stage1 rows=${rows.size} ms=${SystemClock.elapsedRealtime() - start}")
+        return rows
+    }
+
+    private fun Cursor.longOrAbsent(index: Int) = if (isNull(index)) ABSENT else getLong(index)
+
+    companion object {
+        const val STRIDE = 18
+        const val ABSENT = Long.MIN_VALUE
+        const val KIND_BASE = 0
+        const val KIND_EXTRA = 1
+        const val KIND_LOCATIONS = 2
+        private const val BATCH_SIZE = 200
+        private const val TAG = "dimuli"
+        private const val ID = 0
+        private const val DATE_TAKEN = 1
+        private const val DATE_MODIFIED = 2
+        private const val DATE_ADDED = 3
+        private const val UTC_OFFSET = 4
+        private const val WIDTH = 5
+        private const val HEIGHT = 6
+        private const val ORIENTATION = 7
+        private const val FLAGS = 8
+        private const val BUCKET = 9
+        private const val LENS = 10
+        private const val LATITUDE = 11
+        private const val LONGITUDE = 12
+        private const val ALTITUDE = 13
+        private const val FACES = 14
+        private const val EYE_DISTANCE = 15
+        private const val THUMB_WIDTH = 16
+        private const val THUMB_HEIGHT = 17
+        private const val FAVORITE = 1L
+        private const val THUMBNAIL_WRITTEN = 2L
+        private const val OFFSET_FROM_EXIF = 4L
+
+        private val columns = arrayOf(
+            Media._ID, Media.DATE_TAKEN, Media.DATE_MODIFIED, Media.DATE_ADDED, Media.WIDTH,
+            Media.HEIGHT, Media.ORIENTATION, Media.IS_FAVORITE, Media.BUCKET_DISPLAY_NAME,
+            Media.RELATIVE_PATH,
+        )
+        private val selection =
+            "(${Media.RELATIVE_PATH} IS NULL OR (${Media.RELATIVE_PATH} NOT LIKE ? " +
+                "AND ${Media.RELATIVE_PATH} NOT LIKE ?)) " +
+                "AND (${Media.BUCKET_DISPLAY_NAME} IS NULL OR ${Media.BUCKET_DISPLAY_NAME} NOT LIKE ?) " +
+                "AND ${Media.WIDTH} >= ? AND ${Media.HEIGHT} >= ?"
+        private val selectionArgs = arrayOf("Pictures/dimuli/%", "%Screenshots/%", "%creenshot%", "200", "200")
+    }
+}

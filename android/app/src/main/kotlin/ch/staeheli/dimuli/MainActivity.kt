@@ -4,6 +4,7 @@ import android.app.NativeActivity
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
@@ -12,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.window.OnBackInvokedCallback
@@ -34,6 +36,7 @@ class MainActivity : NativeActivity() {
 
     /** Single worker for file copies; never block the UI thread with I/O. */
     private val io = Executors.newSingleThreadExecutor()
+    private var benchmarkScanner: GalleryScanner? = null
 
     /**
      * Picker URI string -> cache copy for every image the Rust side may still use. Touched only on [io].
@@ -54,7 +57,50 @@ class MainActivity : NativeActivity() {
         io.execute {
             File(cacheDir, "picked").deleteRecursively()
             File(cacheDir, "share").deleteRecursively()
+            clearSuggestionCache()
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) startScanBenchmark()
+            }
         }
+    }
+
+    private fun clearSuggestionCache() {
+        try {
+            val dir = File(cacheDir.canonicalFile, "suggest")
+            if (dir.canonicalFile != dir) return
+            dir.listFiles()?.forEach { file ->
+                if (SUGGESTION_THUMBNAIL.matches(file.name) && file.canonicalFile == file) file.delete()
+            }
+            dir.delete()
+        } catch (_: IOException) {
+            Log.w(TAG, "cannot clear suggestion cache")
+        } catch (_: SecurityException) {
+            Log.w(TAG, "cannot clear suggestion cache")
+        }
+    }
+
+    /** Measurement only. Plan 10.1-20 replaces this sink with the gallery JNI wiring. */
+    private fun startScanBenchmark() {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        val launch = intent ?: return
+        if (!launch.getBooleanExtra("dimuli.scanBenchmark", false)) return
+        val scanner = GalleryScanner(this, launch.getIntExtra("dimuli.scanWorkers", 4))
+        benchmarkScanner = scanner
+        val started = SystemClock.elapsedRealtime()
+        scanner.scan(
+            System.currentTimeMillis() - 730L * 24 * 60 * 60 * 1_000,
+            3_000,
+            launch.getBooleanExtra("dimuli.scanLocation", false),
+            object : GalleryScanner.Sink {
+                override fun batch(kind: Int, data: LongArray, strings: Array<String>, dir: String) {
+                    Log.i(TAG, "bench: batch kind=$kind rows=${data.size / GalleryScanner.STRIDE}")
+                }
+
+                override fun done(complete: Boolean) {
+                    Log.i(TAG, "bench: done complete=$complete total_ms=${SystemClock.elapsedRealtime() - started}")
+                }
+            },
+        )
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -68,6 +114,8 @@ class MainActivity : NativeActivity() {
     override fun onDestroy() {
         backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         backCallback = null
+        benchmarkScanner?.shutdown()
+        benchmarkScanner = null
         io.shutdown()
         super.onDestroy()
     }
@@ -456,6 +504,7 @@ class MainActivity : NativeActivity() {
 
     private companion object {
         const val TAG = "dimuli"
+        private val SUGGESTION_THUMBNAIL = Regex("t-\\d+\\.jpg(?:\\.[A-Za-z0-9_-]+\\.tmp)?")
         const val REQUEST_PICK = 1
         /** The only names [forgetPicked] may delete, like ShareProvider.isShareName for the share files. */
         val PICKED_NAME = Regex("img-\\d+")
