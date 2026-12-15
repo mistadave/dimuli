@@ -24,6 +24,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 8: More Than 9 Images** - Grid generator for counts above 9; raise `MAX_IMAGES` to 36 (D-06)
 - [x] **Phase 9: Filters and Adjustments** - Filter presets plus manual adjustments (brightness, contrast, saturation, tint, fade, warmth, ...) in preview and export (completed 2026-12-12)
 - [ ] **Phase 10: Review Follow-ups and Release Prep** - signed Gradle release build, filter back to "Original", quit on bridge failure, edit the picked selection, dialog button padding
+- [ ] **Phase 11: Owner Upload Key**
 
 ## Phase Details
 
@@ -163,7 +164,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 6. Polish and v1 Acceptance | 8/8 | Complete | 2026-11-15 |
 | 7. Developer Docs for the Android Build | 1/1 | Complete | 2026-11-15 |
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
-| 10. Review Follow-ups and Release Prep | 0/0 | Not started | - |
+| 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -212,39 +213,52 @@ Plans:
 
 ### Phase 10: Review Follow-ups and Release Prep
 
-**Goal:** Close the open review notes and prepare a store-ready build: a signed and minified release build (keystore outside the repo), the filter shows "Original" again when all sliders are neutral, the app quits cleanly when the JNI bridge cannot register, the user can go back and add or remove images from the current selection, and the share dialog's primary button gets enough padding.
-**Requirements**: TBD
+**Goal:** Close the open review notes and prepare a store-ready build: a signed and minified release build (keystore outside the repo), the filter shows "Original" again when all sliders are neutral, the app quits cleanly when the JNI bridge cannot register, the user can go back and add or remove images from the current selection, and the share dialog's primary button gets enough padding (docs/PLAN.md milestone 13).
+**Requirements**: REL-01, REL-02, REL-03, FILT-07, ANDR-09, SEL-01, SEL-02, SEL-03, SEL-04, SEL-05, SEL-06, POLI-03
+**Success Criteria** (what must be TRUE):
+  1. A release build signed with a key outside the repository (git-ignored `android/keystore.properties` or `DIMULI_*` environment variables) is shrunk by R8, keeps the JNI bridge, is not debuggable and passes `check-apk.sh` and the smoke test; without signing data it stops early with a clear message; an unchanged second build reports `buildRust` UP-TO-DATE
+  2. When the JNI bridge cannot be registered or Slint cannot start, the app logs the error and closes instead of showing a dead UI
+  3. Moving the filter sliders back to all-neutral by hand shows "Original" at 100 %
+  4. Editor "Zurück" returns to the start screen without a dialog and keeps selection, collage, style, filter, aspect and framing; the start screen shows the selection with remove controls, "Bilder hinzufügen" (appends via the Photo Picker, then the editor), "Collage bearbeiten" and "Neue Collage" (asks, then clears everything); a changed count keeps aspect, style, filter and framing; the restart notice also covers a retained selection
+  5. "Speichern und teilen" has theme-token padding and at 320 px the dialog's buttons stack instead of touching their edges
 **Depends on:** Phase 9
-**Plans:** 13 plans
+**Plans:** 11/13 plans executed
 
 Plans:
 **Wave 1**
-- [ ] 10-01-PLAN.md — Requirements REL-01..03, FILT-07, ANDR-09, SEL-01..06, POLI-03 with traceability (A11Y-01 deferred, D-01), Phase 10 requirements line and success criteria, PROJECT.md scope, German milestone 13 in docs/PLAN.md
-- [ ] 10-02-PLAN.md — Filter back to "Original" at 100 % when manual changes end all-neutral (D-05); confirm dialog with default button padding that stacks at 320 px (D-10)
-- [ ] 10-03-PLAN.md — Core: Collage::with_images keeps aspect, style, filter and kept framing for a new image list (SEL-04, D-08)
-- [ ] 10-04-PLAN.md — Signed R8 release build (keystore outside the repo, JNI keep rule, not debuggable, fail-fast, incremental buildRust), clean exit on bridge failure (D-02..D-04, D-06), owner docs for the upload key
+- [x] 10-01-PLAN.md — Requirements REL-01..03, FILT-07, ANDR-09, SEL-01..06, POLI-03 with traceability (A11Y-01 deferred, D-01), Phase 10 requirements line and success criteria, PROJECT.md scope, German milestone 13 in docs/PLAN.md
+- [x] 10-02-PLAN.md — Filter back to "Original" at 100 % when manual changes end all-neutral (D-05); confirm dialog with default button padding that stacks at 320 px (D-10)
+- [x] 10-03-PLAN.md — Core: Collage::with_images keeps aspect, style, filter and kept framing for a new image list (SEL-04, D-08)
+- [x] 10-04-PLAN.md — Signed R8 release build (keystore outside the repo, JNI keep rule, not debuggable, fail-fast, incremental buildRust), clean exit on bridge failure (D-02..D-04, D-06), owner docs for the upload key
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 10-05-PLAN.md — Selection plumbing: LoadRequest and discard outbox, Platform::forget_images, Kotlin append copy (img-<n>, URI dedupe) and validated forgetPicked (D-07, D-09)
+- [x] 10-05-PLAN.md — Selection plumbing: LoadRequest and discard outbox, Platform::forget_images, Kotlin append copy (img-<n>, URI dedupe) and validated forgetPicked (D-07, D-09)
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 10-06-PLAN.md — Zurück keeps the collage (D-12); start offers "Collage bearbeiten" and "Neue Collage" with confirm (D-11); lifecycle flag follows the collage (SEL-06, D-14)
+- [x] 10-06-PLAN.md — Zurück keeps the collage (D-12); start offers "Collage bearbeiten" and "Neue Collage" with confirm (D-11); lifecycle flag follows the collage (SEL-06, D-14)
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 10-07-PLAN.md — State: remove one image and append newly picked images, template re-chosen, style/filter/aspect/framing kept, picker limit = free slots (D-08, D-13)
+- [x] 10-07-PLAN.md — State: remove one image and append newly picked images, template re-chosen, style/filter/aspect/framing kept, picker limit = free slots (D-08, D-13)
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 10-08-PLAN.md — Preview budget on add: oversized kept previews re-decoded at the new count's edge under the same id
-- [ ] 10-09-PLAN.md — Start-screen selection overview (SelectionGrid with remove badges, "Bilder hinzufügen", "Collage bearbeiten", "Neue Collage"), desktop check (D-11)
+- [x] 10-08-PLAN.md — Preview budget on add: oversized kept previews re-decoded at the new count's edge under the same id
+- [x] 10-09-PLAN.md — Start-screen selection overview (SelectionGrid with remove badges, "Bilder hinzufügen", "Collage bearbeiten", "Neue Collage"), desktop check (D-11)
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 10-10-PLAN.md — Emulator: selection flow, cache listings, restart notice, 9 + 27 memory on API 36; short flow on API 33/37; release APK end to end
+- [x] 10-10-PLAN.md — Emulator: selection flow, cache listings, restart notice, 9 + 27 memory on API 36; short flow on API 33/37; release APK end to end
 
 **Wave 7** *(blocked on Wave 6 completion)*
-- [ ] 10-11-PLAN.md — Code review + critical fixes, full gates, docs record Phase 10 as built
+- [x] 10-11-PLAN.md — Code review + critical fixes, full gates, docs record Phase 10 as built
 
 **Wave 8** *(blocked on Wave 7 completion)*
-- [ ] 10-12-PLAN.md — Owner creates the upload key (checkpoint:human-action, one-way, D-02); release APK signed with it passes the gates
-
-**Wave 9** *(blocked on Wave 8 completion)*
 - [ ] 10-13-PLAN.md — Owner check on desktop, phone or emulator; milestone 13 ticked
+
+### Phase 11: Owner Upload Key
+
+**Goal:** The owner creates the real Play upload key outside the repository (one-way once published, D-02) and a release APK signed with it passes check-apk, apksigner, not-debuggable and the emulator smoke test. Moved out of Phase 10 so the owner can do it whenever they choose; the release mechanism itself is done and proven with a test key in Phase 10.
+**Requirements**: REL-01, REL-02 (owner-key part)
+**Depends on:** Phase 10
+**Plans:** 1 plan
+
+Plans:
+- [ ] 11-01-PLAN.md — Owner creates the upload key (checkpoint:human-action, one-way, D-02); release APK signed with it passes the gates

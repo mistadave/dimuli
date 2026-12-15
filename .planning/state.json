@@ -46,13 +46,13 @@
     {
       "number": "10",
       "name": "Review Follow-ups and Release Prep",
-      "status": "pending"
+      "status": "in_progress"
     }
   ],
   "next": {
-    "command": "/gsd-progress",
-    "label": "Show progress",
-    "reason": "Unsure of state — showing progress"
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step",
+    "reason": "Phase 10 of 12 · 72% · executing"
   },
-  "updated_at": "2026-12-13T12:04:56.229Z"
+  "updated_at": "2026-12-15T14:38:48.354Z"
 }

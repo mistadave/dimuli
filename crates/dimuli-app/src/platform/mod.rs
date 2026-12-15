@@ -36,6 +36,9 @@ pub trait Platform {
     /// A writable directory for this installation's settings, or `None` if there is none. Android: the
     /// app-private internal storage (no permission, removed on uninstall); desktop: the user's config directory.
     fn data_dir(&self) -> Option<PathBuf>;
+    /// Forgets copies of picked images that the app made and no longer uses. Returns at once; no answer event.
+    /// Android deletes the cache copies; the desktop does nothing (the paths are the user's own files).
+    fn forget_images(&self, paths: Vec<PathBuf>);
     /// Closes the app, e.g. after a back gesture on the start screen that the app did not use.
     fn close_app(&self);
 }

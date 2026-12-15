@@ -313,6 +313,20 @@ pub(crate) fn filter_slider_views(adjustments: Adjustments) -> Vec<FilterSliderV
         .collect()
 }
 
+/// The unfiltered previews of the retained selection in cell order, for the start screen's overview.
+/// Images missing from the store are skipped.
+pub(crate) fn selection_images(collage: &Collage, images: &ImageStore) -> Vec<slint::Image> {
+    let previews: Vec<slint::Image> = collage
+        .cells()
+        .iter()
+        .filter_map(|cell| images.get(cell.image.id()))
+        .map(|stored| stored.preview.clone())
+        .collect();
+    // `AppState::remove_image` addresses images by cell index, so the model must have one entry per cell.
+    debug_assert_eq!(previews.len(), collage.cells().len());
+    previews
+}
+
 /// View entries for all dividers.
 pub(crate) fn divider_views(collage: &Collage, canvas: Size) -> Vec<DividerView> {
     let mut out = Vec::new();
@@ -349,10 +363,16 @@ pub(crate) struct Snapshot {
     busy: bool,
     busy_text: &'static str,
     message: Option<(String, MessageKind)>,
-    confirm_back: bool,
+    confirm_new_collage: bool,
+    /// A collage is retained (the start screen offers to resume or discard it).
+    has_collage: bool,
     confirm_share: bool,
     cells: Vec<CellView>,
     dividers: Vec<DividerView>,
+    /// Thumbnails of the retained selection in cell order; filled only while the start screen is shown.
+    selection: Vec<slint::Image>,
+    /// A collage is retained and at least one more image fits.
+    can_add_images: bool,
     /// Set only when the template list changed.
     templates: Option<(Vec<String>, Vec<TemplateView>)>,
     active_template: i32,
@@ -397,6 +417,7 @@ pub(crate) struct Models {
     templates: Rc<VecModel<TemplateView>>,
     filter_sliders: Rc<VecModel<FilterSliderView>>,
     preset_thumbs: Rc<VecModel<slint::Image>>,
+    selection: Rc<VecModel<slint::Image>>,
     /// Names of the templates currently in `templates`.
     shown_templates: RefCell<Vec<String>>,
     /// Reused row buffers of the gesture fast path.
@@ -416,6 +437,7 @@ impl Models {
             templates: Rc::new(VecModel::default()),
             filter_sliders: Rc::new(VecModel::default()),
             preset_thumbs: Rc::new(VecModel::default()),
+            selection: Rc::new(VecModel::default()),
             shown_templates: RefCell::new(Vec::new()),
             cell_rows: RefCell::new(Vec::new()),
             divider_rows: RefCell::new(Vec::new()),
@@ -432,6 +454,7 @@ impl Models {
         backend.set_templates(ModelRc::from(self.templates.clone()));
         backend.set_filter_sliders(ModelRc::from(self.filter_sliders.clone()));
         backend.set_preset_thumbs(ModelRc::from(self.preset_thumbs.clone()));
+        backend.set_selection(ModelRc::from(self.selection.clone()));
         backend.set_max_filter_intensity(f32::from(FULL_INTENSITY));
         backend.set_app_version(env!("CARGO_PKG_VERSION").into());
         backend.set_app_license(env!("CARGO_PKG_LICENSE").into());
@@ -485,6 +508,12 @@ impl Models {
             ),
             None => (Vec::new(), Vec::new()),
         };
+        let selection = match &state.collage {
+            Some(collage) if state.screen == crate::state::Screen::Start => {
+                selection_images(collage, &state.images)
+            }
+            _ => Vec::new(),
+        };
         let templates_changed = !self
             .shown_templates
             .borrow()
@@ -509,10 +538,13 @@ impl Models {
             busy: state.busy.is_some_and(Busy::is_visible),
             busy_text: state.busy.filter(|b| b.is_visible()).map_or("", Busy::text),
             message: state.message.as_ref().map(|m| (m.text.clone(), m.kind)),
-            confirm_back: state.confirm_back,
+            confirm_new_collage: state.confirm_new_collage,
+            has_collage: state.collage.is_some(),
             confirm_share: state.confirm_share,
             cells,
             dividers,
+            selection,
+            can_add_images: state.collage.is_some() && state.remaining_slots() > 0,
             templates: templates_changed.then(|| {
                 (
                     state
@@ -626,7 +658,9 @@ impl Models {
             Some(MessageKind::Success) => MessageStyle::Success,
             Some(MessageKind::Notice) | None => MessageStyle::Notice,
         });
-        backend.set_confirm_back_visible(snapshot.confirm_back);
+        backend.set_confirm_new_collage_visible(snapshot.confirm_new_collage);
+        backend.set_has_collage(snapshot.has_collage);
+        backend.set_can_add_images(snapshot.can_add_images);
         backend.set_confirm_share_visible(snapshot.confirm_share);
         backend.set_active_template(snapshot.active_template);
         backend.set_collage_background(snapshot.background);
@@ -659,6 +693,7 @@ impl Models {
         sync_model(&self.dividers, snapshot.dividers);
         sync_model(&self.filter_sliders, snapshot.filter_sliders);
         sync_model(&self.preset_thumbs, snapshot.preset_thumbs);
+        sync_model(&self.selection, snapshot.selection);
         if let Some((names, views)) = snapshot.templates {
             self.templates.set_vec(views);
             *self.shown_templates.borrow_mut() = names;
@@ -1162,7 +1197,10 @@ mod tests {
 
     fn three_image_editor() -> AppState {
         let mut state = AppState::new();
-        assert!(state.begin_loading());
+        let paths: Vec<std::path::PathBuf> = (0..3).map(|i| format!("{i}.png").into()).collect();
+        let request = state
+            .begin_loading(paths)
+            .expect("start screen accepts loading");
         let results = (0..3)
             .map(|i| {
                 Ok(LoadedImage {
@@ -1173,7 +1211,7 @@ mod tests {
                 })
             })
             .collect();
-        state.finish_loading(results, false, 0);
+        state.finish_loading(request, results, 0);
         state.set_canvas_area(300.0, 300.0);
         state.touch_target = 48.0;
         state
@@ -1366,5 +1404,91 @@ mod tests {
         let snapshot = models.snapshot(&state);
         assert_eq!(snapshot.preset_thumbs.len(), Preset::ALL.len());
         assert!(snapshot.preset_thumbs.iter().all(|t| t.size().width == 32));
+    }
+
+    /// Three-image state shown on the start screen with a retained collage.
+    fn start_with_three_images() -> AppState {
+        let mut state = three_image_editor();
+        state.screen = crate::state::Screen::Start;
+        state
+    }
+
+    #[test]
+    fn selection_view_lists_the_cells_in_order_with_unfiltered_previews() {
+        let models = Models::new();
+        let mut state = start_with_three_images();
+        let ids: Vec<_> = state
+            .collage
+            .as_ref()
+            .unwrap()
+            .cells()
+            .iter()
+            .map(|c| c.image.id())
+            .collect();
+        state
+            .collage
+            .as_mut()
+            .unwrap()
+            .swap(CellId(0), CellId(2))
+            .unwrap();
+        let swapped: Vec<_> = state
+            .collage
+            .as_ref()
+            .unwrap()
+            .cells()
+            .iter()
+            .map(|c| c.image.id())
+            .collect();
+        assert_ne!(ids, swapped);
+        // An active filter with a finished filtered preview must not leak into the overview.
+        state.set_filter_slider(4, -70.0);
+        let (id, source) = state.images.next_to_filter(&swapped, 99).unwrap();
+        let adjustments = Adjustments {
+            saturation: -100,
+            ..Adjustments::default()
+        };
+        let pixels = crate::images::filter_preview(&source, adjustments).unwrap();
+        assert!(
+            state
+                .images
+                .set_filtered(id, 99, Some(slint::Image::from_rgba8(pixels)))
+        );
+        let selection = models.snapshot(&state).selection;
+        assert_eq!(selection.len(), 3);
+        for (image, id) in selection.iter().zip(&swapped) {
+            assert!(*image == state.images.get(*id).unwrap().preview);
+        }
+    }
+
+    #[test]
+    fn selection_view_is_empty_outside_the_start_screen_and_without_a_collage() {
+        let models = Models::new();
+        assert!(models.snapshot(&AppState::new()).selection.is_empty());
+        let mut state = start_with_three_images();
+        assert_eq!(models.snapshot(&state).selection.len(), 3);
+        state.screen = crate::state::Screen::Editor;
+        assert!(models.snapshot(&state).selection.is_empty());
+        state.screen = crate::state::Screen::Settings;
+        assert!(models.snapshot(&state).selection.is_empty());
+    }
+
+    #[test]
+    fn selection_view_can_add_images_follows_the_free_slots() {
+        let models = Models::new();
+        assert!(!models.snapshot(&AppState::new()).can_add_images);
+        assert!(models.snapshot(&start_with_three_images()).can_add_images);
+
+        let (store, metas) = store_with(collage_core::MAX_IMAGES, (8, 8));
+        let mut full = AppState::new();
+        full.collage =
+            Some(Collage::new(&metas, &templates_for(collage_core::MAX_IMAGES)[0]).unwrap());
+        full.images = store;
+        let snapshot = models.snapshot(&full);
+        assert!(!snapshot.can_add_images);
+        full.screen = crate::state::Screen::Start;
+        assert_eq!(
+            models.snapshot(&full).selection.len(),
+            collage_core::MAX_IMAGES
+        );
     }
 }

@@ -3,12 +3,15 @@ import { Texts } from "texts.slint";
 import { Backend } from "backend.slint";
 import { AppButton } from "app-button.slint";
 import { GearButton } from "gear-button.slint";
+import { SelectionGrid } from "selection-grid.slint";
 
 export component StartScreen inherits Rectangle {
     VerticalLayout {
         padding: Theme.spacing-l;
-        spacing: Theme.spacing-l;
-        alignment: center;
+        // Tighter with the overview so the grid keeps room in low windows.
+        spacing: Backend.has-collage ? Theme.spacing-m : Theme.spacing-l;
+        // The overview must stretch: with `center` the grid keeps its preferred height of 0 and vanishes.
+        alignment: Backend.has-collage ? LayoutAlignment.stretch : LayoutAlignment.center;
 
         Text {
             text: Texts.app-name;
@@ -18,17 +21,48 @@ export component StartScreen inherits Rectangle {
             horizontal-alignment: center;
         }
         Text {
-            text: Texts.start-hint;
+            text: Backend.has-collage ? Texts.start-hint-retained : Texts.start-hint;
             wrap: word-wrap;
             font-size: Theme.font-m;
             color: Theme.on-surface-muted;
             horizontal-alignment: center;
         }
-        AppButton {
+        if !Backend.has-collage: AppButton {
             text: Texts.pick-images;
             primary: true;
             clicked => {
                 Backend.pick-images();
+            }
+        }
+        if Backend.has-collage: SelectionGrid {
+            vertical-stretch: 1;
+            min-height: Theme.selection-thumb;
+            images: Backend.selection;
+            remove(index) => {
+                Backend.remove-image(index);
+            }
+        }
+        if Backend.has-collage: AppButton {
+            text: Texts.edit-collage;
+            vertical-stretch: 0;
+            primary: true;
+            clicked => {
+                Backend.edit-collage-requested();
+            }
+        }
+        if Backend.has-collage: AppButton {
+            text: Texts.add-images;
+            vertical-stretch: 0;
+            enabled: Backend.can-add-images;
+            clicked => {
+                Backend.pick-images();
+            }
+        }
+        if Backend.has-collage: AppButton {
+            text: Texts.new-collage;
+            vertical-stretch: 0;
+            clicked => {
+                Backend.new-collage-requested();
             }
         }
     }

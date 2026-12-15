@@ -236,6 +236,39 @@ impl Collage {
         })
     }
 
+    /// Rebuilds the collage for a changed image list, keeping the user's work.
+    ///
+    /// Kept: format, style, adjustments and, for every image whose [`ImageId`] is also in `self`,
+    /// its zoom and crop centre (normalized image coordinates), clamped so the image still covers
+    /// its new cell. Reset: layout and divider ratios come from `template`; images that are not
+    /// in `self` get the default framing. Image `i` goes into cell `i` of `template`, so callers
+    /// pass kept images first in their current cell order and each [`ImageId`] at most once.
+    /// `self` is not changed.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::NoImages`] for an empty list, [`CoreError::TooManyImages`] above
+    /// [`MAX_IMAGES`], [`CoreError::TemplateMismatch`] if the template's cell count differs
+    /// from `images.len()`.
+    pub fn with_images(
+        &self,
+        images: &[ImageMeta],
+        template: &Template,
+    ) -> Result<Collage, CoreError> {
+        let mut rebuilt = Collage::new(images, template)?;
+        rebuilt.set_aspect(self.aspect);
+        rebuilt.set_style(self.style);
+        rebuilt.set_adjustments(self.adjustments);
+        for (index, image) in images.iter().enumerate() {
+            let Some(old) = self.cells.iter().find(|c| c.image.id() == image.id()) else {
+                continue;
+            };
+            let id = CellId(u32::try_from(index).map_err(|_| CoreError::TooManyImages(index))?);
+            rebuilt.set_transform(id, old.transform)?;
+        }
+        Ok(rebuilt)
+    }
+
     /// Output format.
     pub fn aspect(&self) -> AspectRatio {
         self.aspect
@@ -1194,5 +1227,143 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0);
+    }
+
+    fn zoomed_pair() -> Collage {
+        let mut c = collage(&[(40, 30), (30, 40), (64, 20)]);
+        c.zoom(CellId(0), 2.0, Vec2::new(0.5, 0.5)).unwrap();
+        c.pan(CellId(0), Vec2::new(0.05, 0.02)).unwrap();
+        c
+    }
+
+    #[test]
+    fn with_images_keeps_aspect_style_and_adjustments() {
+        let mut old = collage(&[(40, 30), (30, 40), (64, 20)]);
+        old.set_aspect(AspectRatio::Landscape16x9);
+        old.set_style(max_style());
+        let adj = Adjustments {
+            brightness: 20,
+            ..Adjustments::default()
+        };
+        old.set_adjustments(adj);
+        let imgs: Vec<ImageMeta> = old.cells().iter().take(2).map(|c| c.image).collect();
+        let new = old.with_images(&imgs, &templates_for(2)[0]).unwrap();
+        assert_eq!(new.aspect(), old.aspect());
+        assert_eq!(new.style(), old.style());
+        assert_eq!(new.adjustments(), adj);
+    }
+
+    #[test]
+    fn with_images_keeps_the_framing_of_kept_images() {
+        let old = zoomed_pair();
+        let imgs = vec![old.cells()[0].image, old.cells()[2].image];
+        let new = old.with_images(&imgs, &templates_for(2)[0]).unwrap();
+        assert!(close(new.cells()[0].transform.zoom(), 2.0));
+        let crop = new.placements()[0].crop;
+        assert!(crop.x >= -EPS && crop.y >= -EPS);
+        assert!(crop.right() <= 1.0 + EPS && crop.bottom() <= 1.0 + EPS);
+    }
+
+    #[test]
+    fn with_images_gives_new_images_the_default_framing() {
+        let old = collage(&[(40, 30), (30, 40)]);
+        let mut imgs: Vec<ImageMeta> = old.cells().iter().map(|c| c.image).collect();
+        imgs.push(ImageMeta::new(ImageId(99), 20, 50).unwrap());
+        let new = old.with_images(&imgs, &templates_for(3)[0]).unwrap();
+        assert_eq!(new.cells()[2].transform, CellTransform::default());
+    }
+
+    #[test]
+    fn with_images_puts_image_i_into_cell_i() {
+        let old = collage(&[(40, 30), (30, 40), (64, 20)]);
+        let imgs: Vec<ImageMeta> = old.cells().iter().rev().map(|c| c.image).collect();
+        let new = old.with_images(&imgs, &templates_for(3)[0]).unwrap();
+        for (cell, image) in new.cells().iter().zip(&imgs) {
+            assert_eq!(cell.image.id(), image.id());
+        }
+    }
+
+    #[test]
+    fn with_images_rejects_empty_too_many_and_mismatching_template() {
+        let old = collage(&[(40, 30), (30, 40)]);
+        let snapshot = old.clone();
+        assert_eq!(
+            old.with_images(&[], &templates_for(1)[0]).unwrap_err(),
+            CoreError::NoImages
+        );
+        let many = images(&vec![(10, 10); MAX_IMAGES + 1]);
+        assert_eq!(
+            old.with_images(&many, &templates_for(MAX_IMAGES)[0])
+                .unwrap_err(),
+            CoreError::TooManyImages(MAX_IMAGES + 1)
+        );
+        let two = images(&[(10, 10), (10, 10)]);
+        assert!(matches!(
+            old.with_images(&two, &templates_for(3)[0]),
+            Err(CoreError::TemplateMismatch { .. })
+        ));
+        assert_eq!(old, snapshot);
+    }
+
+    #[test]
+    fn with_images_clamps_framing_into_a_new_cell_shape() {
+        let mut old = collage(&[(64, 64)]);
+        old.set_aspect(AspectRatio::Landscape16x9);
+        old.zoom(CellId(0), 1.5, Vec2::new(0.5, 0.5)).unwrap();
+        old.pan(CellId(0), Vec2::new(10.0, 0.0)).unwrap();
+        let imgs = vec![old.cells()[0].image];
+        // The transform was stored for a wide cell; the rebuild must clamp it into a tall one.
+        old.set_aspect(AspectRatio::Portrait4x5);
+        let rebuilt = old.with_images(&imgs, &templates_for(1)[0]).unwrap();
+        assert!(close(rebuilt.cells()[0].transform.zoom(), 1.5));
+        let crop = rebuilt.placements()[0].crop;
+        assert!(crop.x >= -EPS && crop.y >= -EPS);
+        assert!(crop.right() <= 1.0 + EPS && crop.bottom() <= 1.0 + EPS);
+    }
+
+    #[test]
+    fn with_images_is_valid_for_every_count_template_and_format() {
+        for count in 1..=MAX_IMAGES {
+            // n + 1 images down to n; 36 stays at 36 (nothing to add).
+            let source = (count + 1).min(MAX_IMAGES);
+            let sizes: Vec<(u32, u32)> = (0..source)
+                .map(|i| if i % 2 == 0 { (40, 20) } else { (20, 40) })
+                .collect();
+            let all = images(&sizes);
+            let mut base = Collage::new(&all, &templates_for(source)[0]).unwrap();
+            base.set_style(max_style());
+            let kept: Vec<ImageMeta> = all.iter().take(count).copied().collect();
+            for template in templates_for(count) {
+                for aspect in AspectRatio::ALL {
+                    let mut src = base.clone();
+                    src.set_aspect(aspect);
+                    let name = format!("{count} {} {aspect:?}", template.name());
+                    let c = src.with_images(&kept, &template).unwrap();
+                    let content = Rect::from_size(c.size()).inset(c.effective_style().padding);
+                    let placements = c.placements();
+                    assert_eq!(placements.len(), count, "{name}");
+                    assert_inside(&placements, content, &name);
+                    assert_no_overlap(&placements, &name);
+                    for p in &placements {
+                        let k = p.crop;
+                        assert!(k.x >= -EPS && k.y >= -EPS, "{name}");
+                        assert!(k.right() <= 1.0 + EPS && k.bottom() <= 1.0 + EPS, "{name}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn with_images_after_swap_keeps_the_swapped_framing() {
+        let mut old = zoomed_pair();
+        old.swap(CellId(0), CellId(2)).unwrap();
+        let imgs: Vec<ImageMeta> = old.cells().iter().map(|c| c.image).collect();
+        let new = old.with_images(&imgs, &templates_for(3)[0]).unwrap();
+        for (i, cell) in new.cells().iter().enumerate() {
+            let before = old.cells()[i].transform;
+            assert!(close(cell.transform.zoom(), before.zoom()), "cell {i}");
+        }
+        assert!(close(new.cells()[2].transform.zoom(), 2.0));
     }
 }

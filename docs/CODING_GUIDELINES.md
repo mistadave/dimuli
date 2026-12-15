@@ -90,6 +90,7 @@ Bei Konflikten gilt: diese Datei > allgemeine Konventionen. Abweichungen nur mit
   `ContentResolver`) und den Neustart-Merker in `onSaveInstanceState`. `ShareProvider.kt` ist die einzige Kotlin-Datei neben `MainActivity.kt` und enthält kein JNI.
 - Jede Kotlin-Funktion, die Rust aufruft oder von Rust aufgerufen wird, steht in `MainActivity.kt` im Abschnitt
   `// region JNI bridge`; Signaturen auf beiden Seiten identisch dokumentieren.
+- Kotlin löscht Dateien nur nach Prüfung des kanonischen Pfads (Elternordner `cacheDir/picked` bzw. `cacheDir/share`, festes Namensmuster). Jede von Rust aufgerufene Kotlin-Methode ist `public`, damit die R8-Regel `android/app/src/main/keepRules/jni-bridge.keep` sie behält.
 - Keine zusätzlichen Berechtigungen im Manifest ohne Rückfrage (minSdk 33 braucht keine Speicherberechtigung).
 - Keine AndroidX-/Drittbibliotheken ohne Rückfrage.
 

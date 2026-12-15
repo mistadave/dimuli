@@ -2,6 +2,7 @@
 // The only module allowed to use `unsafe` (docs/CODING_GUIDELINES.md §3): JNI needs it.
 #![allow(unsafe_code)]
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use jni::errors::LogErrorAndDefault;
@@ -14,7 +15,17 @@ use super::native_events::{images_picked_event, pick_failed_event, saved_event, 
 use super::{Platform, PlatformEvent, post_event};
 use crate::texts;
 
+/// Local reference capacity per JNI call; `forget_images` makes one string per image (`MAX_IMAGES`) plus
+/// the array and an empty filler string, so this leaves generous headroom.
+const LOCAL_FRAME_CAPACITY: usize = 64;
+
 /// Called by android-activity on its own `android_main` thread (may run more than once per process).
+///
+/// Fails safe: if Slint cannot start or the Kotlin bridge cannot be registered (for example because
+/// R8 removed a native method), the error is logged and the Activity is finished instead of
+/// showing a UI whose buttons never get a result. `with_activity` attaches through
+/// `attach_current_thread`, which catches a pending Java exception on exit, so the closing JNI call
+/// is legal after a failed call.
 #[unsafe(no_mangle)] // SAFETY: unique symbol looked up by android-activity's NativeActivity glue.
 fn android_main(app: AndroidApp) {
     android_logger::init_once(
@@ -23,16 +34,19 @@ fn android_main(app: AndroidApp) {
             .with_max_level(log::LevelFilter::Info),
     );
     log::info!("dimuli started");
-    if let Err(error) = slint::android::init(app.clone()) {
-        log::error!("cannot init slint: {error}");
-        return;
-    }
     let mut platform = AndroidPlatform {
-        app,
+        app: app.clone(),
         collage_lost: false,
     };
+    if let Err(error) = slint::android::init(app) {
+        log::error!("cannot init slint: {error}");
+        platform.close_app();
+        return;
+    }
     if let Err(error) = platform.register_natives() {
         log::error!("cannot register native methods: {error}");
+        platform.close_app();
+        return;
     }
     platform.collage_lost = match platform.with_activity(|env, activity| {
         env.call_method(
@@ -49,11 +63,14 @@ fn android_main(app: AndroidApp) {
             false
         }
     };
+    log::info!("collage lost on restart: {}", platform.collage_lost);
     // Strictly after `slint::android::init`: Slint registers its own back callback on API >= 34
     // and the last registered callback wins.
     platform.call_void(jni_str!("installBackCallback"));
-    if let Err(error) = crate::run(Rc::new(platform)) {
+    let platform = Rc::new(platform);
+    if let Err(error) = crate::run(platform.clone()) {
         log::error!("UI failed: {error}");
+        platform.close_app();
     }
 }
 
@@ -77,7 +94,7 @@ impl AndroidPlatform {
             let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
             // The android_main thread stays attached for the whole app life, so local references made
             // by `f` (arrays, classes) must be freed per call or they pile up with every save/share.
-            env.with_local_frame(16, |env| f(env, activity.as_ref()))
+            env.with_local_frame(LOCAL_FRAME_CAPACITY, |env| f(env, activity.as_ref()))
         })
     }
 
@@ -185,6 +202,43 @@ impl Platform for AndroidPlatform {
 
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.app.internal_data_path()
+    }
+
+    /// Calls Kotlin `forgetPicked(paths: Array<String>)`, JNI signature `([Ljava/lang/String;)V`. Kotlin
+    /// validates every path and deletes on its io executor; nothing waits for an answer.
+    fn forget_images(&self, paths: Vec<PathBuf>) {
+        let names: Vec<String> = paths
+            .into_iter()
+            .filter_map(|path| match path.into_os_string().into_string() {
+                Ok(name) => Some(name),
+                Err(_) => {
+                    log::error!("skipping a cached image path that is not valid UTF-8");
+                    None
+                }
+            })
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        log::info!("forgetting {} cached images", names.len());
+        let result = self.with_activity(|env, activity| {
+            let empty = env.new_string("")?;
+            let array = JObjectArray::<JString>::new(env, names.len(), &empty)?;
+            for (index, name) in names.iter().enumerate() {
+                let value = env.new_string(name)?;
+                array.set_element(env, index, &value)?;
+            }
+            env.call_method(
+                activity,
+                jni_str!("forgetPicked"),
+                jni_sig!((paths: java.lang.String[]) -> void),
+                &[JValue::Object(&array)],
+            )?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::error!("cannot forget cached images: {error}");
+        }
     }
 
     fn close_app(&self) {

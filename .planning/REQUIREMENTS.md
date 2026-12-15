@@ -32,7 +32,7 @@ Requirements for the first release. v1 success metric: on a real Android 16 devi
 - [x] **EDIT-05**: User can switch the template of the current collage from a template bar below the canvas
 - [x] **EDIT-06**: User can set spacing, padding, corner radius and background color in an expandable settings panel; values are clamped to valid limits so 9 cells stay visible
 - [x] **EDIT-07**: User can choose the aspect ratio 1:1, 4:5, 9:16 or 16:9
-- [x] **EDIT-08**: Back in the editor asks for confirmation before returning to the start screen (the collage is lost); back on the start screen is reported as not handled so the platform can close the app; during export back has no effect
+- [x] **EDIT-08**: Back in the editor asks for confirmation before returning to the start screen (the collage is lost); back on the start screen is reported as not handled so the platform can close the app; during export back has no effect (superseded by SEL-01/SEL-05 in Phase 10: Zurück keeps the collage, "Neue Collage" asks)
 
 ### Licensing
 
@@ -52,7 +52,7 @@ Requirements for the first release. v1 success metric: on a real Android 16 devi
 - [x] **ANDR-03**: User can save the collage to the gallery through `MediaStore.Images` (`Pictures/dimuli`) without any storage permission, and sees a success or error message
 - [x] **ANDR-04**: User can share the collage via the system share sheet (cache file, own minimal `ContentProvider` instead of AndroidX `FileProvider`, `ACTION_SEND`), and sees an error message if sharing fails
 - [x] **ANDR-05**: The UI is edge-to-edge on every supported version (enabled explicitly on Android 13/14, where it is not enforced): system-bar insets reach the UI through Slint's built-in Android `safe-area-insets` (Kotlin only enables edge-to-edge on Android 13/14), so no content is covered by status or navigation bars
-- [x] **ANDR-06**: The back gesture works (Predictive Back callback forwarded to Rust): in the editor it asks for confirmation and returns to the start screen, on the start screen it closes the app
+- [x] **ANDR-06**: The back gesture works (Predictive Back callback forwarded to Rust): in the editor it asks for confirmation and returns to the start screen, on the start screen it closes the app (superseded by SEL-01/SEL-05 in Phase 10: Zurück keeps the collage, "Neue Collage" asks)
 - [x] **ANDR-07**: The native library is 16 KB page aligned, verified with `zipalign -c -P 16` or the APK Analyzer
 - [x] **ANDR-08**: All editor interactions work with fingers on Android (divider drag, pinch zoom, pan, long-press swap, template bar, settings panel), including the swallowed-input busy overlay during export
 
@@ -88,6 +88,31 @@ Moved from v2 by the Phase 9 discussion on 2026-11-17; committed follow-up work 
 - [x] **FILT-05**: The editor has a "Stil | Filter" toggle; the filter panel shows the preset strip with thumbnails rendered from the first image (D-06), the intensity slider and the 9 sliders, and works in portrait (scrollable, below the canvas) and landscape (side panel) (D-12); holding "Vorher" shows the unfiltered previews (D-13).
 - [x] **FILT-06**: Verified on the emulator with 9 and 36 large photos and on a real device: live slider drags keep the UI responsive, peak memory with an active filter, compare and export is recorded and stays below 1 GiB, a finger double tap resets a slider, and the exported JPEG matches the preview.
 
+## Post-v1 Requirements (committed, Phase 10)
+
+From the full code review of 2026-12-12 and the store preparation (10-CONTEXT.md); committed follow-up work beyond the v1 success metric.
+
+### Release Build
+
+- [ ] **REL-01**: A `release` build type is signed with a key kept outside the repository; path, alias and passwords come from the git-ignored `android/keystore.properties` or the environment variables `DIMULI_STORE_FILE`, `DIMULI_STORE_PASSWORD`, `DIMULI_KEY_ALIAS`, `DIMULI_KEY_PASSWORD`; without complete signing data `assembleRelease`/`bundleRelease` stop before the Rust build with a message that names both options and no secret value; nothing secret is committed or printed (D-02).
+- [ ] **REL-02**: The release build runs R8 code and resource shrinking with keep rules for every `MainActivity` member that Rust calls or registers by name, is not debuggable, and the release APK passes `android/scripts/check-apk.sh` (16 KB alignment, no permissions, SDK levels) and the smoke test (D-03, D-04).
+- [ ] **REL-03**: The Gradle task `buildRust` declares the Rust sources, Cargo files and ABI list as inputs and `src/main/jniLibs` as output, so an unchanged second build reports it UP-TO-DATE and a new or changed file under `crates/` reruns it; the Rust library is built in release mode for both build types (D-04).
+
+### Review Follow-ups
+
+- [ ] **FILT-07**: When manual slider changes (drag or double-tap reset) leave all nine filter sliders neutral, the filter choice switches to preset "Original" with intensity 100 % instead of staying "Benutzerdefiniert" (D-05).
+- [ ] **ANDR-09**: If `slint::android::init` or the JNI `register_natives` fails at start, the app logs the error and closes (the activity is finished and `android_main` returns) instead of showing a UI whose platform results never arrive (D-06).
+- [ ] **POLI-03**: The confirm dialog's buttons use the theme's default text padding (no magic numbers), so "Speichern und teilen" never touches its button edges; when both buttons do not fit side by side (e.g. at the minimum window width of 320 px) they stack vertically with the primary action on top; the "Neue Collage" dialog uses the same component (D-10).
+
+### Image Selection
+
+- [ ] **SEL-01**: "Zurück" in the editor (button or system back) returns to the start screen without a dialog and keeps the picked images and their cache copies, the collage (template, dividers, framing), style, filter and aspect; "Collage bearbeiten" on the start screen returns to the unchanged editor (D-07, D-08a, D-12).
+- [ ] **SEL-02**: With a retained selection, "Bilder hinzufügen" opens the system Photo Picker for the remaining slots (36 minus the current count), appends the new images (photos already in the selection are skipped) and opens the editor (D-11, D-13); previews stay within the preview memory budget of the new count.
+- [ ] **SEL-03**: The start screen shows the retained selection as thumbnails, each with a remove control; removing an image deletes its cache copy; removing the last image returns to the empty start screen (D-11).
+- [ ] **SEL-04**: When the image count changes, aspect, style, filter (choice, intensity, sliders) and the framing of every kept image stay; the template is re-chosen for the new count and dividers start fresh (D-08).
+- [ ] **SEL-05**: "Neue Collage" on the start screen asks for confirmation and then discards the selection, the collage, the filter and all cache copies and shows the empty start screen; system back on the start screen still closes the app, also with a retained selection (D-08a, D-11, D-14).
+- [ ] **SEL-06**: The "collage open" lifecycle flag is true whenever a collage is retained (also on the start screen), so the existing restart notice appears after the system killed the process (D-14).
+
 ## v2 Requirements
 
 Deferred to a future release. Tracked but not in the current roadmap. The architecture does not block any of these.
@@ -101,6 +126,10 @@ Deferred to a future release. Tracked but not in the current roadmap. The archit
 
 - **TEXT-01**: User can add text and stickers to a collage
 - **FREE-01**: User can arrange images free-form instead of in template cells
+
+### Accessibility
+
+- **A11Y-01**: TalkBack reads German labels for every icon-only control (template and preset thumbnails, swatches, gear, banner close, compare, sliders with values); deferred until Slint ships Android accessibility (slint-ui PR #14976), 10-CONTEXT.md D-01
 
 ### Localization
 
@@ -167,13 +196,25 @@ Which phases cover which requirements. Phase N corresponds to `docs/PLAN.md` mil
 | FILT-04 | Phase 9 | Complete |
 | FILT-05 | Phase 9 | Complete |
 | FILT-06 | Phase 9 | Complete |
+| REL-01 | Phase 10 | Pending |
+| REL-02 | Phase 10 | Pending |
+| REL-03 | Phase 10 | Pending |
+| FILT-07 | Phase 10 | Pending |
+| ANDR-09 | Phase 10 | Pending |
+| SEL-01 | Phase 10 | Pending |
+| SEL-02 | Phase 10 | Pending |
+| SEL-03 | Phase 10 | Pending |
+| SEL-04 | Phase 10 | Pending |
+| SEL-05 | Phase 10 | Pending |
+| SEL-06 | Phase 10 | Pending |
+| POLI-03 | Phase 10 | Pending |
 
 **Coverage:**
 - v1 requirements: 35 total (35 complete)
-- Post-v1 committed requirements: 9 total (3 complete, 6 pending)
-- Mapped to phases: 44 of 44
+- Post-v1 committed requirements: 21 total (9 complete, 12 pending)
+- Mapped to phases: 56 of 56
 - Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-11-13*
-*Last updated: 2026-11-17 after Phase 9 planning (FILT-01..06 added)*
+*Last updated: 2026-12-13 after Phase 10 planning (REL, FILT-07, ANDR-09, SEL, POLI-03 added; A11Y-01 deferred)*

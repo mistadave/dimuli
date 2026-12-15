@@ -35,6 +35,15 @@ class MainActivity : NativeActivity() {
     /** Single worker for file copies; never block the UI thread with I/O. */
     private val io = Executors.newSingleThreadExecutor()
 
+    /**
+     * Picker URI string -> cache copy for every image the Rust side may still use. Touched only on [io].
+     * Copies survive further picks (append); [forgetPicked] removes them.
+     */
+    private val selection = LinkedHashMap<String, File>()
+
+    /** Next number for `img-<n>`; only grows, so a name is never reused within the process. Touched only on [io]. */
+    private var nextImage = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         collageLost = savedInstanceState?.getBoolean(KEY_COLLAGE_OPEN, false) == true
         super.onCreate(savedInstanceState)
@@ -84,6 +93,46 @@ class MainActivity : NativeActivity() {
             callback,
         )
         backCallback = callback
+    }
+
+    /**
+     * Rust: `forgetPicked(paths: String[]) -> void` (`AndroidPlatform::forget_images` in platform/android.rs),
+     * JNI signature `([Ljava/lang/String;)V`. Returns at once; on [io] it deletes the cache copies Rust no
+     * longer uses and drops them from [selection]. Only files directly in `cacheDir/picked` named
+     * `img-<digits>` are touched, whatever Rust sends; anything else is skipped.
+     */
+    fun forgetPicked(paths: Array<String>) {
+        val requested = paths.copyOf()
+        try {
+            io.execute { forgetPickedNow(requested) }
+        } catch (e: RejectedExecutionException) {
+            Log.w(TAG, "activity is shutting down, not forgetting cached images")
+        }
+    }
+
+    private fun forgetPickedNow(paths: Array<String>) {
+        var forgotten = 0
+        try {
+            val dir = File(cacheDir, "picked").canonicalFile
+            for (path in paths) {
+                try {
+                    val file = File(path).canonicalFile
+                    if (file.parentFile != dir || !PICKED_NAME.matches(file.name)) {
+                        Log.w(TAG, "not forgetting a path outside the picked cache")
+                        continue
+                    }
+                    if (file.exists() && file.delete()) forgotten++
+                    selection.values.removeAll { it.canonicalFile == file }
+                } catch (e: IOException) {
+                    Log.w(TAG, "cannot resolve a cached image path: ${e.javaClass.simpleName}")
+                } catch (e: SecurityException) {
+                    Log.w(TAG, "cannot delete a cached image: ${e.javaClass.simpleName}")
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "forgetting cached images failed: ${e.javaClass.simpleName}")
+        }
+        Log.i(TAG, "forgot $forgotten cached images")
     }
 
     /**
@@ -299,19 +348,27 @@ class MainActivity : NativeActivity() {
     private data class Copied(val paths: List<String>, val failed: Int)
 
     /**
-     * Copies each URI to `cacheDir/picked/img-<index>` (app-private, never named after the URI) and
-     * returns the paths of the copies that succeeded. Runs on [io].
+     * Appends each new URI to `cacheDir/picked/img-<n>` (app-private, never named after the URI) and
+     * returns the paths of the copies that succeeded. URIs already in [selection] are skipped (neither
+     * copied nor failed), so a repeated pick does not duplicate an image the app still holds. Existing
+     * copies are never deleted here; [forgetPicked] does that. Runs on [io].
      */
     private fun copyToCache(uris: List<Uri>): Copied {
         val dir = File(cacheDir, "picked")
-        dir.deleteRecursively()
-        if (!dir.mkdirs()) {
+        if (!dir.isDirectory && !dir.mkdirs()) {
             Log.e(TAG, "cannot create cache dir")
             return Copied(emptyList(), uris.size)
         }
         val paths = ArrayList<String>()
         var failed = 0
-        uris.forEachIndexed { index, uri ->
+        var skipped = 0
+        for (uri in uris) {
+            val key = uri.toString()
+            if (selection.containsKey(key)) {
+                skipped++
+                continue
+            }
+            val index = nextImage++
             val target = File(dir, "img-$index")
             val temp = File(dir, "img-$index.tmp")
             try {
@@ -329,6 +386,7 @@ class MainActivity : NativeActivity() {
                     transcode(ImageDecoder.createSource(contentResolver, uri), target, index)
                     Log.i(TAG, "transcoded image $index")
                 }
+                selection[key] = target
                 paths.add(target.absolutePath)
             } catch (e: Exception) {
                 Log.e(TAG, "image $index failed: ${e.javaClass.simpleName}")
@@ -342,6 +400,7 @@ class MainActivity : NativeActivity() {
                 temp.delete()
             }
         }
+        if (skipped > 0) Log.i(TAG, "skipped $skipped images that are already selected")
         return Copied(paths, failed)
     }
 
@@ -398,6 +457,8 @@ class MainActivity : NativeActivity() {
     private companion object {
         const val TAG = "dimuli"
         const val REQUEST_PICK = 1
+        /** The only names [forgetPicked] may delete, like ShareProvider.isShareName for the share files. */
+        val PICKED_NAME = Regex("img-\\d+")
         const val KEY_COLLAGE_OPEN = "dimuli.collage_open"
         /** Mirrors DECODE_MAX_PIXELS in collage-core/src/decode.rs. */
         const val MAX_PIXELS = 64_000_000L

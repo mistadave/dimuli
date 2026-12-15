@@ -1,0 +1,71 @@
+import { Theme } from "theme.slint";
+
+// The retained selection as a wrapping, scrollable grid of square thumbnails. Every tile has a round
+// remove control; its touch area is a full touch target at the tile's top-right corner.
+export component SelectionGrid inherits Rectangle {
+    in property <[image]> images;
+    // Index of the image in the shown order.
+    callback remove(int);
+
+    property <length> gap: Theme.spacing-s;
+    // As many columns as fit at the preferred tile edge; the tiles then stretch to fill the row.
+    property <int> columns: max(1, floor((self.width + gap) / (Theme.selection-thumb + gap)));
+    property <length> tile: (self.width - (columns - 1) * gap) / columns;
+    property <int> rows: ceil(images.length / columns);
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        content-height: rows * root.tile + max(0, rows - 1) * root.gap;
+
+        for image[index] in root.images: Rectangle {
+            x: mod(index, root.columns) * (root.tile + root.gap);
+            y: floor(index / root.columns) * (root.tile + root.gap);
+            width: root.tile;
+            height: root.tile;
+
+            Rectangle {
+                clip: true;
+                border-radius: Theme.radius-s;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: image;
+                    image-fit: cover;
+                }
+            }
+
+            // The touch area is larger than the visible badge (touch targets are at least 48 px).
+            TouchArea {
+                x: parent.width - self.width;
+                y: 0;
+                width: Theme.touch-target;
+                height: Theme.touch-target;
+                clicked => {
+                    root.remove(index);
+                }
+
+                Rectangle {
+                    width: Theme.remove-badge;
+                    height: Theme.remove-badge;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: self.width / 2;
+                    background: Theme.scrim;
+                    Path {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: Theme.remove-badge / 2;
+                        height: Theme.remove-badge / 2;
+                        viewbox-width: 10;
+                        viewbox-height: 10;
+                        commands: "M 0 0 L 10 10 M 10 0 L 0 10";
+                        stroke: Theme.on-surface;
+                        stroke-width: Theme.border-medium;
+                    }
+                }
+            }
+        }
+    }
+}

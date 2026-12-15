@@ -87,6 +87,17 @@ adb -s <SERIAL> logcat -s dimuli           # App-Logs
 Ohne `-s` nimmt `smoke.sh` das erste verbundene Gerät. Sind Emulator und Gerät gleichzeitig verbunden,
 die Seriennummer aus `adb devices` angeben.
 
+### Release-Build (signiert)
+
+Den Upload-Schlüssel anlegen und `android/keystore.properties` (Vorlage: `android/keystore.properties.example`)
+oder die `DIMULI_*`-Variablen setzen: siehe `docs/STORE_PLAN.md` (S2). Ohne Signierdaten bricht der Build ab.
+
+```sh
+android/gradlew -p android assembleRelease
+android/scripts/check-apk.sh android/app/build/outputs/apk/release/app-release.apk
+android/scripts/smoke.sh -u -s <SERIAL> android/app/build/outputs/apk/release/app-release.apk   # -u: Debug-Installation zuerst entfernen
+```
+
 ## Lizenz
 
 dimuli steht unter der [Apache License 2.0](LICENSE). Die Lizenzen der verwendeten Bibliotheken

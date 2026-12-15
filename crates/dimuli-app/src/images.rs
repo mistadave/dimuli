@@ -40,6 +40,17 @@ pub(crate) fn preview_max_edge(count: usize) -> u32 {
     (edge as u32).max(1)
 }
 
+/// The images of `sizes` (id and preview size in pixels) whose longest preview edge is above `max_edge`:
+/// the previews that no longer fit the budget of [`preview_max_edge`] after the image count grew.
+/// Keeps the order of `sizes`.
+pub(crate) fn previews_over_budget(sizes: &[(ImageId, (u32, u32))], max_edge: u32) -> Vec<ImageId> {
+    sizes
+        .iter()
+        .filter(|(_, (width, height))| (*width).max(*height) > max_edge)
+        .map(|&(id, _)| id)
+        .collect()
+}
+
 /// A decoded image, ready to be handed to the UI thread.
 #[derive(Debug)]
 pub(crate) struct LoadedImage {
@@ -136,15 +147,15 @@ fn downscale(image: DynamicImage, max_edge: u32) -> DynamicImage {
 }
 
 /// Loads `paths` one after another on a new thread (one at a time keeps peak memory low) and calls `done`
-/// with one result per path, in order. Failures are logged here; `done` runs on the loader thread.
+/// with one result per path, in order. Previews get at most `max_edge` on their longest edge; the caller
+/// chooses it (see [`preview_max_edge`]) because it depends on the total image count, which may include
+/// images that are already loaded. Failures are logged here; `done` runs on the loader thread.
 ///
 /// Fails only if the thread cannot be spawned; `done` is not called in that case.
-pub(crate) fn load_in_background<F>(paths: Vec<PathBuf>, done: F) -> io::Result<()>
+pub(crate) fn load_in_background<F>(paths: Vec<PathBuf>, max_edge: u32, done: F) -> io::Result<()>
 where
     F: FnOnce(Vec<Result<LoadedImage, CoreError>>) + Send + 'static,
 {
-    // The count is an upper bound if some copies failed, which only makes previews slightly smaller.
-    let max_edge = preview_max_edge(paths.len());
     load_in_background_with(paths, move |path| load_image(path, max_edge), done)
 }
 
@@ -309,6 +320,35 @@ impl ImageStore {
         self.images.get(&id)
     }
 
+    /// Replaces the preview of `id` by `loaded` (a decode at a smaller edge): id and path stay, preview,
+    /// source and `preview_size` change and the filtered copy is dropped, so an active filter renders it
+    /// again. `false` (nothing changed) for an unknown id.
+    pub(crate) fn replace_preview(&mut self, id: ImageId, loaded: LoadedImage) -> bool {
+        let Some(stored) = self.images.get_mut(&id) else {
+            return false;
+        };
+        stored.preview_size = (loaded.preview.width(), loaded.preview.height());
+        stored.source = loaded.preview.clone();
+        stored.preview = Image::from_rgba8(loaded.preview);
+        stored.filtered = None;
+        stored.filtered_seq = None;
+        // Thumbnails rendered from the old pixels stay valid: same picture, only fewer pixels.
+        true
+    }
+
+    /// Id, preview size in pixels and path of the stored images used by `collage`, in cell order.
+    pub(crate) fn preview_sizes(&self, collage: &Collage) -> Vec<(ImageId, (u32, u32), PathBuf)> {
+        collage
+            .cells()
+            .iter()
+            .filter_map(|cell| {
+                let id = cell.image.id();
+                let stored = self.images.get(&id)?;
+                Some((id, stored.preview_size, stored.path.clone()))
+            })
+            .collect()
+    }
+
     /// The export sources for the images used by `collage`. Images without a stored file are left out;
     /// the renderer reports them as missing.
     pub(crate) fn sources(&self, collage: &Collage) -> Vec<ImageSource> {
@@ -398,6 +438,20 @@ impl ImageStore {
         self.preset_thumbs
             .as_ref()
             .map_or(&[], |(_, thumbs)| thumbs.as_slice())
+    }
+
+    /// Removes the image with `id` and returns its path (`None` if unknown). Preset thumbnails rendered from
+    /// it are dropped too, so the next thumbnail job uses another image.
+    pub(crate) fn remove(&mut self, id: ImageId) -> Option<PathBuf> {
+        let stored = self.images.remove(&id)?;
+        if self
+            .preset_thumbs
+            .as_ref()
+            .is_some_and(|(source, _)| *source == id)
+        {
+            self.preset_thumbs = None;
+        }
+        Some(stored.path)
     }
 
     /// Number of stored images.
@@ -767,7 +821,7 @@ mod tests {
         std::fs::write(&bad, b"nope").unwrap();
 
         let (tx, rx) = std::sync::mpsc::channel();
-        load_in_background(vec![bad, good], move |results| {
+        load_in_background(vec![bad, good], PREVIEW_MAX_EDGE, move |results| {
             let _ = tx.send(results);
         })
         .unwrap();
@@ -1058,5 +1112,74 @@ mod tests {
         assert_eq!(store.preset_thumbnails().len(), Preset::ALL.len());
         store.clear();
         assert!(store.preset_thumbnails().is_empty());
+    }
+
+    #[test]
+    fn preview_budget_lists_only_previews_above_the_edge() {
+        let sizes = [
+            (ImageId(0), (2048, 1536)),
+            (ImageId(1), (1000, 800)),
+            (ImageId(2), (1773, 1773)),
+            (ImageId(3), (800, 1774)),
+        ];
+        assert_eq!(
+            previews_over_budget(&sizes, 1773),
+            vec![ImageId(0), ImageId(3)]
+        );
+        assert!(previews_over_budget(&[], 1).is_empty());
+    }
+
+    #[test]
+    fn preview_budget_total_stays_at_the_nine_image_level_for_any_add_sequence() {
+        let sequences: Vec<Vec<usize>> =
+            vec![(1..=36).collect(), vec![9, 36], vec![1, 8, 15, 22, 29, 36]];
+        let limit = 9 * u64::from(PREVIEW_MAX_EDGE) * u64::from(PREVIEW_MAX_EDGE);
+        for totals in sequences {
+            let mut sizes: Vec<(ImageId, (u32, u32))> = Vec::new();
+            let mut next = 0_u32;
+            for total in totals {
+                let edge = preview_max_edge(total);
+                // Kept previews above the new edge are decoded again at it.
+                for id in previews_over_budget(&sizes, edge) {
+                    if let Some(entry) = sizes.iter_mut().find(|(i, _)| *i == id) {
+                        entry.1 = (edge, edge);
+                    }
+                }
+                while sizes.len() < total {
+                    sizes.push((ImageId(next), (edge, edge)));
+                    next += 1;
+                }
+                let pixels: u64 = sizes
+                    .iter()
+                    .map(|(_, (w, h))| u64::from(*w) * u64::from(*h))
+                    .sum();
+                // One row of slack per image for the rounding of the edge.
+                let slack = total as u64 * u64::from(PREVIEW_MAX_EDGE);
+                assert!(pixels <= limit + slack, "total {total}: {pixels}");
+            }
+        }
+    }
+
+    #[test]
+    fn replace_preview_keeps_path_and_resets_the_filtered_copy() {
+        let mut store = ImageStore::default();
+        let meta = store.insert(loaded(40, 20)).unwrap();
+        assert!(store.set_filtered(
+            meta.id(),
+            1,
+            Some(Image::from_rgba8(coloured_buffer(40, 20)))
+        ));
+        let smaller = LoadedImage {
+            path: "t.png".into(),
+            width: 40,
+            height: 20,
+            preview: coloured_buffer(20, 10),
+        };
+        assert!(store.replace_preview(meta.id(), smaller));
+        let stored = store.get(meta.id()).unwrap();
+        assert_eq!(stored.preview_size, (20, 10));
+        assert_eq!(stored.path, PathBuf::from("t.png"));
+        assert!(store.next_to_filter(&[meta.id()], 1).is_some());
+        assert!(!store.replace_preview(ImageId(99), loaded(4, 4)));
     }
 }

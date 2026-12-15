@@ -1,0 +1,6 @@
+# Rust calls these methods by name over JNI and registers the natives with RegisterNatives
+# (crates/dimuli-app/src/platform/android.rs). Any Kotlin method that Rust calls must be public.
+-keep class ch.staeheli.dimuli.MainActivity {
+    public <methods>;
+    private native <methods>;
+}

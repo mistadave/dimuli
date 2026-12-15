@@ -37,10 +37,33 @@ die offizielle Play-Console-Hilfe prüfen.
 - Bei Organisationskonto: D-U-N-S-Nummer beantragen (kann Wochen dauern).
 
 ### S2. Release-Build
-- Upload-Schlüssel erzeugen (`keytool`), **außerhalb des Repos** sichern (Passwortmanager + Backup).
-  Ohne ihn keine Updates (Zurücksetzen über den Google-Support ist möglich, aber mühsam).
-- Gradle: `signingConfig` für `release`; Pfad und Passwörter aus `~/.gradle/gradle.properties` oder
-  Umgebungsvariablen, nie im Repo.
+- Upload-Schlüssel erzeugen (einmalig, Passwörter werden interaktiv abgefragt), **außerhalb des Repos**:
+  ```sh
+  mkdir -p ~/schluessel
+  keytool -genkeypair -v -keystore ~/schluessel/dimuli-upload.jks -alias dimuli-upload \
+    -keyalg RSA -keysize 4096 -validity 10000
+  ```
+  Schlüsseldatei und Passwörter im Passwortmanager sichern plus Offline-Kopie. Ohne den Schlüssel keine Updates
+  (Zurücksetzen über den Google-Support ist möglich, aber mühsam).
+- **Erledigt:** Signierung in Gradle. Die Signierdaten stehen entweder in `android/keystore.properties`
+  (git-ignoriert; Vorlage `android/keystore.properties.example` mit `storeFile`, `storePassword`, `keyAlias`,
+  `keyPassword`) oder in den Umgebungsvariablen `DIMULI_STORE_FILE`, `DIMULI_STORE_PASSWORD`, `DIMULI_KEY_ALIAS`,
+  `DIMULI_KEY_PASSWORD`. Ohne vollständige Daten stoppen `assembleRelease`/`bundleRelease` früh mit einer Meldung
+  (vor dem Rust-Build). Nie ins Repo einchecken.
+- **Erledigt:** R8 (Code- und Ressourcen-Shrinking) mit Keep-Regeln für die JNI-Brücke
+  (`android/app/src/main/keepRules/jni-bridge.keep`); Release ist nicht debugbar. Jede Kotlin-Methode, die Rust
+  per Namen aufruft, muss `public` sein.
+- Release bauen und prüfen:
+  ```sh
+  android/gradlew -p android assembleRelease    # android/app/build/outputs/apk/release/app-release.apk
+  android/gradlew -p android bundleRelease      # android/app/build/outputs/bundle/release/app-release.aab
+  android/scripts/check-apk.sh android/app/build/outputs/apk/release/app-release.apk   # braucht beide ABIs
+  android/scripts/smoke.sh -u -s <SERIAL> android/app/build/outputs/apk/release/app-release.apk
+  ```
+  `-u` deinstalliert zuvor die App; nötig beim Wechsel von einer Debug-Installation (anderer Schlüssel).
+  Der erste Release-Build braucht Netz (Lint-Abhängigkeiten werden geladen).
+- `android/app/build/outputs/mapping/release/mapping.txt` **pro veröffentlichter Version archivieren**, sonst sind
+  Absturzberichte des obfuskierten Codes nicht lesbar.
 - `bundleRelease` erzeugt ein **AAB** mit `arm64-v8a` (Gerät) und `x86_64`; Play liefert pro Gerät nur die passende ABI.
 - Rust-Release-Profil prüfen (`lto`, `codegen-units = 1`, `strip`) für eine kleinere `libdimuli.so`;
   vorher/nachher Größe und Startzeit messen.

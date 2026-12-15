@@ -39,6 +39,10 @@ impl Platform for DesktopPlatform {
         post_event(pick_event(&self.paths));
     }
 
+    fn forget_images(&self, _paths: Vec<PathBuf>) {
+        // The picked paths are the user's own files: the desktop never deletes or moves them.
+    }
+
     fn close_app(&self) {
         if let Err(error) = slint::quit_event_loop() {
             log::error!("cannot quit the event loop: {error}");

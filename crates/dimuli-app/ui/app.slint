@@ -47,16 +47,16 @@ export component AppWindow inherits Window {
         }
         BusyOverlay { }
         ConfirmDialog {
-            shown: Backend.confirm-back-visible;
-            title: Texts.back-title;
-            question: Texts.back-question;
+            shown: Backend.confirm-new-collage-visible;
+            title: Texts.new-collage-title;
+            question: Texts.new-collage-question;
             cancel-text: Texts.back-cancel;
-            confirm-text: Texts.back-confirm;
+            confirm-text: Texts.new-collage-confirm;
             cancelled => {
-                Backend.back-cancelled();
+                Backend.new-collage-cancelled();
             }
             confirmed => {
-                Backend.back-confirmed();
+                Backend.new-collage-confirmed();
             }
         }
         // Tapping outside the dialog cancels; the two buttons are the two ways to share.

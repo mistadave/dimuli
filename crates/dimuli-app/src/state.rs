@@ -5,12 +5,13 @@
 
 use collage_core::{
     Adjustments, AspectRatio, CellId, CellTransform, Collage, CoreError, DividerId, ExportOptions,
-    FilterSlider, ImageId, ImageSource, MAX_IMAGES, Preset, Rgba, Size, Style, Template, Vec2,
-    templates_for,
+    FilterSlider, ImageId, ImageMeta, ImageSource, MAX_IMAGES, Preset, Rgba, Size, Style, Template,
+    Vec2, templates_for,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use std::path::PathBuf;
 
-use crate::images::{ImageStore, LoadedImage};
+use crate::images::{ImageStore, LoadedImage, preview_max_edge, previews_over_budget};
 use crate::settings::{AppSettings, JPEG_QUALITY_PRESETS};
 use crate::texts;
 use crate::view::{self, BACKGROUND_PRESETS, SwapHighlight};
@@ -228,6 +229,30 @@ pub(crate) enum ColorTarget {
     Default,
 }
 
+/// The paths of one pick that the loader decodes, after the state cut them at the free slots.
+/// Handed back to [`AppState::finish_loading`] or [`AppState::loading_failed`], which decide what happens
+/// to each path (kept or forgotten).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LoadRequest {
+    /// The paths to decode, at most the free slots (all [`MAX_IMAGES`] for a first pick).
+    pub(crate) paths: Vec<PathBuf>,
+    /// More images were picked than fit; the tail is already forgotten.
+    pub(crate) truncated: bool,
+    /// Longest preview edge for the decoder, from the total image count after the load (kept plus new).
+    pub(crate) max_edge: u32,
+    /// Kept images whose previews exceed `max_edge`: decoded again at `max_edge` in the same load, after
+    /// `paths` (append only). Never forgotten, whatever happens to the load.
+    pub(crate) reload: Vec<(ImageId, PathBuf)>,
+}
+
+/// What [`AppState::ingest`] made of the results of one load.
+struct Ingested {
+    /// The metadata of the images that were stored, in pick order.
+    metas: Vec<ImageMeta>,
+    unreadable: usize,
+    too_large: usize,
+}
+
 /// Everything the UI shows.
 pub(crate) struct AppState {
     pub(crate) screen: Screen,
@@ -251,7 +276,8 @@ pub(crate) struct AppState {
     pub(crate) share_supported: bool,
     /// Side of the square divider handles in pixels (the UI theme's touch-target size); set by the controller.
     pub(crate) touch_target: f32,
-    pub(crate) confirm_back: bool,
+    /// The "start a new collage?" dialog of the start screen is open.
+    pub(crate) confirm_new_collage: bool,
     /// The "also save to the gallery?" dialog of the share button is open.
     pub(crate) confirm_share: bool,
     /// The JPEG waiting for the gallery save of a "save and share" to answer; shared afterwards, then dropped.
@@ -286,6 +312,8 @@ pub(crate) struct AppState {
     thumbnails_in_flight: bool,
     /// The source image whose thumbnail job failed; it is not retried.
     thumbnails_failed: Option<ImageId>,
+    /// Paths of picked copies the app no longer uses; the controller hands them to the platform to forget.
+    discarded: Vec<PathBuf>,
 }
 
 impl AppState {
@@ -304,7 +332,7 @@ impl AppState {
             canvas: Size::default(),
             share_supported: true,
             touch_target: 0.0,
-            confirm_back: false,
+            confirm_new_collage: false,
             confirm_share: false,
             pending_share: None,
             export_stamp: None,
@@ -322,7 +350,13 @@ impl AppState {
             filter_intensity: FULL_INTENSITY,
             thumbnails_in_flight: false,
             thumbnails_failed: None,
+            discarded: Vec::new(),
         }
+    }
+
+    /// Takes the paths the app dropped since the last call (never kept ones), leaving the outbox empty.
+    pub(crate) fn take_discarded(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.discarded)
     }
 
     // --- messages ---
@@ -455,14 +489,22 @@ impl AppState {
     // --- loading ---
 
     /// Marks the picker as opened (invisibly, see [`Busy::Picking`]), so a second tap cannot open another
-    /// picker. `false` (nothing changed) unless the start screen is shown and nothing is busy.
+    /// picker. `false` (nothing changed) unless the start screen is shown, nothing is busy and a slot is
+    /// free: without a collage a pick starts a new one, with a retained collage it appends to it.
     pub(crate) fn begin_picking(&mut self) -> bool {
-        if self.busy.is_some() || self.screen != Screen::Start {
+        if self.busy.is_some() || self.screen != Screen::Start || self.remaining_slots() == 0 {
             return false;
         }
         self.busy = Some(Busy::Picking);
         self.message = None;
         true
+    }
+
+    /// How many more images fit: [`MAX_IMAGES`] minus the cells of the retained collage.
+    pub(crate) fn remaining_slots(&self) -> usize {
+        self.collage.as_ref().map_or(MAX_IMAGES, |collage| {
+            MAX_IMAGES.saturating_sub(collage.cells().len())
+        })
     }
 
     /// The user picked images and Kotlin starts copying them: switches the invisible picker lock to the
@@ -510,18 +552,51 @@ impl AppState {
         self.show_error(text);
     }
 
-    /// Marks loading as started. `false` if loading is already running or the editor is open.
+    /// Marks loading as started and returns the paths to decode. `None` if loading is already running or the
+    /// editor is open; the given paths are then forgotten.
     /// Only possible on the start screen: a late pick result must not wipe an open collage.
     /// Accepted from exactly: no busy state, [`Busy::Picking`], [`Busy::Copying`] and [`Busy::CopyingShown`].
     /// Afterwards the state is [`Busy::Decoding`] (from `Copying`, overlay delay keeps running) or
     /// [`Busy::Loading`] (otherwise), so a second call while the loader runs is refused.
-    pub(crate) fn begin_loading(&mut self) -> bool {
+    ///
+    /// Two modes. Without a collage (first pick) the list is cut at [`MAX_IMAGES`] (tail forgotten, reported
+    /// through `truncated`) and the store is emptied. With a retained collage (append) paths that are
+    /// already in the selection are skipped (kept, not forgotten), the list is cut at the free slots and the
+    /// store stays; if no path is left the picker lock ends like a cancel and `None` is returned.
+    pub(crate) fn begin_loading(&mut self, mut paths: Vec<PathBuf>) -> Option<LoadRequest> {
         let waiting = matches!(
             self.busy,
             None | Some(Busy::Picking | Busy::Copying | Busy::CopyingShown)
         );
         if !waiting || self.screen != Screen::Start {
-            return false;
+            self.discarded.append(&mut paths);
+            return None;
+        }
+        let kept = self.collage.as_ref().map(|collage| {
+            self.images
+                .sources(collage)
+                .into_iter()
+                .map(|source| source.path)
+                .collect::<Vec<_>>()
+        });
+        if let Some(known) = &kept {
+            paths.retain(|path| !known.contains(path));
+            if paths.is_empty() {
+                // Nothing new: behaves like a cancel; the kept copies stay.
+                self.pick_cancelled();
+                return None;
+            }
+        }
+        let slots = self.remaining_slots();
+        let truncated = paths.len() > slots;
+        if truncated {
+            self.discarded.extend(paths.split_off(slots));
+        }
+        if paths.is_empty() {
+            // No free slot at all (a late result at the cap).
+            self.pick_cancelled();
+            self.show_notice(texts::too_many_images(MAX_IMAGES));
+            return None;
         }
         self.busy = Some(if self.busy == Some(Busy::Copying) {
             Busy::Decoding
@@ -529,43 +604,128 @@ impl AppState {
             Busy::Loading
         });
         self.message = None;
-        self.images.clear();
-        true
+        let max_edge = preview_max_edge(kept.as_ref().map_or(0, Vec::len) + paths.len());
+        let reload = self.collage.as_ref().map_or_else(Vec::new, |collage| {
+            let sizes = self.images.preview_sizes(collage);
+            let flat: Vec<_> = sizes.iter().map(|(id, size, _)| (*id, *size)).collect();
+            let over = previews_over_budget(&flat, max_edge);
+            sizes
+                .into_iter()
+                .filter(|(id, _, _)| over.contains(id))
+                .map(|(id, _, path)| (id, path))
+                .collect()
+        });
+        if kept.is_none() {
+            self.images.clear();
+        }
+        Some(LoadRequest {
+            paths,
+            truncated,
+            max_edge,
+            reload,
+        })
     }
 
-    /// Ends loading without a result (e.g. the loader thread could not start).
-    pub(crate) fn loading_failed(&mut self) {
+    /// Ends loading without a result (e.g. the loader thread could not start); forgets all paths of `request`.
+    /// A retained collage and its images stay.
+    pub(crate) fn loading_failed(&mut self, request: LoadRequest) {
+        self.discarded.extend(request.paths);
         self.busy = None;
-        self.images.clear();
+        if self.collage.is_none() {
+            self.images.clear();
+        }
         self.show_error(texts::GENERIC_ERROR);
     }
 
-    /// Builds the collage from the loaded images; unreadable ones are skipped with a notice.
-    /// `truncated` tells that more images were chosen than [`MAX_IMAGES`].
+    /// Stores the readable results of `request` (in the order of `request.paths`) and forgets the paths of
+    /// the others.
+    fn ingest(
+        &mut self,
+        request: &LoadRequest,
+        results: Vec<Result<LoadedImage, CoreError>>,
+        failed_copies: usize,
+    ) -> Ingested {
+        let mut ingested = Ingested {
+            metas: Vec::new(),
+            unreadable: failed_copies,
+            too_large: 0,
+        };
+        let mut paths = request.paths.iter();
+        for result in results {
+            let path = paths.next();
+            let kept = match result {
+                Ok(loaded) => match self.images.insert(loaded) {
+                    Some(meta) => {
+                        ingested.metas.push(meta);
+                        true
+                    }
+                    None => {
+                        ingested.unreadable += 1;
+                        false
+                    }
+                },
+                Err(CoreError::ImageTooLarge { .. }) => {
+                    ingested.too_large += 1;
+                    false
+                }
+                Err(_) => {
+                    ingested.unreadable += 1;
+                    false
+                }
+            };
+            if !kept {
+                self.discarded.extend(path.cloned());
+            }
+        }
+        // Paths without a result (the loader answers once per path, so normally none) are unused too.
+        self.discarded.extend(paths.cloned());
+        ingested
+    }
+
+    /// The error for a load in which no image could be used.
+    fn show_nothing_loaded(&mut self, unreadable: usize, too_large: usize) {
+        if unreadable == 0 && too_large > 0 {
+            self.show_error(texts::images_too_large(too_large));
+        } else {
+            self.show_error(texts::NO_IMAGES_LOADED);
+        }
+    }
+
+    /// Builds the collage from the loaded images; unreadable ones are skipped with a notice and their paths
+    /// forgotten. `results` come in the order of `request.paths`.
+    ///
+    /// With a retained collage (append, see [`AppState::begin_loading`]) the new images follow the kept ones
+    /// in the rebuilt collage, which keeps aspect, style, filter and framing, and the editor opens. If no
+    /// new image could be read, the retained collage stays on the start screen with the error.
     pub(crate) fn finish_loading(
         &mut self,
+        request: LoadRequest,
         results: Vec<Result<LoadedImage, CoreError>>,
-        truncated: bool,
         failed_copies: usize,
     ) {
         // A result that arrives after the app left the loading state (e.g. a recreated activity) is stale.
         if !matches!(self.busy, Some(Busy::Loading | Busy::Decoding)) {
             log::warn!("late loading result dropped");
+            self.discarded.extend(request.paths);
             return;
         }
         self.busy = None;
-        let mut unreadable = failed_copies;
-        let mut too_large = 0usize;
-        let mut metas = Vec::new();
-        for result in results {
-            match result {
-                Ok(loaded) => match self.images.insert(loaded) {
-                    Some(meta) => metas.push(meta),
-                    None => unreadable += 1,
-                },
-                Err(CoreError::ImageTooLarge { .. }) => too_large += 1,
-                Err(_) => unreadable += 1,
+        let truncated = request.truncated;
+        // The results of the reload paths follow those of the new paths.
+        let mut results = results;
+        let reloaded = results.split_off(request.paths.len().min(results.len()));
+        let Ingested {
+            metas,
+            unreadable,
+            too_large,
+        } = self.ingest(&request, results, failed_copies);
+
+        if self.collage.is_some() {
+            self.finish_appending(&metas, unreadable, too_large, truncated);
+            if !metas.is_empty() && self.screen == Screen::Editor {
+                self.apply_reloads(&request.reload, reloaded);
             }
+            return;
         }
 
         let templates = templates_for(metas.len());
@@ -596,15 +756,157 @@ impl AppState {
             }
             Err(error) => {
                 self.images.clear();
+                // No collage: every image of the request is unused, including the ones just decoded.
+                let unused: Vec<PathBuf> = request
+                    .paths
+                    .iter()
+                    .filter(|path| !self.discarded.contains(path))
+                    .cloned()
+                    .collect();
+                self.discarded.extend(unused);
                 if !metas.is_empty() {
                     log::error!("cannot create collage: {error}");
                     self.show_error(texts::GENERIC_ERROR);
-                } else if unreadable == 0 && too_large > 0 {
-                    self.show_error(texts::images_too_large(too_large));
                 } else {
-                    self.show_error(texts::NO_IMAGES_LOADED);
+                    self.show_nothing_loaded(unreadable, too_large);
                 }
             }
+        }
+    }
+
+    /// The append half of [`AppState::finish_loading`]: `new` are the stored new images.
+    fn finish_appending(
+        &mut self,
+        new: &[ImageMeta],
+        unreadable: usize,
+        too_large: usize,
+        truncated: bool,
+    ) {
+        if new.is_empty() {
+            self.show_nothing_loaded(unreadable, too_large);
+            return;
+        }
+        let mut metas = self.kept_metas();
+        metas.extend_from_slice(new);
+        let total = metas.len();
+        match self.rebuild_collage(metas) {
+            Ok(()) => {
+                log::info!("images added: {} new", new.len());
+                // Same line as after a first pick, so logs show the resulting count either way.
+                log::info!("collage ready: {total} images");
+                self.screen = Screen::Editor;
+                self.gesture = Gesture::Idle;
+                self.comparing = false;
+                match load_notice(unreadable, too_large, truncated) {
+                    Some(text) => self.show_notice(text),
+                    None => self.message = None,
+                }
+            }
+            Err(error) => {
+                // The retained collage stays; the new images are not part of it.
+                for meta in new {
+                    let path = self.images.remove(meta.id());
+                    self.discarded.extend(path);
+                }
+                self.core_failed("add images", error);
+            }
+        }
+    }
+
+    /// Installs the re-decoded previews of a successful add (`reload` and `results` in the same order). A
+    /// failed re-decode keeps the old preview. The paths are the kept images' own and never reach the outbox.
+    fn apply_reloads(
+        &mut self,
+        reload: &[(ImageId, PathBuf)],
+        results: Vec<Result<LoadedImage, CoreError>>,
+    ) {
+        let mut replaced = 0_usize;
+        for ((id, path), result) in reload.iter().zip(results) {
+            match result {
+                Ok(loaded) => {
+                    if self.images.replace_preview(*id, loaded) {
+                        replaced += 1;
+                    }
+                }
+                Err(error) => {
+                    log::error!("keeping the old preview of {}: {error}", path.display());
+                }
+            }
+        }
+        if replaced > 0 {
+            // A filter job started for an old preview would install a copy at the old resolution; every
+            // result computed up to here is stale (the new seq stays valid), so the filtered previews are recomputed.
+            self.neutral_seq = self.filter_seq;
+            self.filter_seq = self.filter_seq.wrapping_add(1);
+            log::info!("previews shrunk for the new count: {replaced}");
+        }
+    }
+
+    /// The images of the collage in cell order (empty without a collage).
+    fn kept_metas(&self) -> Vec<ImageMeta> {
+        self.collage.as_ref().map_or_else(Vec::new, |collage| {
+            collage.cells().iter().map(|cell| cell.image).collect()
+        })
+    }
+
+    /// Rebuilds the retained collage for `metas` (kept images first, in cell order): the template of
+    /// `templates_for(metas.len())` with the current template's name if there is one, else the first; aspect,
+    /// style, adjustments and the framing of kept images stay ([`Collage::with_images`]). Nothing changes on
+    /// error.
+    fn rebuild_collage(&mut self, metas: Vec<ImageMeta>) -> Result<(), CoreError> {
+        let collage = self.collage.as_ref().ok_or(CoreError::NoImages)?;
+        let templates = templates_for(metas.len());
+        let current = self
+            .template_index
+            .and_then(|index| self.templates.get(index))
+            .map(Template::name);
+        let index = current
+            .and_then(|name| templates.iter().position(|t| t.name() == name))
+            .unwrap_or(0);
+        let template = templates.get(index).ok_or(CoreError::NoImages)?;
+        let rebuilt = collage.with_images(&metas, template)?;
+        self.collage = Some(rebuilt);
+        self.templates = templates;
+        self.template_index = Some(index);
+        self.refit_canvas();
+        Ok(())
+    }
+
+    /// Removes the image at `index` of the cell order (the start screen's overview) from the retained
+    /// selection. The collage is rebuilt for the new count with aspect, style, filter and the framing of
+    /// the other images kept; the image's cache copy is forgotten. Removing the last image returns to the
+    /// empty start screen. Ignored for a bad index, outside the start screen, without a collage, while busy
+    /// or with a dialog open.
+    pub(crate) fn remove_image(&mut self, index: i32) {
+        if !self.can_leave_start_for_collage() {
+            return;
+        }
+        let Some(id) = usize::try_from(index).ok().and_then(|i| {
+            self.collage
+                .as_ref()
+                .and_then(|collage| collage.cells().get(i))
+                .map(|cell| cell.image.id())
+        }) else {
+            return;
+        };
+        let remaining: Vec<ImageMeta> = self
+            .kept_metas()
+            .into_iter()
+            .filter(|meta| meta.id() != id)
+            .collect();
+        if remaining.is_empty() {
+            self.discard_collage();
+            return;
+        }
+        match self.rebuild_collage(remaining) {
+            Ok(()) => {
+                let path = self.images.remove(id);
+                self.discarded.extend(path);
+                if self.thumbnails_failed == Some(id) {
+                    self.thumbnails_failed = None;
+                }
+            }
+            Err(error) => self.core_failed("remove image", error),
         }
     }
 
@@ -618,7 +920,7 @@ impl AppState {
         if self.busy.is_some()
             || self.screen != Screen::Editor
             || self.collage.is_none()
-            || self.confirm_back
+            || self.confirm_new_collage
             || self.confirm_share
             || self.color_picker.is_some()
         {
@@ -683,7 +985,7 @@ impl AppState {
         self.export_stamp = Some((collage.clone(), options));
         self.busy = Some(Busy::Exporting);
         self.message = None;
-        self.confirm_back = false;
+        self.confirm_new_collage = false;
         self.confirm_share = false;
         self.pending_share = None;
         self.comparing = false;
@@ -747,18 +1049,19 @@ impl AppState {
         true
     }
 
-    /// The back button or system back gesture: closes the confirmation dialog if open, returns from the info
-    /// screen to the settings and from there to the start screen, otherwise asks for confirmation in the
-    /// editor. On the start screen (also while loading) there is nothing to go back to.
-    /// While exporting, back is swallowed: neither the app closes nor the collage is discarded mid-render.
+    /// The back button or system back gesture: closes the open dialog, returns from the info screen to the
+    /// settings and from there to the start screen. In the editor it returns to the start screen and keeps
+    /// everything (collage, images, filter, cache copies); nothing is discarded and no dialog opens.
+    /// On the start screen (also while loading) there is nothing to go back to.
+    /// While exporting, back is swallowed: neither the app closes nor the editor is left mid-render.
     pub(crate) fn request_back(&mut self) -> BackOutcome {
         if matches!(self.busy, Some(Busy::Exporting | Busy::Saving)) {
             BackOutcome::Handled
         } else if self.confirm_share {
             self.confirm_share = false;
             BackOutcome::Handled
-        } else if self.confirm_back {
-            self.confirm_back = false;
+        } else if self.confirm_new_collage {
+            self.confirm_new_collage = false;
             BackOutcome::Handled
         } else if self.color_picker.take().is_some() {
             // Back cancels the dialog instead of leaving the screen behind it.
@@ -770,26 +1073,77 @@ impl AppState {
             self.screen = Screen::Start;
             BackOutcome::Handled
         } else if self.screen == Screen::Editor {
-            self.confirm_back = true;
+            self.screen = Screen::Start;
+            self.gesture = Gesture::Idle;
             self.comparing = false;
+            self.message = None;
             BackOutcome::Handled
         } else {
             BackOutcome::NotHandled
         }
     }
 
-    pub(crate) fn cancel_back(&mut self) {
-        self.confirm_back = false;
+    /// Whether a collage exists (also while the start screen is shown); drives the lifecycle flag for Kotlin.
+    pub(crate) fn collage_open(&self) -> bool {
+        self.collage.is_some()
     }
 
-    /// Discards the collage and returns to the start screen.
-    pub(crate) fn confirm_back(&mut self) {
-        self.confirm_back = false;
+    /// Guards shared by the start-screen actions on a retained collage.
+    fn can_leave_start_for_collage(&self) -> bool {
+        self.screen == Screen::Start
+            && self.collage.is_some()
+            && self.busy.is_none()
+            && !self.confirm_new_collage
+            && !self.confirm_share
+            && self.color_picker.is_none()
+    }
+
+    /// "Neue Collage" on the start screen: opens the confirmation. `false` (nothing changed) without a
+    /// retained collage, outside the start screen, while busy or with another dialog open.
+    pub(crate) fn request_new_collage(&mut self) -> bool {
+        if !self.can_leave_start_for_collage() {
+            return false;
+        }
+        self.confirm_new_collage = true;
+        true
+    }
+
+    /// "Collage bearbeiten": returns to the unchanged editor. Same guards as [`AppState::request_new_collage`].
+    pub(crate) fn resume_editing(&mut self) -> bool {
+        if !self.can_leave_start_for_collage() {
+            return false;
+        }
+        self.screen = Screen::Editor;
+        true
+    }
+
+    /// The user declined to start a new collage; everything stays.
+    pub(crate) fn cancel_new_collage(&mut self) {
+        self.confirm_new_collage = false;
+    }
+
+    /// Discards the collage and every selected image and shows the empty start screen.
+    /// Does nothing unless the confirm dialog is open, so a late tap cannot discard without asking.
+    pub(crate) fn confirm_new_collage(&mut self) {
+        if !self.confirm_new_collage {
+            return;
+        }
+        self.discard_collage();
+    }
+
+    /// The body of [`AppState::confirm_new_collage`]; also the end of removing the last image.
+    fn discard_collage(&mut self) {
+        self.confirm_new_collage = false;
         self.confirm_share = false;
         self.pending_share = None;
         self.export_stamp = None;
         self.saved_export = None;
         self.screen = Screen::Start;
+        // Collect the paths while the store still knows them; the copies are not used any more.
+        if let Some(collage) = &self.collage {
+            let paths = self.images.sources(collage).into_iter().map(|s| s.path);
+            self.discarded.extend(paths);
+        }
         self.collage = None;
         self.templates.clear();
         self.template_index = None;
@@ -1196,7 +1550,23 @@ impl AppState {
             .and_then(|i| FilterSlider::ALL.get(i).copied())
     }
 
+    /// Settles the filter choice after a real manual slider change: all sliders neutral means "Original" at
+    /// 100 %, anything else is custom. Exact equality is enough because the sliders are integers.
+    fn after_manual_filter_change(&mut self) {
+        let neutral = self
+            .collage
+            .as_ref()
+            .is_some_and(|collage| collage.adjustments().is_neutral());
+        if neutral {
+            self.filter_choice = FilterChoice::Preset(Preset::Original);
+            self.filter_intensity = FULL_INTENSITY;
+        } else {
+            self.filter_choice = FilterChoice::Custom;
+        }
+    }
+
     /// Sets one filter slider; the value is rounded and clamped, NaN counts as 0, an unknown index is ignored.
+    /// A real change makes the choice custom, or "Original" at 100 % when all sliders end up neutral.
     pub(crate) fn set_filter_slider(&mut self, index: i32, value: f32) {
         let Some(slider) = Self::slider_at(index) else {
             return;
@@ -1207,15 +1577,16 @@ impl AppState {
         let value = if value.is_nan() { 0.0 } else { value.round() };
         // Clamped into the i8 range first, so the cast cannot wrap; the core clamps to the slider's range.
         let value = value.clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8;
-        // Only a real change makes the choice custom (a neutral slider reset under "Original" keeps it).
+        // Only a real change updates the choice (a neutral slider reset under "Original" keeps it).
         if self.set_adjustments(current.with(slider, value))
             && self.collage.as_ref().map(Collage::adjustments) != Some(current)
         {
-            self.filter_choice = FilterChoice::Custom;
+            self.after_manual_filter_change();
         }
     }
 
-    /// Sets only one filter slider back to neutral.
+    /// Sets only one filter slider back to neutral. A real change makes the choice custom, or "Original" at
+    /// 100 % when all sliders end up neutral.
     pub(crate) fn reset_filter_slider(&mut self, index: i32) {
         let Some(slider) = Self::slider_at(index) else {
             return;
@@ -1223,11 +1594,11 @@ impl AppState {
         let Some(current) = self.collage.as_ref().map(Collage::adjustments) else {
             return;
         };
-        // Only a real change makes the choice custom (a neutral slider reset under "Original" keeps it).
+        // Only a real change updates the choice (a neutral slider reset under "Original" keeps it).
         if self.set_adjustments(current.with(slider, 0))
             && self.collage.as_ref().map(Collage::adjustments) != Some(current)
         {
-            self.filter_choice = FilterChoice::Custom;
+            self.after_manual_filter_change();
         }
     }
 
@@ -1335,13 +1706,13 @@ impl AppState {
     }
 
     /// The compare button was pressed (`true`) or released. Pressing works only in the editor with a
-    /// collage, not busy and without the back dialog.
+    /// collage, not busy and without the share dialog.
     pub(crate) fn set_comparing(&mut self, held: bool) {
         self.comparing = held
             && self.screen == Screen::Editor
             && self.collage.is_some()
             && self.busy.is_none()
-            && !self.confirm_back
+            && !self.confirm_new_collage
             && !self.confirm_share;
     }
 
@@ -1441,7 +1812,7 @@ impl AppState {
     /// Opens the colour picker for the screen in front: the collage background in the editor, the default
     /// background in the settings. `false` (nothing changed) elsewhere or while busy.
     pub(crate) fn open_color_picker(&mut self) -> bool {
-        if self.busy.is_some() || self.confirm_back || self.confirm_share {
+        if self.busy.is_some() || self.confirm_new_collage || self.confirm_share {
             return false;
         }
         self.color_picker = match self.screen {
@@ -1516,26 +1887,27 @@ fn load_notice(unreadable: usize, too_large: usize, truncated: bool) -> Option<S
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use collage_core::collage::MAX_SPACING;
+    use slint::{Rgba8Pixel, SharedPixelBuffer};
+
     #[test]
     fn restart_notice_is_a_persistent_error_on_the_start_screen() {
-        let mut state = super::AppState::new();
+        let mut state = AppState::new();
         state.show_restart_notice();
-        assert_eq!(state.screen, super::Screen::Start);
+        assert_eq!(state.screen, Screen::Start);
         let message = state.message.unwrap();
-        assert_eq!(message.kind, super::MessageKind::Error);
-        assert_eq!(message.text, crate::texts::RESTARTED);
+        assert_eq!(message.kind, MessageKind::Error);
+        assert_eq!(message.text, texts::RESTARTED);
     }
 
     #[test]
     fn restart_notice_is_not_hidden_by_the_success_timer() {
-        let mut state = super::AppState::new();
+        let mut state = AppState::new();
         state.show_restart_notice();
         state.expire_message(state.message_seq);
-        assert_eq!(state.message.unwrap().text, crate::texts::RESTARTED);
+        assert_eq!(state.message.unwrap().text, texts::RESTARTED);
     }
-    use super::*;
-    use collage_core::collage::MAX_SPACING;
-    use slint::{Rgba8Pixel, SharedPixelBuffer};
 
     fn loaded(width: u32, height: u32) -> LoadedImage {
         LoadedImage {
@@ -1543,6 +1915,22 @@ mod tests {
             width,
             height,
             preview: SharedPixelBuffer::<Rgba8Pixel>::new(width.min(64), height.min(64)),
+        }
+    }
+
+    /// Starts loading with `MAX_IMAGES` distinct paths, so any number of results fits.
+    fn begin(state: &mut AppState) -> LoadRequest {
+        state.begin_loading(paths(MAX_IMAGES)).unwrap()
+    }
+
+    fn paths(count: usize) -> Vec<PathBuf> {
+        (0..count).map(|i| format!("img-{i}").into()).collect()
+    }
+
+    fn loaded_at(path: &str, width: u32, height: u32) -> LoadedImage {
+        LoadedImage {
+            path: path.into(),
+            ..loaded(width, height)
         }
     }
 
@@ -1556,10 +1944,10 @@ mod tests {
     /// Editor state with `sizes.len()` images and a 300x300 px canvas.
     fn editor(sizes: &[(u32, u32)]) -> AppState {
         let mut state = AppState::new();
-        assert!(state.begin_loading());
+        let request = begin(&mut state);
         state.finish_loading(
+            request,
             sizes.iter().map(|&(w, h)| Ok(loaded(w, h))).collect(),
-            false,
             0,
         );
         state.set_canvas_area(300.0, 300.0);
@@ -1674,10 +2062,10 @@ mod tests {
     #[test]
     fn loading_reports_too_large_images_separately() {
         let mut state = AppState::new();
-        state.begin_loading();
+        let request = begin(&mut state);
         state.finish_loading(
+            request,
             vec![Ok(loaded(10, 10)), too_large(), Ok(loaded(20, 10))],
-            false,
             0,
         );
         assert_eq!(state.screen, Screen::Editor);
@@ -1690,8 +2078,8 @@ mod tests {
     #[test]
     fn loading_reports_unreadable_and_too_large_together() {
         let mut state = AppState::new();
-        state.begin_loading();
-        state.finish_loading(vec![Ok(loaded(10, 10)), broken(), too_large()], false, 0);
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![Ok(loaded(10, 10)), broken(), too_large()], 0);
         let text = state.message.unwrap().text;
         assert!(text.contains(&texts::images_skipped(1)));
         assert!(text.contains(&texts::images_too_large(1)));
@@ -1700,30 +2088,36 @@ mod tests {
     #[test]
     fn loading_only_too_large_images_explains_the_size() {
         let mut state = AppState::new();
-        state.begin_loading();
-        state.finish_loading(vec![too_large(), too_large()], false, 0);
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![too_large(), too_large()], 0);
         assert_eq!(state.screen, Screen::Start);
         let message = state.message.unwrap();
         assert_eq!(message.kind, MessageKind::Error);
         assert_eq!(message.text, texts::images_too_large(2));
 
         let mut state = AppState::new();
-        state.begin_loading();
-        state.finish_loading(vec![broken()], false, 0);
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![broken()], 0);
         assert_eq!(state.message.unwrap().text, texts::NO_IMAGES_LOADED);
     }
 
     #[test]
     fn late_loading_result_is_ignored_when_not_loading() {
         let mut state = AppState::new();
-        state.finish_loading(vec![Ok(loaded(10, 10))], false, 0);
+        let request = LoadRequest {
+            paths: paths(1),
+            truncated: false,
+            max_edge: crate::images::PREVIEW_MAX_EDGE,
+            reload: Vec::new(),
+        };
+        state.finish_loading(request.clone(), vec![Ok(loaded(10, 10))], 0);
         assert_eq!(state.screen, Screen::Start);
         assert!(state.collage.is_none());
         assert!(state.message.is_none());
         assert!(state.busy.is_none());
 
         state.busy = Some(Busy::Exporting);
-        state.finish_loading(vec![Ok(loaded(10, 10))], false, 0);
+        state.finish_loading(request, vec![Ok(loaded(10, 10))], 0);
         assert_eq!(state.screen, Screen::Start);
         assert_eq!(state.busy, Some(Busy::Exporting));
     }
@@ -1769,10 +2163,10 @@ mod tests {
     #[test]
     fn loading_skips_broken_images_with_a_notice() {
         let mut state = AppState::new();
-        state.begin_loading();
+        let request = begin(&mut state);
         state.finish_loading(
+            request,
             vec![Ok(loaded(10, 10)), broken(), Ok(loaded(20, 10))],
-            false,
             0,
         );
         assert_eq!(state.screen, Screen::Editor);
@@ -1785,8 +2179,8 @@ mod tests {
     #[test]
     fn loading_counts_failed_copies_as_unreadable() {
         let mut state = AppState::new();
-        state.begin_loading();
-        state.finish_loading(vec![Ok(loaded(10, 10)), Ok(loaded(20, 10))], false, 1);
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![Ok(loaded(10, 10)), Ok(loaded(20, 10))], 1);
         assert_eq!(state.screen, Screen::Editor);
         assert_eq!(collage(&state).cells().len(), 2);
         assert_eq!(state.message.unwrap().text, texts::images_skipped(1));
@@ -1795,8 +2189,8 @@ mod tests {
     #[test]
     fn loading_only_broken_images_stays_on_start_with_error() {
         let mut state = AppState::new();
-        state.begin_loading();
-        state.finish_loading(vec![broken(), broken()], false, 0);
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![broken(), broken()], 0);
         assert_eq!(state.screen, Screen::Start);
         assert!(state.collage.is_none());
         assert!(state.busy.is_none());
@@ -1806,8 +2200,8 @@ mod tests {
     #[test]
     fn loading_nothing_shows_error() {
         let mut state = AppState::new();
-        state.begin_loading();
-        state.finish_loading(Vec::new(), false, 0);
+        let request = begin(&mut state);
+        state.finish_loading(request, Vec::new(), 0);
         assert_eq!(state.screen, Screen::Start);
         assert_eq!(state.message.unwrap().kind, MessageKind::Error);
     }
@@ -1815,8 +2209,8 @@ mod tests {
     #[test]
     fn truncation_is_reported() {
         let mut state = AppState::new();
-        state.begin_loading();
-        state.finish_loading(vec![Ok(loaded(10, 10))], true, 0);
+        let request = state.begin_loading(paths(MAX_IMAGES + 1)).unwrap();
+        state.finish_loading(request, vec![Ok(loaded(10, 10))], 0);
         assert!(
             state
                 .message
@@ -1829,8 +2223,8 @@ mod tests {
     #[test]
     fn too_many_images_notice_names_the_cap() {
         let mut state = AppState::new();
-        state.begin_loading();
-        state.finish_loading(vec![Ok(loaded(10, 10))], true, 0);
+        let request = state.begin_loading(paths(MAX_IMAGES + 1)).unwrap();
+        state.finish_loading(request, vec![Ok(loaded(10, 10))], 0);
         assert_eq!(
             state.message.unwrap().text,
             "Es werden nur die ersten 36 Bilder verwendet."
@@ -1859,8 +2253,8 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
 
             let mut state = AppState::new();
-            assert!(state.begin_loading());
-            state.finish_loading(results, false, 0);
+            let request = begin(&mut state);
+            state.finish_loading(request, results, 0);
             assert_eq!(state.screen, Screen::Editor, "count {count}");
             let collage = state.collage.as_ref().unwrap();
             assert_eq!(collage.cells().len(), count);
@@ -1883,29 +2277,570 @@ mod tests {
     }
 
     #[test]
+    fn discard_truncated_paths_are_forgotten() {
+        let mut state = AppState::new();
+        let all = paths(MAX_IMAGES + 2);
+        let request = state.begin_loading(all.clone()).unwrap();
+        assert_eq!(request.paths, all[..MAX_IMAGES]);
+        assert!(request.truncated);
+        assert_eq!(state.take_discarded(), all[MAX_IMAGES..]);
+    }
+
+    #[test]
+    fn discard_failed_results_are_forgotten() {
+        let mut state = AppState::new();
+        let request = state.begin_loading(paths(3)).unwrap();
+        state.finish_loading(
+            request,
+            vec![Ok(loaded_at("img-0", 10, 10)), broken(), too_large()],
+            0,
+        );
+        assert_eq!(collage(&state).cells().len(), 1);
+        assert_eq!(state.take_discarded(), paths(3)[1..]);
+    }
+
+    #[test]
+    fn discard_refused_load_forgets_all_paths() {
+        let mut state = editor(&[(10, 10)]);
+        state.take_discarded();
+        assert!(state.begin_loading(paths(3)).is_none());
+        assert_eq!(state.take_discarded(), paths(3));
+        assert_eq!(state.images.len(), 1);
+    }
+
+    #[test]
+    fn discard_late_result_forgets_all_paths() {
+        let mut state = AppState::new();
+        let request = LoadRequest {
+            paths: paths(2),
+            truncated: false,
+            max_edge: crate::images::PREVIEW_MAX_EDGE,
+            reload: Vec::new(),
+        };
+        state.finish_loading(request, vec![Ok(loaded(10, 10)), Ok(loaded(10, 10))], 0);
+        assert!(state.collage.is_none());
+        assert_eq!(state.take_discarded(), paths(2));
+    }
+
+    #[test]
+    fn discard_failed_loader_start_forgets_all_paths() {
+        let mut state = AppState::new();
+        let request = state.begin_loading(paths(2)).unwrap();
+        state.loading_failed(request);
+        assert_eq!(state.screen, Screen::Start);
+        assert_eq!(state.message.as_ref().unwrap().kind, MessageKind::Error);
+        assert_eq!(state.take_discarded(), paths(2));
+    }
+
+    #[test]
+    fn discard_new_collage_forgets_every_image_path() {
+        let mut state = AppState::new();
+        let request = state.begin_loading(paths(3)).unwrap();
+        let results = (0..3)
+            .map(|i| Ok(loaded_at(&format!("img-{i}"), 10, 10)))
+            .collect();
+        state.finish_loading(request, results, 0);
+        assert!(state.take_discarded().is_empty());
+        state.request_back();
+        assert!(state.take_discarded().is_empty());
+        assert!(state.request_new_collage());
+        state.confirm_new_collage();
+        let mut forgotten = state.take_discarded();
+        forgotten.sort();
+        assert_eq!(forgotten, paths(3));
+    }
+
+    #[test]
+    fn discard_successful_load_forgets_nothing() {
+        let mut state = AppState::new();
+        let request = state.begin_loading(paths(3)).unwrap();
+        let results = (0..3)
+            .map(|i| Ok(loaded_at(&format!("img-{i}"), 10, 10)))
+            .collect();
+        state.finish_loading(request, results, 0);
+        assert!(state.take_discarded().is_empty());
+        assert!(state.take_discarded().is_empty());
+    }
+
+    #[test]
+    fn discard_unbuildable_collage_forgets_every_path() {
+        let mut state = AppState::new();
+        let request = state.begin_loading(paths(2)).unwrap();
+        state.finish_loading(request, vec![broken(), broken()], 0);
+        assert_eq!(state.take_discarded(), paths(2));
+    }
+
+    #[test]
     fn loading_cannot_start_twice() {
         let mut state = AppState::new();
-        assert!(state.begin_loading());
-        assert!(!state.begin_loading());
-        state.loading_failed();
+        let request = begin(&mut state);
+        assert!(state.begin_loading(paths(1)).is_none());
+        state.loading_failed(request);
         assert!(state.busy.is_none());
         assert_eq!(state.message.unwrap().kind, MessageKind::Error);
     }
 
+    /// An editor with 3 distinct paths, template 1, a non-default aspect, Warm and one zoomed cell.
+    fn retained_editor() -> AppState {
+        let mut state = AppState::new();
+        let request = state.begin_loading(paths(3)).unwrap();
+        let results = (0..3)
+            .map(|i| Ok(loaded_at(&format!("img-{i}"), 10, 10)))
+            .collect();
+        state.finish_loading(request, results, 0);
+        state.select_filter_preset(WARM);
+        state
+    }
+
     #[test]
-    fn back_asks_for_confirmation_and_discards_on_confirm() {
-        let mut state = editor(&[(10, 10), (10, 10)]);
+    fn retained_back_in_the_editor_keeps_everything() {
+        let mut state = retained_editor();
+        let before = state.collage.clone();
+        let template = state.template_index;
+        let choice = state.filter_choice;
+        assert_eq!(state.request_back(), BackOutcome::Handled);
+        assert_eq!(state.screen, Screen::Start);
+        assert_eq!(state.collage, before);
+        assert_eq!(state.template_index, template);
+        assert_eq!(state.filter_choice, choice);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Warm));
+        assert_eq!(state.images.len(), 3);
+        assert!(!state.confirm_new_collage);
+        assert!(state.take_discarded().is_empty());
+    }
+
+    #[test]
+    fn retained_edit_collage_returns_to_the_unchanged_editor() {
+        let mut state = retained_editor();
+        let before = state.collage.clone();
         state.request_back();
-        assert!(state.confirm_back);
+        assert!(state.resume_editing());
         assert_eq!(state.screen, Screen::Editor);
-        state.cancel_back();
-        assert!(!state.confirm_back);
+        assert_eq!(state.collage, before);
+        // The filter work continues (or is already done) once the editor is back.
+        assert!(state.begin_filter().is_some() || state.filter_in_flight);
+
+        let mut empty = AppState::new();
+        assert!(!empty.resume_editing());
+
+        let mut busy = retained_editor();
+        busy.request_back();
+        busy.busy = Some(Busy::Loading);
+        assert!(!busy.resume_editing());
+
+        let mut dialog = retained_editor();
+        dialog.request_back();
+        assert!(dialog.request_new_collage());
+        assert!(!dialog.resume_editing());
+        assert_eq!(dialog.screen, Screen::Start);
+    }
+
+    #[test]
+    fn retained_new_collage_asks_and_discards_on_confirm() {
+        let mut state = retained_editor();
         state.request_back();
-        state.confirm_back();
+        assert!(state.request_new_collage());
+        assert!(state.confirm_new_collage);
+        state.cancel_new_collage();
+        assert!(!state.confirm_new_collage);
+        assert!(state.collage.is_some());
+        assert!(state.request_new_collage());
+        state.confirm_new_collage();
         assert_eq!(state.screen, Screen::Start);
         assert!(state.collage.is_none());
         assert_eq!(state.images.len(), 0);
-        assert!(!state.confirm_back);
+        assert!(!state.confirm_new_collage);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+        assert_eq!(state.filter_intensity, 100);
+        assert!(state.saved_export.is_none());
+        let mut forgotten = state.take_discarded();
+        forgotten.sort();
+        assert_eq!(forgotten, paths(3));
+    }
+
+    #[test]
+    fn retained_new_collage_is_refused_without_a_collage_in_the_editor_or_while_busy() {
+        let mut state = AppState::new();
+        assert!(!state.request_new_collage());
+
+        let mut state = retained_editor();
+        assert!(!state.request_new_collage());
+        assert!(!state.confirm_new_collage);
+
+        state.request_back();
+        state.busy = Some(Busy::Loading);
+        assert!(!state.request_new_collage());
+        assert!(!state.confirm_new_collage);
+    }
+
+    #[test]
+    fn retained_back_closes_the_dialog_then_closes_the_app() {
+        let mut state = retained_editor();
+        state.request_back();
+        assert!(state.request_new_collage());
+        assert_eq!(state.request_back(), BackOutcome::Handled);
+        assert!(!state.confirm_new_collage);
+        assert!(state.collage.is_some());
+        assert_eq!(state.request_back(), BackOutcome::NotHandled);
+    }
+
+    #[test]
+    fn retained_collage_open_follows_the_collage() {
+        let mut state = AppState::new();
+        assert!(!state.collage_open());
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![Ok(loaded(10, 10))], 0);
+        assert!(state.collage_open());
+        state.request_back();
+        assert!(state.collage_open());
+        assert!(state.request_new_collage());
+        state.confirm_new_collage();
+        assert!(!state.collage_open());
+    }
+
+    #[test]
+    fn retained_picking_appends_while_slots_are_free() {
+        let mut state = retained_editor();
+        state.request_back();
+        assert!(state.begin_picking());
+        assert_eq!(state.busy, Some(Busy::Picking));
+        state.pick_cancelled();
+        // At the cap picking is refused.
+        let mut full = selection(MAX_IMAGES);
+        assert!(!full.begin_picking());
+        assert!(full.busy.is_none());
+        assert!(full.request_new_collage());
+        full.confirm_new_collage();
+        assert!(full.begin_picking());
+    }
+
+    /// A retained collage on the start screen with `count` images `img-0..`, template 0, Warm done.
+    fn selection(count: usize) -> AppState {
+        let mut state = AppState::new();
+        let request = state.begin_loading(paths(count)).unwrap();
+        let results = (0..count)
+            .map(|i| Ok(loaded_at(&format!("img-{i}"), 10, 10)))
+            .collect();
+        state.finish_loading(request, results, 0);
+        state.request_back();
+        state
+    }
+
+    /// Like [`selection`], with Warm chosen and every preview filtered (so no filter job is pending).
+    fn filtered_selection(count: usize) -> AppState {
+        let mut state = selection(count);
+        assert!(state.resume_editing());
+        state.select_filter_preset(WARM);
+        while let Some(job) = state.begin_filter() {
+            run_filter(&mut state, job);
+        }
+        state.request_back();
+        state
+    }
+
+    fn zoom_image(state: &mut AppState, cell: u32, factor: f32) {
+        let collage = state.collage.as_mut().unwrap();
+        collage
+            .zoom(CellId(cell), factor, Vec2 { x: 0.5, y: 0.5 })
+            .unwrap();
+    }
+
+    fn zoom_of(state: &AppState, image: u32) -> f32 {
+        collage(state)
+            .cells()
+            .iter()
+            .find(|c| c.image.id().0 == image)
+            .unwrap()
+            .transform
+            .zoom()
+    }
+
+    fn names(templates: &[Template]) -> Vec<String> {
+        templates.iter().map(|t| t.name().to_owned()).collect()
+    }
+
+    #[test]
+    fn selection_remove_keeps_aspect_style_filter_and_framing() {
+        let mut state = filtered_selection(3);
+        state.resume_editing();
+        state.select_aspect(1);
+        state.set_spacing(0.03);
+        zoom_image(&mut state, 1, 2.0);
+        state.request_back();
+        let before = collage(&state).clone();
+        state.remove_image(0);
+        let after = collage(&state);
+        assert_eq!(after.cells().len(), 2);
+        assert_eq!(image_ids(&state), vec![1, 2]);
+        assert_eq!(after.aspect(), before.aspect());
+        assert_eq!(after.style(), before.style());
+        assert_eq!(after.adjustments(), before.adjustments());
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Warm));
+        assert_eq!(state.filter_intensity, 100);
+        assert!((zoom_of(&state, 1) - 2.0).abs() < 1e-4);
+        assert_eq!(state.screen, Screen::Start);
+    }
+
+    #[test]
+    fn selection_remove_rechooses_the_template_for_the_new_count() {
+        let mut state = selection(3);
+        state.remove_image(1);
+        assert_eq!(names(&state.templates), names(&templates_for(2)));
+        assert_eq!(state.template_index, Some(0));
+        assert_eq!(collage(&state).cells().len(), 2);
+    }
+
+    #[test]
+    fn selection_remove_forgets_only_the_removed_path() {
+        let mut state = selection(3);
+        state.remove_image(0);
+        assert_eq!(state.take_discarded(), vec![PathBuf::from("img-0")]);
+        assert_eq!(state.images.len(), 2);
+        assert!(state.images.get(ImageId(0)).is_none());
+    }
+
+    #[test]
+    fn selection_remove_of_the_thumbnail_source_drops_the_thumbnails() {
+        let mut state = retained_editor();
+        let job = state.begin_thumbnails().unwrap();
+        assert_eq!(job.image, ImageId(0));
+        state.finish_thumbnails(ThumbnailResult {
+            image: job.image,
+            thumbs: Ok(vec![SharedPixelBuffer::<Rgba8Pixel>::new(4, 4)]),
+        });
+        assert!(!state.images.preset_thumbnails().is_empty());
+        state.request_back();
+        state.remove_image(0);
+        assert!(state.images.preset_thumbnails().is_empty());
+        assert!(state.resume_editing());
+        assert_eq!(state.begin_thumbnails().unwrap().image, ImageId(1));
+    }
+
+    #[test]
+    fn selection_remove_of_the_last_image_returns_to_the_empty_start() {
+        let mut state = filtered_selection(1);
+        state.remove_image(0);
+        assert!(state.collage.is_none());
+        assert!(!state.collage_open());
+        assert_eq!(state.screen, Screen::Start);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+        assert_eq!(state.filter_intensity, 100);
+        assert_eq!(state.take_discarded(), vec![PathBuf::from("img-0")]);
+        assert_eq!(state.images.len(), 0);
+    }
+
+    #[test]
+    fn selection_remove_ignores_bad_index_editor_busy_and_dialog() {
+        let mut state = selection(3);
+        let before = state.collage.clone();
+        state.remove_image(-1);
+        state.remove_image(3);
+        state.remove_image(i32::MAX);
+        assert_eq!(state.collage, before);
+
+        state.busy = Some(Busy::Loading);
+        state.remove_image(0);
+        assert_eq!(state.collage, before);
+        state.busy = None;
+
+        assert!(state.request_new_collage());
+        state.remove_image(0);
+        assert_eq!(state.collage, before);
+        state.cancel_new_collage();
+
+        assert!(state.resume_editing());
+        state.remove_image(0);
+        assert_eq!(state.collage, before);
+        assert_eq!(state.images.len(), 3);
+        assert!(state.take_discarded().is_empty());
+    }
+
+    #[test]
+    fn selection_remove_does_not_refilter_kept_images() {
+        let mut state = filtered_selection(3);
+        state.remove_image(1);
+        assert!(state.resume_editing());
+        assert!(state.begin_filter().is_none());
+    }
+
+    /// Starts an append pick and returns its request.
+    fn add(state: &mut AppState, names: &[&str]) -> LoadRequest {
+        let paths: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+        state.begin_loading(paths).unwrap()
+    }
+
+    fn finish_add(state: &mut AppState, request: LoadRequest) {
+        let results = request
+            .paths
+            .iter()
+            .map(|p| Ok(loaded_at(&p.to_string_lossy(), 10, 10)))
+            .collect();
+        state.finish_loading(request, results, 0);
+    }
+
+    #[test]
+    fn selection_add_appends_after_the_kept_images_and_opens_the_editor() {
+        let mut state = selection(2);
+        state
+            .collage
+            .as_mut()
+            .unwrap()
+            .swap(CellId(0), CellId(1))
+            .unwrap();
+        assert!(state.begin_picking());
+        let request = add(&mut state, &["new-a", "new-b"]);
+        finish_add(&mut state, request);
+        assert_eq!(image_ids(&state), vec![1, 0, 2, 3]);
+        assert_eq!(state.screen, Screen::Editor);
+        assert_eq!(names(&state.templates), names(&templates_for(4)));
+        assert_eq!(state.template_index, Some(0));
+        assert!(state.busy.is_none());
+        assert!(state.take_discarded().is_empty());
+    }
+
+    #[test]
+    fn selection_add_keeps_aspect_style_filter_and_framing() {
+        let mut state = filtered_selection(2);
+        state.resume_editing();
+        state.select_aspect(2);
+        state.set_padding(0.02);
+        zoom_image(&mut state, 1, 2.0);
+        state.request_back();
+        let before = collage(&state).clone();
+        let request = add(&mut state, &["new-a"]);
+        finish_add(&mut state, request);
+        let after = collage(&state);
+        assert_eq!(after.cells().len(), 3);
+        assert_eq!(after.aspect(), before.aspect());
+        assert_eq!(after.style(), before.style());
+        assert_eq!(after.adjustments(), before.adjustments());
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Warm));
+        assert_eq!(state.filter_intensity, 100);
+        assert!((zoom_of(&state, 1) - 2.0).abs() < 1e-4);
+        assert!((zoom_of(&state, 2) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn selection_add_skips_paths_already_in_the_selection_without_forgetting_them() {
+        let mut state = selection(2);
+        let request = add(&mut state, &["img-0", "new-a"]);
+        assert_eq!(request.paths, vec![PathBuf::from("new-a")]);
+        finish_add(&mut state, request);
+        assert_eq!(image_ids(&state), vec![0, 1, 2]);
+        assert!(state.take_discarded().is_empty());
+    }
+
+    #[test]
+    fn selection_add_with_only_duplicates_changes_nothing() {
+        let mut state = selection(2);
+        let before = state.collage.clone();
+        assert!(state.begin_picking());
+        assert!(
+            state
+                .begin_loading(vec!["img-0".into(), "img-1".into()])
+                .is_none()
+        );
+        assert!(state.busy.is_none());
+        assert_eq!(state.screen, Screen::Start);
+        assert_eq!(state.collage, before);
+        assert_eq!(state.images.len(), 2);
+        assert!(state.take_discarded().is_empty());
+    }
+
+    #[test]
+    fn selection_add_cuts_at_the_free_slots_and_forgets_the_tail() {
+        let mut state = selection(MAX_IMAGES - 2);
+        let request = add(&mut state, &["n-0", "n-1", "n-2", "n-3"]);
+        assert_eq!(request.paths.len(), 2);
+        assert!(request.truncated);
+        assert_eq!(
+            state.take_discarded(),
+            vec![PathBuf::from("n-2"), PathBuf::from("n-3")]
+        );
+        finish_add(&mut state, request);
+        assert_eq!(collage(&state).cells().len(), MAX_IMAGES);
+        assert_eq!(state.screen, Screen::Editor);
+        assert!(
+            state
+                .message
+                .as_ref()
+                .unwrap()
+                .text
+                .contains(&MAX_IMAGES.to_string())
+        );
+    }
+
+    #[test]
+    fn selection_add_with_only_failures_keeps_the_retained_collage() {
+        let mut state = selection(3);
+        let before = state.collage.clone();
+        let request = add(&mut state, &["bad-a", "bad-b"]);
+        state.finish_loading(request, vec![broken(), broken()], 0);
+        assert_eq!(state.collage, before);
+        assert_eq!(state.images.len(), 3);
+        assert_eq!(state.screen, Screen::Start);
+        assert!(state.busy.is_none());
+        assert_eq!(state.message.as_ref().unwrap().kind, MessageKind::Error);
+        assert_eq!(
+            state.take_discarded(),
+            vec![PathBuf::from("bad-a"), PathBuf::from("bad-b")]
+        );
+    }
+
+    #[test]
+    fn selection_add_loading_failed_keeps_the_retained_collage() {
+        let mut state = selection(3);
+        let before = state.collage.clone();
+        let request = add(&mut state, &["n-0", "n-1"]);
+        state.loading_failed(request);
+        assert_eq!(state.collage, before);
+        assert_eq!(state.images.len(), 3);
+        assert!(state.busy.is_none());
+        assert_eq!(state.message.as_ref().unwrap().kind, MessageKind::Error);
+        assert_eq!(
+            state.take_discarded(),
+            vec![PathBuf::from("n-0"), PathBuf::from("n-1")]
+        );
+    }
+
+    #[test]
+    fn selection_add_is_refused_at_the_cap() {
+        let mut full = selection(MAX_IMAGES);
+        assert_eq!(full.remaining_slots(), 0);
+        assert!(!full.begin_picking());
+        let mut almost = selection(MAX_IMAGES - 1);
+        assert_eq!(almost.remaining_slots(), 1);
+        assert!(almost.begin_picking());
+        assert_eq!(AppState::new().remaining_slots(), MAX_IMAGES);
+    }
+
+    #[test]
+    fn selection_add_uses_the_preview_edge_of_the_new_total() {
+        let mut state = selection(8);
+        let request = add(&mut state, &["n-0", "n-1", "n-2", "n-3"]);
+        assert_eq!(request.max_edge, crate::images::preview_max_edge(12));
+        assert_ne!(request.max_edge, crate::images::preview_max_edge(4));
+    }
+
+    #[test]
+    fn selection_add_filters_the_new_images() {
+        let mut state = filtered_selection(2);
+        let request = add(&mut state, &["new-a"]);
+        finish_add(&mut state, request);
+        assert_eq!(state.screen, Screen::Editor);
+        let job = state.begin_filter().unwrap();
+        assert_eq!(job.image, ImageId(2));
+    }
+
+    #[test]
+    fn retained_filter_jobs_pause_on_start_and_resume_in_the_editor() {
+        let mut state = retained_editor();
+        state.request_back();
+        assert!(state.begin_filter().is_none());
+        assert!(state.begin_thumbnails().is_none());
+        assert!(state.resume_editing());
+        assert!(state.begin_filter().is_some());
+        assert!(state.begin_thumbnails().is_some());
     }
 
     /// Runs "save and share" up to the pending gallery save; returns the rendered bytes.
@@ -1973,7 +2908,7 @@ mod tests {
         state.request_share();
         assert_eq!(state.request_back(), BackOutcome::Handled);
         assert!(!state.confirm_share);
-        assert!(!state.confirm_back);
+        assert!(!state.confirm_new_collage);
         assert_eq!(state.screen, Screen::Editor);
     }
 
@@ -2035,7 +2970,7 @@ mod tests {
         save_and_share_until_saving(&mut state);
         assert_eq!(state.request_back(), BackOutcome::Handled);
         assert_eq!(state.busy, Some(Busy::Saving));
-        assert!(!state.confirm_back);
+        assert!(!state.confirm_new_collage);
         assert_eq!(state.screen, Screen::Editor);
         // Input stays blocked until the platform answers, then the lock is released.
         assert!(state.begin_export(ExportAction::Save).is_none());
@@ -2209,10 +3144,27 @@ mod tests {
     }
 
     #[test]
+    fn confirm_without_open_dialog_changes_nothing() {
+        let mut state = editor(&[(40, 30)]);
+        let _ = state.take_discarded();
+        state.request_back();
+        state.confirm_new_collage();
+        assert!(state.collage_open());
+        assert_eq!(state.screen, Screen::Start);
+        assert!(state.take_discarded().is_empty());
+        state.resume_editing();
+        state.confirm_new_collage();
+        assert!(state.collage_open());
+        assert!(state.take_discarded().is_empty());
+    }
+
+    #[test]
     fn discarding_the_collage_forgets_the_saved_jpeg() {
         let mut state = editor(&[(40, 30)]);
         save_plainly(&mut state, &[1]);
-        state.confirm_back();
+        state.request_back();
+        assert!(state.request_new_collage());
+        state.confirm_new_collage();
         assert!(state.saved_export.is_none());
         assert!(state.export_stamp.is_none());
     }
@@ -2241,9 +3193,11 @@ mod tests {
     #[test]
     fn discarding_the_collage_drops_a_pending_share() {
         let mut state = editor(&[(40, 30)]);
+        state.request_back();
+        assert!(state.request_new_collage());
         state.pending_share = Some(vec![1]);
         state.confirm_share = true;
-        state.confirm_back();
+        state.confirm_new_collage();
         assert!(state.pending_share.is_none());
         assert!(!state.confirm_share);
     }
@@ -2280,7 +3234,7 @@ mod tests {
         assert_eq!(state.screen, Screen::Settings);
         assert_eq!(state.request_back(), BackOutcome::Handled);
         assert_eq!(state.screen, Screen::Start);
-        assert!(!state.confirm_back);
+        assert!(!state.confirm_new_collage);
         // Back on the start screen is not handled again, so the app closes.
         assert_eq!(state.request_back(), BackOutcome::NotHandled);
     }
@@ -2325,25 +3279,30 @@ mod tests {
     fn back_on_start_screen_is_not_handled_and_back_again_closes_dialog() {
         let mut state = AppState::new();
         assert_eq!(state.request_back(), BackOutcome::NotHandled);
-        assert!(!state.confirm_back);
-        assert!(state.begin_loading());
+        assert!(!state.confirm_new_collage);
+        begin(&mut state);
         assert_eq!(state.request_back(), BackOutcome::NotHandled);
 
         let mut state = editor(&[(10, 10)]);
         assert_eq!(state.request_back(), BackOutcome::Handled);
-        assert!(state.confirm_back);
+        assert_eq!(state.screen, Screen::Start);
+        assert!(!state.confirm_new_collage);
+        assert!(state.request_new_collage());
         assert_eq!(state.request_back(), BackOutcome::Handled);
-        assert!(!state.confirm_back);
+        assert!(!state.confirm_new_collage);
+        assert_eq!(state.request_back(), BackOutcome::NotHandled);
     }
 
     #[test]
     fn going_back_clears_the_editor_message() {
         let mut state = AppState::new();
-        state.begin_loading();
-        state.finish_loading(vec![Ok(loaded(10, 10)), broken()], false, 0);
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![Ok(loaded(10, 10)), broken()], 0);
         assert!(state.message.is_some());
         state.request_back();
-        state.confirm_back();
+        assert_eq!(state.message, None);
+        assert!(state.request_new_collage());
+        state.confirm_new_collage();
         assert_eq!(state.message, None);
     }
 
@@ -2478,10 +3437,10 @@ mod tests {
         let mut state = AppState::new();
         assert!(state.begin_picking());
         let seq = state.pick_copying().unwrap();
-        assert!(state.begin_loading());
+        let request = begin(&mut state);
         assert_eq!(state.busy, Some(Busy::Decoding));
         assert!(!Busy::Decoding.is_visible());
-        state.finish_loading(vec![Ok(loaded(10, 10))], false, 0);
+        state.finish_loading(request, vec![Ok(loaded(10, 10))], 0);
         assert_eq!(state.screen, Screen::Editor);
         assert!(state.busy.is_none());
         state.reveal_busy(seq);
@@ -2494,9 +3453,9 @@ mod tests {
         assert!(state.begin_picking());
         let seq = state.pick_copying().unwrap();
         state.reveal_busy(seq);
-        assert!(state.begin_loading());
+        let request = begin(&mut state);
         assert_eq!(state.busy, Some(Busy::Loading));
-        state.finish_loading(vec![Ok(loaded(10, 10))], false, 0);
+        state.finish_loading(request, vec![Ok(loaded(10, 10))], 0);
         assert!(state.busy.is_none());
     }
 
@@ -2505,7 +3464,7 @@ mod tests {
         let mut state = AppState::new();
         assert!(state.begin_picking());
         let seq = state.pick_copying().unwrap();
-        assert!(state.begin_loading());
+        begin(&mut state);
         state.reveal_busy(seq);
         assert_eq!(state.busy, Some(Busy::Loading));
         assert!(Busy::Loading.is_visible());
@@ -2517,12 +3476,12 @@ mod tests {
             let mut state = AppState::new();
             assert!(state.begin_picking());
             let seq = state.pick_copying().unwrap();
-            assert!(state.begin_loading());
+            begin(&mut state);
             if reveal {
                 state.reveal_busy(seq);
             }
             let busy = state.busy;
-            assert!(!state.begin_loading());
+            assert!(state.begin_loading(paths(1)).is_none());
             assert_eq!(state.busy, busy);
         }
     }
@@ -2533,7 +3492,7 @@ mod tests {
         for busy in [Busy::Picking, Busy::Copying, Busy::CopyingShown] {
             let mut state = editor(&[(100, 100)]);
             state.busy = Some(busy);
-            assert!(!state.begin_loading());
+            assert!(state.begin_loading(paths(1)).is_none());
             assert_eq!(state.busy, Some(busy));
             assert_eq!(state.screen, Screen::Editor);
             assert_eq!(state.images.len(), 1);
@@ -2622,9 +3581,9 @@ mod tests {
     fn pick_result_starts_loading_from_the_waiting_state() {
         let mut state = AppState::new();
         assert!(state.begin_picking());
-        assert!(state.begin_loading());
+        let request = begin(&mut state);
         assert_eq!(state.busy, Some(Busy::Loading));
-        state.finish_loading(vec![Ok(loaded(10, 10))], false, 0);
+        state.finish_loading(request, vec![Ok(loaded(10, 10))], 0);
         assert_eq!(state.screen, Screen::Editor);
         assert!(state.busy.is_none());
     }
@@ -2647,7 +3606,7 @@ mod tests {
     #[test]
     fn begin_loading_is_refused_in_the_editor() {
         let mut state = editor(&[(100, 100)]);
-        assert!(!state.begin_loading());
+        assert!(state.begin_loading(paths(1)).is_none());
         assert_eq!(state.images.len(), 1);
         assert!(state.busy.is_none());
     }
@@ -3127,13 +4086,13 @@ mod tests {
         let mut state = editor(&[(40, 30)]);
         state.begin_export(ExportAction::Save).unwrap();
         assert_eq!(state.request_back(), BackOutcome::Handled);
-        assert!(!state.confirm_back);
+        assert!(!state.confirm_new_collage);
         assert_eq!(state.screen, Screen::Editor);
         assert!(state.collage.is_some());
         // After the export, back works as usual.
         state.finish_export(Ok(vec![0]));
         assert_eq!(state.request_back(), BackOutcome::Handled);
-        assert!(state.confirm_back);
+        assert_eq!(state.screen, Screen::Start);
     }
 
     #[test]
@@ -3150,8 +4109,8 @@ mod tests {
     fn state_with(settings: AppSettings) -> AppState {
         let mut state = AppState::new();
         state.settings = settings;
-        assert!(state.begin_loading());
-        state.finish_loading(vec![Ok(loaded(40, 30)), Ok(loaded(30, 40))], false, 0);
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![Ok(loaded(40, 30)), Ok(loaded(30, 40))], 0);
         state
     }
 
@@ -3338,8 +4297,8 @@ mod tests {
             let mut state = AppState::new();
             let index = i32::try_from(index).unwrap();
             assert_eq!(state.set_default_aspect(index), index != 0);
-            assert!(state.begin_loading());
-            state.finish_loading(vec![Ok(loaded(40, 30))], false, 0);
+            let request = begin(&mut state);
+            state.finish_loading(request, vec![Ok(loaded(40, 30))], 0);
             assert_eq!(collage(&state).aspect(), aspect);
         }
     }
@@ -3364,7 +4323,7 @@ mod tests {
         assert!(!state.open_color_picker());
         state.busy = None;
         state.request_back();
-        assert!(state.confirm_back);
+        assert_eq!(state.screen, Screen::Start);
         assert!(!state.open_color_picker());
     }
 
@@ -3399,8 +4358,8 @@ mod tests {
         assert_eq!(state.settings.background_color(), Rgba::new(1, 2, 3, 255));
         // New collages start with the custom colour.
         state.request_back();
-        assert!(state.begin_loading());
-        state.finish_loading(vec![Ok(loaded(40, 30))], false, 0);
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![Ok(loaded(40, 30))], 0);
         assert_eq!(collage(&state).style().background, Rgba::new(1, 2, 3, 255));
     }
 
@@ -3420,7 +4379,6 @@ mod tests {
         assert!(state.open_color_picker());
         assert_eq!(state.request_back(), BackOutcome::Handled);
         assert!(state.color_picker.is_none());
-        assert!(!state.confirm_back);
         assert_eq!(state.screen, Screen::Editor);
         assert_eq!(
             collage(&state).style().background,
@@ -3479,10 +4437,10 @@ mod tests {
 
     fn colour_editor() -> AppState {
         let mut state = AppState::new();
-        assert!(state.begin_loading());
+        let request = begin(&mut state);
         state.finish_loading(
+            request,
             vec![coloured((200, 80, 40)), coloured((40, 80, 200))],
-            false,
             0,
         );
         state.set_canvas_area(300.0, 300.0);
@@ -3603,6 +4561,55 @@ mod tests {
         assert_eq!(state.filter_intensity, 100);
     }
 
+    const WARMTH: i32 = 5;
+    const TINT: i32 = 6;
+
+    #[test]
+    fn filter_neutral_after_slider_moves_returns_to_original() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.set_filter_slider(WARMTH, 0.0);
+        state.set_filter_slider(SATURATION, 0.0);
+        assert_eq!(state.filter_choice, FilterChoice::Custom);
+        state.set_filter_slider(TINT, 0.0);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+        assert_eq!(state.filter_intensity, 100);
+        assert!(collage(&state).adjustments().is_neutral());
+        assert!(state.begin_filter().is_none());
+    }
+
+    #[test]
+    fn filter_neutral_after_double_tap_reset_returns_to_original() {
+        let mut state = colour_editor();
+        state.set_filter_slider(SATURATION, 40.0);
+        assert_eq!(state.filter_choice, FilterChoice::Custom);
+        state.reset_filter_slider(SATURATION);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+        assert_eq!(state.filter_intensity, 100);
+    }
+
+    #[test]
+    fn filter_neutral_after_scaled_preset_returns_to_full_intensity() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.set_filter_intensity(30.0);
+        assert_eq!(state.filter_intensity, 30);
+        state.set_filter_slider(WARMTH, 0.0);
+        state.set_filter_slider(SATURATION, 0.0);
+        state.set_filter_slider(TINT, 0.0);
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
+        assert_eq!(state.filter_intensity, 100);
+    }
+
+    #[test]
+    fn filter_neutral_by_zero_intensity_keeps_the_preset() {
+        let mut state = colour_editor();
+        state.select_filter_preset(WARM);
+        state.set_filter_intensity(0.0);
+        assert!(collage(&state).adjustments().is_neutral());
+        assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Warm));
+    }
+
     #[test]
     fn filter_slider_change_switches_to_custom() {
         let mut state = colour_editor();
@@ -3639,13 +4646,15 @@ mod tests {
         let mut state = colour_editor();
         state.select_filter_preset(WARM);
         state.set_filter_intensity(40.0);
-        state.confirm_back();
+        state.request_back();
+        assert!(state.request_new_collage());
+        state.confirm_new_collage();
         assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
         assert_eq!(state.filter_intensity, 100);
         state.select_filter_preset(WARM);
         state.set_filter_intensity(40.0);
-        assert!(state.begin_loading());
-        state.finish_loading(vec![coloured((1, 2, 3))], false, 0);
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![coloured((1, 2, 3))], 0);
         assert_eq!(state.filter_choice, FilterChoice::Preset(Preset::Original));
         assert_eq!(state.filter_intensity, 100);
         assert!(collage(&state).adjustments().is_neutral());
@@ -3882,19 +4891,49 @@ mod tests {
     }
 
     #[test]
+    fn filter_result_started_before_a_preview_replacement_is_dropped() {
+        let mut state = colour_editor();
+        state.set_filter_slider(SATURATION, -80.0);
+        let job = state.begin_filter().unwrap();
+        let id = job.image;
+        let path = state.images.get(id).unwrap().path.clone();
+        let smaller = LoadedImage {
+            path: path.clone(),
+            width: 16,
+            height: 12,
+            preview: SharedPixelBuffer::<Rgba8Pixel>::new(8, 6),
+        };
+        state.apply_reloads(&[(id, path)], vec![Ok(smaller)]);
+        run_filter(&mut state, job);
+        // The old-resolution result was not installed, so the image is filtered again for the new seq.
+        let order = [id];
+        assert!(
+            state
+                .images
+                .next_to_filter(&order, state.filter_seq)
+                .is_some()
+        );
+        let again = state.begin_filter().unwrap();
+        assert_eq!(again.image, id);
+        assert_eq!(again.seq, state.filter_seq);
+        assert_eq!(again.source.width(), 8);
+    }
+
+    #[test]
     fn filter_job_reset_on_new_collage_and_back() {
         let mut state = colour_editor();
         state.set_filter_slider(SATURATION, -80.0);
         let job = state.begin_filter().unwrap();
         state.request_back();
-        state.confirm_back();
+        assert!(state.request_new_collage());
+        state.confirm_new_collage();
         assert!(state.begin_filter().is_none());
         // The late result is dropped and ends the in-flight flag.
         run_filter(&mut state, job);
         assert!(!state.filter_in_flight);
 
-        assert!(state.begin_loading());
-        state.finish_loading(vec![coloured((9, 9, 9))], false, 0);
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![coloured((9, 9, 9))], 0);
         assert!(collage(&state).adjustments().is_neutral());
         assert!(state.begin_filter().is_none());
         assert!(!state.comparing);
@@ -3925,14 +4964,14 @@ mod tests {
         let images = cell_images(&state, state.comparing);
         assert!(images[0] != preview_of(&state, ids[0]));
 
-        // Refused outside the editor, with the back dialog open and while busy.
+        // Refused outside the editor, with a dialog open and while busy.
         let mut start = AppState::new();
         start.set_comparing(true);
         assert!(!start.comparing);
-        state.request_back();
+        state.confirm_new_collage = true;
         state.set_comparing(true);
         assert!(!state.comparing);
-        state.cancel_back();
+        state.cancel_new_collage();
         assert!(state.begin_export(ExportAction::Save).is_some());
         state.set_comparing(true);
         assert!(!state.comparing);
@@ -3962,10 +5001,12 @@ mod tests {
         state.request_back();
         assert!(!state.comparing);
         state.set_comparing(true);
-        assert!(!state.comparing, "refused with the dialog open");
-        state.cancel_back();
+        assert!(!state.comparing, "refused outside the editor");
+        state.resume_editing();
         state.set_comparing(true);
-        state.confirm_back();
+        state.request_back();
+        assert!(state.request_new_collage());
+        state.confirm_new_collage();
         assert!(!state.comparing);
     }
 
@@ -4055,13 +5096,15 @@ mod tests {
         let job = state.begin_thumbnails().unwrap();
         let first = job.image;
         run_thumbnails(&mut state, job);
-        state.confirm_back();
+        state.request_back();
+        assert!(state.request_new_collage());
+        state.confirm_new_collage();
         assert!(state.images.preset_thumbnails().is_empty());
         assert!(state.begin_thumbnails().is_none(), "not in the editor");
-        assert!(state.begin_loading());
+        let request = begin(&mut state);
         state.finish_loading(
+            request,
             vec![coloured((10, 20, 30)), coloured((30, 20, 10))],
-            false,
             0,
         );
         assert!(state.images.preset_thumbnails().is_empty());
@@ -4074,13 +5117,172 @@ mod tests {
         let mut state = colour_editor();
         let old = state.begin_thumbnails().unwrap();
         let old_image = old.image;
-        state.confirm_back();
-        assert!(state.begin_loading());
-        state.finish_loading(vec![coloured((10, 20, 30))], false, 0);
+        state.request_back();
+        assert!(state.request_new_collage());
+        state.confirm_new_collage();
+        let request = begin(&mut state);
+        state.finish_loading(request, vec![coloured((10, 20, 30))], 0);
         assert!(state.begin_thumbnails().is_none(), "old job still runs");
         run_thumbnails(&mut state, old);
         assert!(state.images.preset_thumbnails().is_empty());
         let job = state.begin_thumbnails().unwrap();
         assert!(job.image.0 > old_image.0);
+    }
+
+    // --- preview budget ---
+
+    /// A loaded image with a thin preview (cheap to create, long edge as a real one).
+    fn thin(path: &str, preview_width: u32) -> LoadedImage {
+        LoadedImage {
+            path: path.into(),
+            width: 4000,
+            height: 4,
+            preview: SharedPixelBuffer::<Rgba8Pixel>::new(preview_width, 2),
+        }
+    }
+
+    /// A retained selection of `count` images (ids from 0, paths `img-N`) with 2048x2 previews.
+    fn thin_selection(count: usize) -> AppState {
+        let mut state = AppState::new();
+        let request = state.begin_loading(paths(count)).unwrap();
+        assert!(request.reload.is_empty());
+        let results = (0..count)
+            .map(|i| Ok(thin(&format!("img-{i}"), 2048)))
+            .collect();
+        state.finish_loading(request, results, 0);
+        state.request_back();
+        state
+    }
+
+    fn preview_size_of(state: &AppState, id: u32) -> (u32, u32) {
+        state.images.get(ImageId(id)).unwrap().preview_size
+    }
+
+    /// Results for `request`: thin new previews at its edge, then `reload` ones at the same edge.
+    fn budget_results(request: &LoadRequest) -> Vec<Result<LoadedImage, CoreError>> {
+        request
+            .paths
+            .iter()
+            .chain(request.reload.iter().map(|(_, path)| path))
+            .map(|path| Ok(thin(&path.to_string_lossy(), request.max_edge)))
+            .collect()
+    }
+
+    #[test]
+    fn preview_budget_add_reloads_oversized_kept_previews() {
+        let mut state = thin_selection(9);
+        let request = add(&mut state, &["new-a", "new-b", "new-c"]);
+        assert_eq!(request.max_edge, preview_max_edge(12));
+        assert_eq!(request.max_edge, 1773);
+        let expected: Vec<(ImageId, PathBuf)> = (0..9)
+            .map(|i| (ImageId(i), PathBuf::from(format!("img-{i}"))))
+            .collect();
+        assert_eq!(request.reload, expected);
+
+        let results = budget_results(&request);
+        state.finish_loading(request, results, 0);
+        assert_eq!(collage(&state).cells().len(), 12);
+        for id in 0..9 {
+            assert_eq!(preview_size_of(&state, id), (1773, 2));
+            let stored = state.images.get(ImageId(id)).unwrap();
+            assert_eq!(stored.path, PathBuf::from(format!("img-{id}")));
+        }
+        assert!(state.take_discarded().is_empty());
+    }
+
+    #[test]
+    fn preview_budget_reload_failure_keeps_the_old_preview_and_path() {
+        let mut state = thin_selection(9);
+        let request = add(&mut state, &["new-a"]);
+        let mut results = budget_results(&request);
+        // Results: 1 new, then the 9 reloads; break the reload of image 4.
+        *results.get_mut(1 + 4).unwrap() = broken();
+        state.finish_loading(request, results, 0);
+        assert_eq!(preview_size_of(&state, 4), (2048, 2));
+        assert_eq!(preview_size_of(&state, 3).0, preview_max_edge(10));
+        assert_eq!(
+            state.images.get(ImageId(4)).unwrap().path,
+            PathBuf::from("img-4")
+        );
+        assert!(state.take_discarded().is_empty());
+    }
+
+    #[test]
+    fn preview_budget_first_pick_and_small_adds_have_no_reloads() {
+        let mut state = AppState::new();
+        let request = state.begin_loading(paths(20)).unwrap();
+        assert!(request.reload.is_empty());
+
+        let mut state = thin_selection(4);
+        let request = add(&mut state, &["a", "b", "c", "d", "e"]);
+        assert_eq!(request.max_edge, 2048);
+        assert!(request.reload.is_empty());
+    }
+
+    #[test]
+    fn preview_budget_late_or_failed_add_never_forgets_kept_paths() {
+        // Late result.
+        let mut state = thin_selection(9);
+        let request = add(&mut state, &["new-a"]);
+        assert_eq!(request.reload.len(), 9);
+        state.busy = None;
+        let results = budget_results(&request);
+        state.finish_loading(request, results, 0);
+        assert_eq!(state.take_discarded(), vec![PathBuf::from("new-a")]);
+        assert_eq!(preview_size_of(&state, 0), (2048, 2));
+
+        // Loader could not start.
+        let mut state = thin_selection(9);
+        let request = add(&mut state, &["new-a"]);
+        state.loading_failed(request);
+        assert_eq!(state.take_discarded(), vec![PathBuf::from("new-a")]);
+        assert_eq!(state.images.len(), 9);
+
+        // Every new image unreadable: kept previews stay as they are.
+        let mut state = thin_selection(9);
+        let request = add(&mut state, &["new-a"]);
+        let mut results = budget_results(&request);
+        *results.get_mut(0).unwrap() = broken();
+        state.finish_loading(request, results, 0);
+        assert_eq!(state.take_discarded(), vec![PathBuf::from("new-a")]);
+        assert_eq!(preview_size_of(&state, 0), (2048, 2));
+        assert_eq!(state.images.len(), 9);
+    }
+
+    #[test]
+    fn preview_budget_replaced_previews_are_refiltered() {
+        let mut state = thin_selection(9);
+        assert!(state.resume_editing());
+        state.select_filter_preset(WARM);
+        assert_eq!(filter_all(&mut state), 9);
+        state.request_back();
+
+        let request = add(&mut state, &["new-a"]);
+        let results = budget_results(&request);
+        state.finish_loading(request, results, 0);
+        // Nothing was filtered for the new count yet: 9 replaced plus 1 new image.
+        let mut seen = Vec::new();
+        while let Some(job) = state.begin_filter() {
+            seen.push(job.image.0);
+            run_filter(&mut state, job);
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn preview_budget_export_sources_keep_the_original_paths() {
+        let mut state = thin_selection(9);
+        let before = state.images.sources(collage(&state));
+        let request = add(&mut state, &["new-a", "new-b"]);
+        assert!(!request.reload.is_empty());
+        let results = budget_results(&request);
+        state.finish_loading(request, results, 0);
+        let after = state.images.sources(collage(&state));
+        for source in &before {
+            let same = after.iter().find(|s| s.id == source.id).unwrap();
+            assert_eq!(same.path, source.path);
+        }
+        assert_eq!(after.len(), 11);
     }
 }

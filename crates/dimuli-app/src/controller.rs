@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use collage_core::{CoreError, MAX_IMAGES, render};
+use collage_core::{CoreError, render};
 use slint::ComponentHandle;
 
 use crate::images;
@@ -18,7 +18,7 @@ use crate::platform::{Platform, PlatformEvent};
 use crate::settings;
 use crate::state::{
     AfterSave, AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult,
-    Screen, ThumbnailJob, ThumbnailResult,
+    ThumbnailJob, ThumbnailResult,
 };
 use crate::ui::{AppWindow, Backend, Theme};
 use crate::view::Models;
@@ -126,8 +126,20 @@ impl Controller {
             // The in-app back button exists only in the editor and on the info screen; both are handled.
             s.request_back();
         }));
-        on!(on_back_confirmed, |c| c.update(AppState::confirm_back));
-        on!(on_back_cancelled, |c| c.update(AppState::cancel_back));
+        on!(on_new_collage_confirmed, |c| {
+            c.update(AppState::confirm_new_collage)
+        });
+        on!(on_new_collage_cancelled, |c| {
+            c.update(AppState::cancel_new_collage)
+        });
+        on!(on_new_collage_requested, |c| c.update(|s| {
+            s.request_new_collage();
+        }));
+        on!(on_edit_collage_requested, |c| c.update(|s| {
+            s.resume_editing();
+        }));
+        on!(on_remove_image, |c, index| c
+            .update(|s| s.remove_image(index)));
         on!(on_save_requested, |c| c.start_export(ExportAction::Save));
         on!(on_share_requested, |c| c.request_share());
         on!(on_share_cancelled, |c| c.update(AppState::cancel_share));
@@ -337,7 +349,7 @@ impl Controller {
             (
                 self.models.snapshot(&state),
                 state.success_seq(),
-                state.screen == Screen::Editor,
+                state.collage_open(),
                 matches!(state.busy, Some(Busy::Copying | Busy::Decoding)),
             )
         };
@@ -346,6 +358,11 @@ impl Controller {
             self.overlay_timer.stop();
         }
         self.models.apply(&window, snapshot);
+        // Own short borrow: the platform call below runs without the state borrowed.
+        let discarded = self.state.borrow_mut().take_discarded();
+        if !discarded.is_empty() {
+            self.platform.forget_images(discarded);
+        }
         if self.collage_open_pushed.get() != Some(open) {
             self.collage_open_pushed.set(Some(open));
             self.platform.set_collage_open(open);
@@ -379,11 +396,14 @@ impl Controller {
     }
 
     fn pick_images(&self) {
-        // The borrow ends with this statement; the platform call below runs without it.
-        let started = self.state.borrow_mut().begin_picking();
+        // The borrow ends with this block; the platform call below runs without it.
+        let (started, free) = {
+            let mut state = self.state.borrow_mut();
+            (state.begin_picking(), state.remaining_slots())
+        };
         self.refresh();
         if started {
-            self.platform.pick_images(MAX_IMAGES);
+            self.platform.pick_images(free);
         }
     }
 
@@ -434,28 +454,36 @@ impl Controller {
     }
 
     /// Decodes the picked images in the background, then builds the collage.
-    fn start_loading(&self, mut paths: Vec<PathBuf>, failed: usize) {
+    fn start_loading(&self, paths: Vec<PathBuf>, failed: usize) {
         if paths.is_empty() {
             // Cancelled by the user: release the waiting overlay.
             self.update(AppState::pick_cancelled);
             return;
         }
-        let truncated = paths.len() > MAX_IMAGES;
-        paths.truncate(MAX_IMAGES);
-
-        if !self.state.borrow_mut().begin_loading() {
-            return;
-        }
+        // The state cuts the list at the free slots and forgets what it does not keep.
+        let request = self.state.borrow_mut().begin_loading(paths);
         self.refresh();
+        let Some(request) = request else {
+            return;
+        };
 
-        let spawned = images::load_in_background(paths, move |results| {
+        // New paths first, then the kept images whose previews shrink to the new edge (one job).
+        let for_loader: Vec<PathBuf> = request
+            .paths
+            .iter()
+            .cloned()
+            .chain(request.reload.iter().map(|(_, path)| path.clone()))
+            .collect();
+        let for_failure = request.clone();
+        let max_edge = request.max_edge;
+        let spawned = images::load_in_background(for_loader, max_edge, move |results| {
             post(move |controller| {
-                controller.update(|s| s.finish_loading(results, truncated, failed));
+                controller.update(|s| s.finish_loading(request, results, failed));
             });
         });
         if let Err(error) = spawned {
             log::error!("cannot start image loader: {error}");
-            self.update(AppState::loading_failed);
+            self.update(|s| s.loading_failed(for_failure));
         }
     }
 

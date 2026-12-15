@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test: install, launch, check start-up log, back closes the app.
-# Usage: android/scripts/smoke.sh [-s SERIAL] [APK]
+# Usage: android/scripts/smoke.sh [-u] [-s SERIAL] [APK]
+# -u: uninstall the app first (needed when switching between debug and release signing keys).
 # Never sends scroll/mouse-wheel input (Slint's Android backend panics on it).
 set -euo pipefail
 
@@ -8,11 +9,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 PKG="ch.staeheli.dimuli"
 SERIAL=""
+UNINSTALL=""
 
-while getopts "s:" opt; do
+while getopts "us:" opt; do
     case "$opt" in
+        u) UNINSTALL=1 ;;
         s) SERIAL="$OPTARG" ;;
-        *) echo "usage: $0 [-s SERIAL] [APK]" >&2; exit 2 ;;
+        *) echo "usage: $0 [-u] [-s SERIAL] [APK]" >&2; exit 2 ;;
     esac
 done
 shift $((OPTIND - 1))
@@ -36,6 +39,7 @@ done
 [ "$booted" = "1" ] || fail "boot"
 
 [ -f "$APK" ] || fail "apk missing: $APK"
+[ -z "$UNINSTALL" ] || "${ADB[@]}" uninstall "$PKG" >/dev/null 2>&1 || true
 install_output="$("${ADB[@]}" install -r "$APK" 2>&1)" || fail "install"
 grep -q "Success" <<<"$install_output" || fail "install"
 

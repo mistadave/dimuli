@@ -8,7 +8,14 @@ export global Backend {
     in property <string> busy-text;
     in property <string> message-text;
     in property <MessageStyle> message-style: MessageStyle.notice;
-    in property <bool> confirm-back-visible;
+    // The "new collage?" dialog of the start screen is open.
+    in property <bool> confirm-new-collage-visible;
+    // A collage is retained: the start screen offers to resume or discard it.
+    in property <bool> has-collage;
+    // The retained selection as thumbnails in cell order (start screen only).
+    in property <[image]> selection;
+    // At least one more image fits into the retained selection.
+    in property <bool> can-add-images;
     in property <bool> confirm-share-visible;
     in property <string> app-version;
     // SPDX identifier of the app's own license (from Cargo.toml).
@@ -51,8 +58,14 @@ export global Backend {
     callback settings-requested();
     callback about-requested();
     callback back-requested();
-    callback back-confirmed();
-    callback back-cancelled();
+    callback new-collage-confirmed();
+    callback new-collage-cancelled();
+    // Start screen: ask whether to discard the retained collage.
+    callback new-collage-requested();
+    // Start screen: return to the retained collage in the editor.
+    callback edit-collage-requested();
+    // Index in the cell order of the selection overview (start screen)
+    callback remove-image(int);
     callback save-requested();
     callback share-requested();
     // The share dialog ("also save to the gallery?"): dismissed, or one of its two answers.

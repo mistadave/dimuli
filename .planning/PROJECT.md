@@ -30,6 +30,7 @@ A user can turn a handful of photos into one well-arranged collage image and get
 - [x] CLAUDE.md documents the `cargo ndk` + Gradle flow instead of `cargo-apk` — Phase 7 (ENV-03)
 - [x] More than 9 images (cap 36) via a grid generator in `templates` (goal: no fixed limit) — Phase 8 (MANY-01..03); committed follow-up beyond the v1 success metric
 - [ ] Filters and adjustments for the whole collage: 8 presets with intensity, 9 sliders including an image-relative clarity, live preview off the UI thread, before/after by press-and-hold, export equal to the preview, not persisted — Phase 9 (FILT-01..06)
+- [ ] Review follow-ups and release prep: signed and minified release build with the key outside the repository, filter back to "Original" when all sliders are neutral, clean exit on JNI bridge failure, editing the picked selection (Zurück keeps it, add, remove, "Neue Collage"), padded and stacking dialog buttons — Phase 10 (REL-01..03, FILT-07, ANDR-09, SEL-01..06, POLI-03)
 
 ### Out of Scope
 
@@ -38,6 +39,7 @@ A user can turn a handful of photos into one well-arranged collage image and get
 - Persistence / saving and reopening projects — no storage format or migration in v1; the collage lives only during the session
 - Undo/redo — not needed for v1; architecture allows it later as a stack of `Collage` clones in the controller
 - Text and stickers — outside the collage scope (filters moved into scope with Phase 9)
+- Screen reader support (TalkBack) — deferred until Slint's Android backend exposes accessibility (Phase 10, D-01)
 - Free-form arrangement — v1 uses template layouts with movable dividers
 - Translations — UI is German only; texts are prepared for `@tr("...")`
 - Android versions below 13 (minSdk 33) — system Photo Picker (`ACTION_PICK_IMAGES`), MediaStore without storage permission, `FileProvider` sharing and `OnBackInvokedCallback` are available everywhere; no fallbacks needed
@@ -92,4 +94,4 @@ No ADR-locked decisions exist (no ADRs were ingested). The table below records n
 | Slint under Royalty-free License 2.0 with `AboutSlint` on start screen | License condition | ✓ Good (attribution in place) |
 
 ---
-*Last updated: 2026-11-17 after Phase 9 planning (filters in scope)*
+*Last updated: 2026-12-13 after Phase 10 planning*

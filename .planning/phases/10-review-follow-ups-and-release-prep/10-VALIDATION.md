@@ -65,7 +65,6 @@ created: "2026-12-13"
 | 10-10-02 | 10 | 6 | SEL-01..05, REL-02 | T-10-27 | 14 bridge members survive R8 | emulator + release | `android/scripts/check-apk.sh android/app/build/outputs/apk/release/app-release.apk`; dex and release logcat gates | ✅ | ⬜ pending |
 | 10-11-01 | 11 | 7 | all twelve IDs | T-10-28, T-10-SC | review checklist; no new dependency | review + full gates | full suite + Android lint + `scripts/update-licenses.sh --check` + check-apk + smoke | ✅ | ⬜ pending |
 | 10-11-02 | 11 | 7 | all twelve IDs | T-10-29 | — | docs gate | `grep -c 'forgetPicked' docs/ARCHITECTURE.md` | ✅ | ⬜ pending |
-| 10-12-02 | 12 | 8 | REL-01, REL-02 | T-10-30, T-10-31 | owner key outside the repository, never read | release | apksigner/check-apk/smoke gates on p10-12-owner-key.txt (or postponement) | ✅ | ⬜ pending |
 | 10-13-01 | 13 | 9 | all twelve IDs | T-10-33, T-10-34 | phone only gets smoke.sh | kit gates | `grep -q 'SMOKE OK emulator-5554' android/build/smoke/p10-13-smoke-5554.txt` | ✅ | ⬜ pending |
 | 10-13-02 | 13 | 9 | all twelve IDs | — | — | manual (owner) | — | n/a | ⬜ pending |
 
@@ -90,7 +89,7 @@ created: "2026-12-13"
 |----------|-------------|------------|-------------------|
 | Confirm dialog side by side when wide, stacked at 320 px, labels padded | POLI-03 | Rendered layout at a resized window; no headless Slint render test | 10-02 Task 2 human-check; 10-10 share-dialog screenshot; owner step 3 in 10-13 |
 | Start-screen overview wraps and scrolls, buttons stay visible; finger use of the remove badge | SEL-02, SEL-03 | Layout and touch feel | 10-09 Task 2 human-check; 10-10 screenshots; owner step 4 in 10-13 |
-| Owner creates the upload key and signing data | REL-01 | Secrets belong to the owner only | 10-12 Task 1 (checkpoint:human-action) |
+| Owner creates the upload key and signing data | REL-01 | Secrets belong to the owner only | Phase 11, 11-01 Task 1 (checkpoint:human-action) |
 | TalkBack reads labels | (A11Y-01, deferred) | Not possible with Slint 1.18/1.19 on Android (D-01) | Not tested in this phase |
 
 ---

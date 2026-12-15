@@ -2,6 +2,8 @@ import { Theme } from "theme.slint";
 import { AppButton } from "app-button.slint";
 
 // A modal question with two buttons: the left one (`cancelled`) and the primary right one (`confirmed`).
+// The buttons sit side by side, right-aligned; when they do not fit the inner width they stack full-width
+// with the primary action on top.
 // A tap on the scrim outside the dialog sends `dismissed`; callers that do not want that leave it unhandled.
 export component ConfirmDialog inherits Rectangle {
     in property <bool> shown;
@@ -46,20 +48,29 @@ export component ConfirmDialog inherits Rectangle {
                 font-size: Theme.font-m;
                 color: Theme.on-surface-muted;
             }
-            HorizontalLayout {
-                spacing: Theme.spacing-s;
-                alignment: end;
-                AppButton {
-                    compact: true;
+            buttons := Rectangle {
+                // Side by side only while both labels fit; otherwise full-width, primary action on top.
+                property <bool> stacked: cancel.preferred-width + Theme.spacing-s + confirm.preferred-width > self.width;
+                height: self.stacked ? 2 * Theme.touch-target + Theme.spacing-s : Theme.touch-target;
+
+                cancel := AppButton {
                     text: root.cancel-text;
+                    x: buttons.stacked ? 0 : confirm.x - Theme.spacing-s - self.width;
+                    y: buttons.stacked ? Theme.touch-target + Theme.spacing-s : 0;
+                    width: buttons.stacked ? parent.width : self.preferred-width;
+                    height: Theme.touch-target;
                     clicked => {
                         root.cancelled();
                     }
                 }
-                AppButton {
-                    compact: true;
+
+                confirm := AppButton {
                     text: root.confirm-text;
                     primary: true;
+                    x: buttons.stacked ? 0 : parent.width - self.width;
+                    y: 0;
+                    width: buttons.stacked ? parent.width : self.preferred-width;
+                    height: Theme.touch-target;
                     clicked => {
                         root.confirmed();
                     }
