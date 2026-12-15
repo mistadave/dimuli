@@ -26,7 +26,7 @@ pub use filter::{
 };
 pub use geometry::{Rect, Size, Vec2};
 pub use layout::{CellId, Divider, DividerId, LayoutNode, MIN_CELL_SIZE, SplitDir};
-pub use render::{EXPORT_LONG_EDGE, ExportOptions, ImageSource, render};
+pub use render::{EXPORT_LONG_EDGE, ExportOptions, ImageSource, render, render_preview};
 pub use templates::{Template, templates_for};
 
 /// Maximum number of images in one collage, a 6x6 grid. The 36-image templates also include

@@ -62,6 +62,24 @@ pub fn render(
     encode_jpeg(&canvas, opts.jpeg_quality)
 }
 
+/// Renders an auto-collage mini preview as RGBA pixels through the export composition.
+///
+/// To match the editor, use the first template for the image count and the user's aspect and
+/// style. The long edge in pixels uses the export's clamp. Missing or unreadable sources
+/// return an error if their cell needs to be rendered.
+pub fn render_preview(
+    collage: &Collage,
+    sources: &[ImageSource],
+    long_edge: u32,
+) -> Result<RgbaImage, CoreError> {
+    let options = ExportOptions {
+        long_edge,
+        ..ExportOptions::default()
+    };
+    let canvas = compose(collage, sources, options)?;
+    Ok(DynamicImage::ImageRgb8(canvas).into_rgba8())
+}
+
 /// Pixel size of the export: the long edge is `long_edge` (sanitized), the other follows the aspect ratio.
 fn output_size(collage: &Collage, long_edge: u32) -> (u32, u32) {
     let long = long_edge.clamp(1, MAX_EXPORT_LONG_EDGE);
@@ -665,6 +683,83 @@ mod tests {
         assert_eq!(bytes.get(..2), Some(&[0xFF, 0xD8][..]));
         let jpeg = image::load_from_memory(&bytes).unwrap();
         assert_eq!((jpeg.width(), jpeg.height()), (48, 60));
+    }
+
+    #[test]
+    fn render_preview_draws_each_thumbnail_into_its_cell() {
+        let dir = temp_dir("preview-colors");
+        let (mut collage, sources) = setup(&dir, &[solid(32, 16, RED), solid(32, 16, BLUE)]);
+        collage.set_aspect(AspectRatio::Square);
+        collage.set_style(style(0.0, 0.0, 0.0));
+        let preview = render_preview(&collage, &sources, 64).unwrap();
+        assert_eq!(preview.dimensions(), (64, 64));
+        assert_eq!(collage.placements().len(), 2);
+        for cell in collage.placements() {
+            let x = ((cell.rect.x + cell.rect.width / 2.0) * 64.0) as u32;
+            let y = ((cell.rect.y + cell.rect.height / 2.0) * 64.0) as u32;
+            let [r, g, b] = [RED, BLUE][cell.image.0 as usize];
+            assert_eq!(preview.get_pixel(x, y).0, [r, g, b, 255]);
+        }
+    }
+
+    #[test]
+    fn render_preview_equals_the_export_composition() {
+        let dir = temp_dir("preview-equality");
+        let (collage, sources) = setup(&dir, &[solid(32, 16, RED), solid(32, 16, BLUE)]);
+        let expected =
+            DynamicImage::ImageRgb8(compose(&collage, &sources, opts(48)).unwrap()).into_rgba8();
+        assert_eq!(render_preview(&collage, &sources, 48).unwrap(), expected);
+    }
+
+    #[test]
+    fn render_preview_follows_the_long_edge_clamp() {
+        let dir = temp_dir("preview-size");
+        let (mut collage, sources) = setup(&dir, &[solid(32, 16, RED)]);
+        collage.set_aspect(AspectRatio::Portrait4x5);
+        let preview = render_preview(&collage, &sources, 48).unwrap();
+        assert_eq!(preview.dimensions(), (38, 48));
+        let preview = render_preview(&collage, &sources, 0).unwrap();
+        assert_eq!(preview.dimensions(), (1, 1));
+    }
+
+    #[test]
+    fn render_preview_reports_a_missing_thumbnail() {
+        let dir = temp_dir("preview-missing");
+        let (collage, sources) = single(dir.join("does-not-exist.png"), 32, 16);
+        let error = render_preview(&collage, &sources, 48).unwrap_err();
+        assert!(matches!(error, CoreError::ImageDecode { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn export_has_no_exif_marker() {
+        let dir = temp_dir("export-gps");
+        let original = encode_jpeg(&solid(32, 16, RED), 95).unwrap();
+        // Little-endian TIFF: IFD0 points at a GPS IFD containing latitude reference and latitude.
+        let exif = [
+            b"Exif\0\0".as_slice(),
+            &[b'I', b'I', 42, 0, 8, 0, 0, 0],
+            &[1, 0, 0x25, 0x88, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0],
+            &[2, 0, 1, 0, 2, 0, 2, 0, 0, 0, b'N', 0, 0, 0],
+            &[2, 0, 5, 0, 3, 0, 0, 0, 56, 0, 0, 0, 0, 0, 0, 0],
+            &[
+                47, 0, 0, 0, 1, 0, 0, 0, 22, 0, 0, 0, 1, 0, 0, 0, 36, 0, 0, 0, 1, 0, 0, 0,
+            ],
+        ]
+        .concat();
+        let segment_size = u16::try_from(exif.len() + 2).unwrap().to_be_bytes();
+        let tagged = [
+            &original[..2],
+            &[0xff, 0xe1],
+            &segment_size,
+            &exif,
+            &original[2..],
+        ]
+        .concat();
+        let path = dir.join("with-gps.jpg");
+        std::fs::write(&path, tagged).unwrap();
+        let (collage, sources) = single(path, 32, 16);
+        let exported = render(&collage, &sources, opts(48)).unwrap();
+        assert!(!exported.windows(6).any(|window| window == b"Exif\0\0"));
     }
 
     #[test]
