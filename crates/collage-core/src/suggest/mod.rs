@@ -5,6 +5,7 @@ use std::sync::Arc;
 mod date;
 #[cfg(test)]
 mod fixtures;
+pub mod geo;
 mod select;
 mod time;
 
