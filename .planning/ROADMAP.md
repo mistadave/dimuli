@@ -257,10 +257,19 @@ Plans:
 
 ### Phase 10.1: Auto-Collage (INSERTED)
 
-**Goal:** dimuli suggests collages from the device gallery: 2-3 automatic suggestions on the start screen as mini previews, more through a criteria catalogue (17 criteria K1-K17: day, event, place, on this day, trip, revisits, weekend, month/season/year, holidays, mountains, golden hour, favourites, album, selfies, colour theme/black-and-white, same orientation, group photos/landscapes). Gallery access only after an explainer screen and the system dialog; GPS only after a separate second consent; everything stays on the device. Spec: docs/AUTO_COLLAGE_PLAN.md (subtasks A1-A10).
-**Requirements**: TBD (derive from docs/AUTO_COLLAGE_PLAN.md during planning)
+**Goal:** dimuli suggests collages from the device gallery: 2-3 automatic suggestions on the start screen as mini previews, more through a criteria catalogue (17 criteria K1-K17: day, event, place, on this day, trip, revisits, weekend, month/season/year, holidays, mountains, golden hour, favourites, album, selfies, colour theme/black-and-white, same orientation, group photos/landscapes). Gallery access only after an explainer screen and the system dialog; GPS only after a separate second consent; everything stays on the device. Spec: docs/AUTO_COLLAGE_PLAN.md (subtasks A1-A10) (docs/PLAN.md milestone 14).
+**Requirements**: CONS-01, CONS-02, CONS-03, CONS-04, CONS-05, AUTO-01, AUTO-02, AUTO-03, AUTO-04, AUTO-05, AUTO-06, AUTO-07, AUTO-08, AUTO-09, AUTO-10, AUTO-11
+**Decisions:** O1 decided by the owner (D-20: one variant, exactly three media permissions); O2-O5 accepted defaults (D-21..D-24); research questions 2-5 answered in 10.1-06 (D-25..D-28)
+
+**Success Criteria** (what must be TRUE):
+1. Without gallery access the app works as before and the start screen offers a suggestion card; every photo or location request is preceded by the own explainer screen, "Nicht jetzt" and back never open a system dialog, and the rationale and "permanently denied" (app settings) variants work
+2. After photo access is granted, time-based suggestions appear as mini previews: 2-3 on the start screen, the rest in a catalogue of all 17 criteria with a grid per criterion; tapping one opens it in the editor exactly like a pick (after "Neue Collage" if a collage is retained)
+3. GPS is read only after the separate in-app consent; "Nein danke" yields no GPS values and no location criteria; turning location off drops location suggestions at once; turning suggestions off stops the scan and clears `cacheDir/suggest/`
+4. The APK declares exactly `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED` and `ACCESS_MEDIA_LOCATION` (`check-apk.sh`), and the permission matrix (grant, deny, deny permanently, partial, revoke while running) passes on API 33/36/37
+5. With 3000 EXIF test photos with GPS on the emulator the first suggestions appear in < 2 s, the full scan ends in < 30 s, `VmHWM` stays < 400 MB and no ANR occurs; `cargo run -p dimuli-app -- --gallery <dir>` shows suggestions on the desktop
+6. Every criterion K1-K17 and the shared rules have host tests (positive, threshold just missed, missing data); `cargo test --workspace`, clippy and fmt are green; the owner accepted the feature on desktop and Android
+
 **Depends on:** Phase 10
-**Open decisions:** O1 Play-Store flavor split (READ_MEDIA_IMAGES policy), O2-O5 (see spec)
 **Plans:** 24 plans
 
 Plans:

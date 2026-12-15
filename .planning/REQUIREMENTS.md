@@ -95,7 +95,7 @@ From the full code review of 2026-12-12 and the store preparation (10-CONTEXT.md
 ### Release Build
 
 - [ ] **REL-01**: A `release` build type is signed with a key kept outside the repository; path, alias and passwords come from the git-ignored `android/keystore.properties` or the environment variables `DIMULI_STORE_FILE`, `DIMULI_STORE_PASSWORD`, `DIMULI_KEY_ALIAS`, `DIMULI_KEY_PASSWORD`; without complete signing data `assembleRelease`/`bundleRelease` stop before the Rust build with a message that names both options and no secret value; nothing secret is committed or printed (D-02).
-- [ ] **REL-02**: The release build runs R8 code and resource shrinking with keep rules for every `MainActivity` member that Rust calls or registers by name, is not debuggable, and the release APK passes `android/scripts/check-apk.sh` (16 KB alignment, no permissions, SDK levels) and the smoke test (D-03, D-04).
+- [ ] **REL-02**: The release build runs R8 code and resource shrinking with keep rules for every `MainActivity` member that Rust calls or registers by name, is not debuggable, and the release APK passes `android/scripts/check-apk.sh` (16 KB alignment, exactly the media permissions of CONS-05, SDK levels) and the smoke test (D-03, D-04).
 - [ ] **REL-03**: The Gradle task `buildRust` declares the Rust sources, Cargo files and ABI list as inputs and `src/main/jniLibs` as output, so an unchanged second build reports it UP-TO-DATE and a new or changed file under `crates/` reruns it; the Rust library is built in release mode for both build types (D-04).
 
 ### Review Follow-ups
@@ -112,6 +112,35 @@ From the full code review of 2026-12-12 and the store preparation (10-CONTEXT.md
 - [ ] **SEL-04**: When the image count changes, aspect, style, filter (choice, intensity, sliders) and the framing of every kept image stay; the template is re-chosen for the new count and dividers start fresh (D-08).
 - [ ] **SEL-05**: "Neue Collage" on the start screen asks for confirmation and then discards the selection, the collage, the filter and all cache copies and shows the empty start screen; system back on the start screen still closes the app, also with a retained selection (D-08a, D-11, D-14).
 - [ ] **SEL-06**: The "collage open" lifecycle flag is true whenever a collage is retained (also on the start screen), so the existing restart notice appears after the system killed the process (D-14).
+
+## Post-v1 Requirements (committed, Phase 10.1)
+
+Auto-collage from the device gallery follows `docs/AUTO_COLLAGE_PLAN.md` and `10.1-CONTEXT.md` and extends beyond the v1 success metric.
+
+### Consent and Permissions
+
+- [ ] **CONS-01**: Gallery access is opt-in and never requested at app start; every photo or location request is preceded by dimuli's own `PermissionExplainer` screen (what for, what is read, what does not happen; German texts verbatim from `docs/AUTO_COLLAGE_PLAN.md`); the system dialog opens only after "Weiter"; "Nicht jetzt" and back never open a system dialog; the rationale variant and the "permanently denied" variant (button opens the Android app settings) exist (D-01, D-02).
+- [ ] **CONS-02**: The access state `Unknown | Granted | Partial | Denied | DeniedPermanently` is derived live from the `READ_MEDIA_IMAGES` / `READ_MEDIA_VISUAL_USER_SELECTED` grants (only a "requested once" marker is stored, never the grant) and re-checked on every `onResume`; `Partial` shows "Nur ausgewählte Fotos" with "Auswahl ändern"; losing access drops all gallery data (D-05).
+- [ ] **CONS-03**: GPS is a separate second consent, shown once right after photo access is granted and later only on request (catalogue, settings), persisted as `gallery_location = granted | declined | unasked` in `settings.txt` and kept by "Zurücksetzen"; only on `granted` does Kotlin call `MediaStore.setRequireOriginal` and read GPS tags; granting later reads GPS in a second pass; "Nein danke" leaves no GPS value in memory or log and no location criteria (D-03).
+- [ ] **CONS-04**: The settings screen has the persisted toggles "Vorschläge anzeigen" and "Ortsdaten nutzen" and the button "App-Berechtigungen öffnen"; location off drops all GPS values and location suggestions from memory at once; suggestions off stops the scan, clears `cacheDir/suggest/` and hides the suggestion section (D-04).
+- [ ] **CONS-05**: The manifest declares exactly `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED` and `ACCESS_MEDIA_LOCATION` (one variant, no flavors, no `INTERNET`); `android/scripts/check-apk.sh` fails for a missing or any additional permission (D-06, D-20).
+
+### Suggestion Engine (collage-core)
+
+- [ ] **AUTO-01**: `collage_core::suggest` is pure and host-tested: data model `PhotoInfo`, `Suggestion`, `Criterion`, `SuggestionTitle`, `SuggestParams` (all thresholds in `SuggestParams::default()`), `suggest(photos, today_local, params)`, local-date arithmetic without new crates, `easter_sunday`, haversine and 1 km grid clustering, `sun_elevation_deg` (NOAA approximation) and `color_stats` (D-12).
+- [ ] **AUTO-02**: Time-based criteria K1 (same day), K2 (event/period), K4 (on this day), K7 (weekend), K8 (month/season/year review), K9 (Swiss holidays), K12 (favourites), K13 (album/folder) and K16 (same orientation) follow the spec table, each with host tests for a positive case, a just-missed threshold and missing data (D-13, D-23).
+- [ ] **AUTO-03**: GPS criteria K3 (same place), K5 (trip), K6 (revisits), K10 (mountains) and K11 (golden hour) including the "Zuhause" rule; without GPS data none of them and no home (D-13).
+- [ ] **AUTO-04**: Image-analysis criteria K14 (selfies), K15 (colour theme / black-and-white) and K17 (group photos / landscapes) from face counts and `color_stats`; a criterion that tests badly on a real device is hidden from the catalogue through `SuggestParams` instead of being deleted (D-13).
+- [ ] **AUTO-05**: Shared rules: bursts (< 3 s) collapse to one photo (favourite before the middle one); each suggestion selects 4-9 photos (up to 12 for month and year review), favourites first, then spread over time, uniform orientation preferred; suggestions overlapping > 60 % (Jaccard) keep the higher score; the score combines recency (half-life 30 days), a "today" bonus, the favourite share and the capped group size; the start screen gets the best 2-3, at most one per criterion, only above a threshold; results are deterministic (D-14).
+- [ ] **AUTO-06**: `collage_core::render_preview(collage, sources, long_edge)` renders a mini preview (long edge <= 360 px) with the first template of `templates_for(n)` and the user's aspect and style, so it looks like the collage that opens in the editor (D-15).
+
+### Auto-Collage App and Android
+
+- [ ] **AUTO-07**: The `Platform` trait gains the gallery methods and events confirmed in 10.1-06 (D-17); the desktop implements them with `cargo run -p dimuli-app -- --gallery <dir>` (JPEG/PNG, file time, no GPS/faces/favourites, thumbnails made in Rust, access granted); the JNI batch decoding lives in `native_events.rs` and is host-tested (D-10, D-21).
+- [ ] **AUTO-08**: `AppState` keeps the gallery state, re-runs `suggest` in a short-lived background thread debounced to 300 ms after each batch (stale results dropped), renders mini previews one job at a time, visible ones first, at most 60 kept, and opens a suggestion through the same `ImagesPicked` path as a pick (after the "Neue Collage" confirmation when a collage is retained) (D-11, D-15, D-18).
+- [ ] **AUTO-09**: UI: without access the start screen shows the consent card; with access 2-3 suggestion cards (mini preview, title, "n Bilder", loading cards ("Platzhalter") while scanning) and "Mehr Vorschläge"; the catalogue lists all criteria with count (empty ones greyed at the bottom with a reason; location criteria show "Ortsdaten nicht erlaubt" with "Erlauben"); a criterion shows its suggestions as a grid, newest first; built and checked on the desktop first (D-16).
+- [ ] **AUTO-10**: Android: Kotlin requests the permissions with the framework APIs of the `NativeActivity`, re-checks on `onResume`, queries MediaStore (excluding `Pictures/dimuli`, screenshots and edges < 200 px), reads EXIF with the framework `ExifInterface`, writes 256 px thumbnails to `cacheDir/suggest/` (cleared on start), counts faces with `FaceDetector`, sends results to Rust in batches (MediaStore data first), cancels on `onStop`, and opens a suggestion through the existing picker copy path (D-07..D-11).
+- [ ] **AUTO-11**: Measured on the emulator with 3000 EXIF test photos with GPS: first suggestions < 2 s, full scan < 30 s, `VmHWM` < 400 MB, no ANR; the permission matrix passes on API 33/36/37; the face-based criteria are calibrated by the owner on a real device (D-19).
 
 ## v2 Requirements
 
@@ -142,7 +171,9 @@ Explicitly excluded. Documented to prevent scope creep.
 | Feature | Reason |
 |---------|--------|
 | Android versions below 13 | minSdk 33; the system Photo Picker (`ACTION_PICK_IMAGES`), MediaStore without permission, `FileProvider` and `OnBackInvokedCallback` are available everywhere, no fallbacks needed |
-| Storage permissions / extra manifest permissions | Not required at minSdk 33; guidelines forbid extra permissions without asking |
+| Storage permissions and manifest permissions beyond the three media permissions of CONS-05 | Saving and picking need none at minSdk 33; the media permissions exist only for the opt-in auto-collage (owner decision D-20, Phase 10.1); anything further only after asking |
+| Person recognition, content labels (beach, food), weather, place names | Need ML or network; dimuli has no INTERNET permission (Phase 10.1 deferred ideas, D-22) |
+| Persisting gallery analysis results | Decision 8 (no persistence); only if the D-19 measurement demands it (D-24) |
 | Native desktop file dialog (`rfd`) | Needs GTK3 or an xdg portal under WSL; CLI arguments are used instead |
 | Persistence in v1 | Collage lives only during the session; saves a storage format and migration (see PERS-01 in v2) |
 
@@ -208,13 +239,29 @@ Which phases cover which requirements. Phase N corresponds to `docs/PLAN.md` mil
 | SEL-05 | Phase 10 | Pending |
 | SEL-06 | Phase 10 | Pending |
 | POLI-03 | Phase 10 | Pending |
+| CONS-01 | Phase 10.1 | Pending |
+| CONS-02 | Phase 10.1 | Pending |
+| CONS-03 | Phase 10.1 | Pending |
+| CONS-04 | Phase 10.1 | Pending |
+| CONS-05 | Phase 10.1 | Pending |
+| AUTO-01 | Phase 10.1 | Pending |
+| AUTO-02 | Phase 10.1 | Pending |
+| AUTO-03 | Phase 10.1 | Pending |
+| AUTO-04 | Phase 10.1 | Pending |
+| AUTO-05 | Phase 10.1 | Pending |
+| AUTO-06 | Phase 10.1 | Pending |
+| AUTO-07 | Phase 10.1 | Pending |
+| AUTO-08 | Phase 10.1 | Pending |
+| AUTO-09 | Phase 10.1 | Pending |
+| AUTO-10 | Phase 10.1 | Pending |
+| AUTO-11 | Phase 10.1 | Pending |
 
 **Coverage:**
 - v1 requirements: 35 total (35 complete)
-- Post-v1 committed requirements: 21 total (9 complete, 12 pending)
-- Mapped to phases: 56 of 56
+- Post-v1 committed requirements: 37 total (9 complete, 28 pending)
+- Mapped to phases: 72 of 72
 - Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-11-13*
-*Last updated: 2026-12-13 after Phase 10 planning (REL, FILT-07, ANDR-09, SEL, POLI-03 added; A11Y-01 deferred)*
+*Last updated: 2026-12-15 after Phase 10.1 planning (CONS-01..05, AUTO-01..11 added)*

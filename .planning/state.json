@@ -55,9 +55,9 @@
     }
   ],
   "next": {
-    "command": "/gsd-progress --next",
+    "command": "$gsd-progress --next",
     "label": "Advance to the next step",
-    "reason": "Phase 10 of 12 · 72% · executing"
+    "reason": "Phase 11 of 12 · 63% · executing"
   },
-  "updated_at": "2026-12-15T14:38:48.354Z"
+  "updated_at": "2026-12-15T16:06:46.520Z"
 }

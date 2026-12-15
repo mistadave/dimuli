@@ -31,6 +31,7 @@ A user can turn a handful of photos into one well-arranged collage image and get
 - [x] More than 9 images (cap 36) via a grid generator in `templates` (goal: no fixed limit) — Phase 8 (MANY-01..03); committed follow-up beyond the v1 success metric
 - [ ] Filters and adjustments for the whole collage: 8 presets with intensity, 9 sliders including an image-relative clarity, live preview off the UI thread, before/after by press-and-hold, export equal to the preview, not persisted — Phase 9 (FILT-01..06)
 - [ ] Review follow-ups and release prep: signed and minified release build with the key outside the repository, filter back to "Original" when all sliders are neutral, clean exit on JNI bridge failure, editing the picked selection (Zurück keeps it, add, remove, "Neue Collage"), padded and stacking dialog buttons — Phase 10 (REL-01..03, FILT-07, ANDR-09, SEL-01..06, POLI-03)
+- [ ] Auto-collage: suggestions from the device gallery as mini previews (2-3 on the start screen, a catalogue of 17 criteria), opt-in photo access behind an explainer, GPS only after a second consent, everything on the device — Phase 10.1 (CONS-01..05, AUTO-01..11)
 
 ### Out of Scope
 
@@ -43,7 +44,7 @@ A user can turn a handful of photos into one well-arranged collage image and get
 - Free-form arrangement — v1 uses template layouts with movable dividers
 - Translations — UI is German only; texts are prepared for `@tr("...")`
 - Android versions below 13 (minSdk 33) — system Photo Picker (`ACTION_PICK_IMAGES`), MediaStore without storage permission, `FileProvider` sharing and `OnBackInvokedCallback` are available everywhere; no fallbacks needed
-- Storage permissions / extra manifest permissions — not required at minSdk 33
+- Storage permissions and manifest permissions beyond the three opt-in media permissions in CONS-05 — saving and picking need none at minSdk 33
 - Native desktop file dialog (`rfd`) — would need GTK3 or an xdg portal under WSL; desktop images are passed as CLI arguments instead
 
 ## Context
@@ -92,6 +93,7 @@ No ADR-locked decisions exist (no ADRs were ingested). The table below records n
 | Desktop image selection via CLI arguments, no file dialog | `rfd` needs GTK3 / xdg portal under WSL | ✓ Good |
 | Export as JPEG, quality 90, 3000 px long edge | Gallery- and share-compatible at reasonable file size | ✓ Good |
 | Slint under Royalty-free License 2.0 with `AboutSlint` on start screen | License condition | ✓ Good (attribution in place) |
+| One app variant with exactly three media permissions | Auto-collage is always included and uses opt-in gallery access | Play rejection risk accepted by the owner (2026-12-15, D-20) |
 
 ---
-*Last updated: 2026-12-13 after Phase 10 planning*
+*Last updated: 2026-12-15 after Phase 10.1 planning*
