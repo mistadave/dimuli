@@ -261,10 +261,62 @@ Plans:
 **Requirements**: TBD (derive from docs/AUTO_COLLAGE_PLAN.md during planning)
 **Depends on:** Phase 10
 **Open decisions:** O1 Play-Store flavor split (READ_MEDIA_IMAGES policy), O2-O5 (see spec)
-**Plans:** 0 plans
+**Plans:** 24 plans
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 10.1 to break down)
+**Wave 1**
+- [ ] 10.1-01-PLAN.md — Requirements CONS-01..05, AUTO-01..11 with traceability, Phase 10.1 requirements line and success criteria, permission wording per D-20 (REL-02, Out of Scope, CODING_GUIDELINES §5), PROJECT.md scope
+- [ ] 10.1-02-PLAN.md — Core: suggest data model (D-12), date helpers without crates, suggest() end to end with K1
+- [ ] 10.1-03-PLAN.md — Manifest with exactly three media permissions + exact-set check-apk gate (CONS-05); test-gallery generator and verified emulator push/index recipe
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 10.1-04-PLAN.md — Core: render_preview (D-15), haversine, 1 km grid clustering, NOAA sun elevation, color_stats
+- [ ] 10.1-05-PLAN.md — Kotlin GalleryScanner (MediaStore, EXIF, loadThumbnail, FaceDetector, batches) and the 3000-photo throughput spike
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 10.1-06-PLAN.md — Owner decisions Q2-Q5 with the spike numbers (checkpoint:decision): thumbnails/workers, Platform additions, holiday windows, date fallback -> D-25..D-28
+- [ ] 10.1-07-PLAN.md — Core: shared rules (burst collapse, 4-9/12 selection, orientation, score, Jaccard dedupe, start pick)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 10.1-08-PLAN.md — Core: K2 events, K4 on this day, K7 weekend, K8 month/season/year review
+- [ ] 10.1-09-PLAN.md — Platform trait gallery methods and events (D-26), desktop --gallery, Android JNI calls
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 10.1-10-PLAN.md — JNI batch decoder in native_events (D-28 date fallback, validation) and three natives
+- [ ] 10.1-11-PLAN.md — Gallery model: GalleryConsent in settings.txt (reset keeps it), classify_access, commands, GalleryState merge
+- [ ] 10.1-12-PLAN.md — Core: K9 Swiss holidays (D-27), K12 favourites, K13 albums, K16 orientation variants
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 10.1-13-PLAN.md — State: consent flow (explainer only path to a dialog), access lifecycle, toggles, new screens and back chain; controller commands
+- [ ] 10.1-14-PLAN.md — Core: K3 same place with "Zuhause", K5 trip, K6 revisits, K10 mountains, K11 golden hour
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 10.1-15-PLAN.md — Debounced background suggest with stale-result drop, colour analysis job, immediate removal of location suggestions
+- [ ] 10.1-16-PLAN.md — Core: K14 selfies, K15 colour theme/black-and-white, K17 group photos/landscapes
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 10.1-17-PLAN.md — Open a suggestion through the pick path (with "Neue Collage" confirmation); mini-preview queue (visible first, cap 60)
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [ ] 10.1-18-PLAN.md — UI: Backend gallery interface, start-screen suggestions with cards, consent card, partial hint, German titles (desktop first)
+
+**Wave 10** *(blocked on Wave 9 completion)*
+- [ ] 10.1-19-PLAN.md — UI: PermissionExplainer (all variants, spec texts), catalogue, criterion grid, settings switches (desktop)
+
+**Wave 11** *(blocked on Wave 10 completion)*
+- [ ] 10.1-20-PLAN.md — Android: Kotlin permission flow, onResume/onStop, scanner wired to natives, openPhotos, cancel; emulator end to end
+
+**Wave 12** *(blocked on Wave 11 completion)*
+- [ ] 10.1-21-PLAN.md — Emulator: D-19 measurement with 3000 photos, permission matrix API 33/36/37, ACCESS_MEDIA_LOCATION dialog observed
+
+**Wave 13** *(blocked on Wave 12 completion)*
+- [ ] 10.1-22-PLAN.md — Owner calibrates K14/K15/K17 on own photos (checkpoint:decision); defaults or hidden list applied
+
+**Wave 14** *(blocked on Wave 13 completion)*
+- [ ] 10.1-23-PLAN.md — Code review + critical fixes, full gates, docs (ARCHITECTURE, STORE_PLAN, PLAN, AUTO_COLLAGE_PLAN, CLAUDE.md commands)
+
+**Wave 15** *(blocked on Wave 14 completion)*
+- [ ] 10.1-24-PLAN.md — Owner check on desktop, phone or emulator; milestone 14 ticked
 
 ### Phase 11: Owner Upload Key
 
