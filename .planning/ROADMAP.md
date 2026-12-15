@@ -282,7 +282,7 @@ Plans:
 - [ ] 10.1-09-PLAN.md — Platform trait gallery methods and events (D-26), desktop --gallery, Android JNI calls
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 10.1-10-PLAN.md — JNI batch decoder in native_events (D-28 date fallback, validation) and three natives
+- [ ] 10.1-10-PLAN.md — JNI batch decoder in native_events (D-28 date fallback, validation) and three natives, registered in Rust and declared in Kotlin together (app still starts)
 - [ ] 10.1-11-PLAN.md — Gallery model: GalleryConsent in settings.txt (reset keeps it), classify_access, commands, GalleryState merge
 - [ ] 10.1-12-PLAN.md — Core: K9 Swiss holidays (D-27), K12 favourites, K13 albums, K16 orientation variants
 
