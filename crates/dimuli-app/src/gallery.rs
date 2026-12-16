@@ -69,6 +69,18 @@ pub(crate) fn today_from(now_ms: i64, offset_min: i16) -> Date {
     Date::from_days(local_day(now_ms, offset_min))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Permission {
+    Photos,
+    Location,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanKind {
+    Scan { with_location: bool },
+    Locations,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct GalleryState {
     pub(crate) access: GalleryAccess,
@@ -78,6 +90,8 @@ pub(crate) struct GalleryState {
     pub(crate) scanning: bool,
     pub(crate) scan_complete: bool,
     pub(crate) locations_read: bool,
+    pub(crate) pending: Option<ScanKind>,
+    pub(crate) awaiting_photo_answer: bool,
     location_allowed: bool,
 }
 

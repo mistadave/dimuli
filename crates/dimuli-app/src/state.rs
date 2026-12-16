@@ -3,6 +3,7 @@
 //! Only the controller owns and mutates an [`AppState`], always in the UI thread. All methods here are plain
 //! Rust without any window, so the behavior can be unit-tested.
 
+use collage_core::suggest::Criterion;
 use collage_core::{
     Adjustments, AspectRatio, CellId, CellTransform, Collage, CoreError, DividerId, ExportOptions,
     FilterSlider, ImageId, ImageMeta, ImageSource, MAX_IMAGES, Preset, Rgba, Size, Style, Template,
@@ -11,8 +12,12 @@ use collage_core::{
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::path::PathBuf;
 
+use crate::gallery::{
+    GalleryAccess, GalleryCommand, GalleryState, Permission, ScanKind, classify_access,
+};
 use crate::images::{ImageStore, LoadedImage, preview_max_edge, previews_over_budget};
-use crate::settings::{AppSettings, JPEG_QUALITY_PRESETS};
+use crate::platform::{AccessFacts, GalleryBatch};
+use crate::settings::{AppSettings, JPEG_QUALITY_PRESETS, LocationConsent};
 use crate::texts;
 use crate::view::{self, BACKGROUND_PRESETS, SwapHighlight};
 
@@ -30,6 +35,12 @@ pub(crate) enum Screen {
     Settings,
     /// Info screen with version and open-source licenses; reached from the settings screen.
     About,
+    /// Catalogue of gallery suggestions.
+    Catalog,
+    /// Gallery suggestions belonging to one criterion.
+    CatalogCriterion(Criterion),
+    /// In-app explanation before a system permission prompt.
+    Explain(Permission),
 }
 
 /// Severity of a [`Message`].
@@ -256,6 +267,8 @@ struct Ingested {
 /// Everything the UI shows.
 pub(crate) struct AppState {
     pub(crate) screen: Screen,
+    pub(crate) gallery: GalleryState,
+    explain_return: Screen,
     pub(crate) collage: Option<Collage>,
     pub(crate) images: ImageStore,
     /// `Some` while a background task runs; the overlay then blocks all input.
@@ -320,6 +333,8 @@ impl AppState {
     pub(crate) fn new() -> Self {
         Self {
             screen: Screen::Start,
+            gallery: GalleryState::default(),
+            explain_return: Screen::Start,
             collage: None,
             images: ImageStore::default(),
             busy: None,
@@ -1027,6 +1042,271 @@ impl AppState {
         self.show_error(texts::GENERIC_ERROR);
     }
 
+    /// Whether location metadata may be requested and retained right now.
+    pub(crate) fn location_allowed(&self) -> bool {
+        self.settings.gallery.location == LocationConsent::Granted && self.gallery.facts.location
+    }
+
+    pub(crate) fn gallery_access_changed(
+        &mut self,
+        facts: AccessFacts,
+        initial: bool,
+    ) -> Vec<GalleryCommand> {
+        let previous = self.gallery.access;
+        let allowed_before = self.location_allowed();
+        let access = classify_access(facts, self.settings.gallery.photos_asked);
+        self.gallery.facts = facts;
+        self.gallery.access = access;
+        let answered = !initial && std::mem::take(&mut self.gallery.awaiting_photo_answer);
+        let allowed = self.location_allowed();
+        if !allowed && allowed_before {
+            self.gallery.drop_locations();
+        }
+        if !access.readable() {
+            if previous.readable() || self.gallery.scanning || !self.gallery.photos.is_empty() {
+                self.gallery.clear();
+                return vec![GalleryCommand::CancelScan];
+            }
+            return Vec::new();
+        }
+        if answered
+            && !previous.readable()
+            && self.settings.gallery.suggestions
+            && self.settings.gallery.location == LocationConsent::Unasked
+        {
+            self.open_explainer(Permission::Location);
+        }
+        if !self.settings.gallery.suggestions {
+            return Vec::new();
+        }
+
+        let readable_scope_changed = previous.readable() && previous != access;
+        if readable_scope_changed {
+            self.gallery.clear();
+        } else if self.gallery.scanning {
+            // Existing photo-only work can finish while a location request is outstanding.
+            if allowed_before
+                && !allowed
+                && matches!(
+                    self.gallery.pending,
+                    Some(
+                        ScanKind::Scan {
+                            with_location: true
+                        } | ScanKind::Locations
+                    )
+                )
+            {
+                return self.start_gallery_scan();
+            }
+            return Vec::new();
+        }
+        if !self.gallery.scan_complete || access == GalleryAccess::Partial {
+            if access == GalleryAccess::Partial {
+                self.gallery.clear();
+            }
+            return self.start_gallery_scan();
+        }
+        if allowed && !self.gallery.locations_read {
+            return self.start_location_read();
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn gallery_batch(&mut self, batch: GalleryBatch) {
+        if self.settings.gallery.suggestions && self.gallery.access.readable() {
+            let allowed = self.location_allowed();
+            self.gallery.merge(batch, allowed);
+        }
+    }
+
+    pub(crate) fn gallery_scan_done(&mut self, complete: bool) -> Vec<GalleryCommand> {
+        let Some(kind) = self.gallery.pending.take() else {
+            return Vec::new();
+        };
+        self.gallery.scanning = false;
+        let allowed = self.location_allowed();
+        match kind {
+            ScanKind::Scan { with_location } => {
+                self.gallery.scan_complete = complete;
+                if complete && allowed {
+                    if with_location {
+                        self.gallery.locations_read = true;
+                    } else if !self.gallery.locations_read {
+                        return self.start_location_read();
+                    }
+                }
+            }
+            ScanKind::Locations => self.gallery.locations_read = complete && allowed,
+        }
+        Vec::new()
+    }
+
+    fn start_gallery_scan(&mut self) -> Vec<GalleryCommand> {
+        let with_location = self.location_allowed();
+        self.gallery.scanning = true;
+        self.gallery.scan_complete = false;
+        self.gallery.pending = Some(ScanKind::Scan { with_location });
+        vec![GalleryCommand::Scan { with_location }]
+    }
+
+    fn start_location_read(&mut self) -> Vec<GalleryCommand> {
+        self.gallery.scanning = true;
+        self.gallery.pending = Some(ScanKind::Locations);
+        vec![GalleryCommand::ReadLocations]
+    }
+
+    fn gallery_can_navigate(&self) -> bool {
+        self.busy.is_none()
+            && !self.confirm_new_collage
+            && !self.confirm_share
+            && self.color_picker.is_none()
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Catalogue callbacks are wired in the gallery UI plan"
+    )]
+    pub(crate) fn open_catalog(&mut self) -> bool {
+        if self.screen != Screen::Start || !self.gallery_can_navigate() {
+            return false;
+        }
+        self.screen = Screen::Catalog;
+        true
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Catalogue callbacks are wired in the gallery UI plan"
+    )]
+    pub(crate) fn open_criterion(&mut self, criterion: Criterion) -> bool {
+        if self.screen != Screen::Catalog || !self.gallery_can_navigate() {
+            return false;
+        }
+        self.screen = Screen::CatalogCriterion(criterion);
+        true
+    }
+
+    pub(crate) fn open_explainer(&mut self, permission: Permission) -> bool {
+        if !matches!(
+            self.screen,
+            Screen::Start | Screen::Catalog | Screen::Settings
+        ) || !self.gallery_can_navigate()
+        {
+            return false;
+        }
+        self.explain_return = self.screen;
+        self.screen = Screen::Explain(permission);
+        true
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Permission callbacks are wired in the gallery UI plan"
+    )]
+    pub(crate) fn explainer_continue(&mut self) -> Vec<GalleryCommand> {
+        let Screen::Explain(permission) = self.screen else {
+            return Vec::new();
+        };
+        self.screen = self.explain_return;
+        match permission {
+            Permission::Photos => {
+                if !self.settings.gallery.photos_asked {
+                    self.settings.gallery.photos_asked = true;
+                    self.settings_unsaved = true;
+                }
+                self.gallery.awaiting_photo_answer = true;
+                if self.gallery.access == GalleryAccess::DeniedPermanently {
+                    vec![GalleryCommand::OpenAppSettings]
+                } else {
+                    vec![GalleryCommand::RequestPhotos]
+                }
+            }
+            Permission::Location => {
+                self.set_location_consent(LocationConsent::Granted);
+                vec![GalleryCommand::RequestLocation]
+            }
+        }
+    }
+
+    pub(crate) fn explainer_dismiss(&mut self) {
+        let Screen::Explain(permission) = self.screen else {
+            return;
+        };
+        self.screen = self.explain_return;
+        if permission == Permission::Location {
+            self.set_location_consent(LocationConsent::Declined);
+            self.gallery.drop_locations();
+        }
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Start-screen card callbacks are wired in the gallery UI plan"
+    )]
+    pub(crate) fn dismiss_gallery_card(&mut self) -> Vec<GalleryCommand> {
+        self.set_suggestions_enabled(false)
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Gallery settings callbacks are wired in the gallery UI plan"
+    )]
+    pub(crate) fn set_suggestions_enabled(&mut self, on: bool) -> Vec<GalleryCommand> {
+        if self.settings.gallery.suggestions == on {
+            return Vec::new();
+        }
+        self.settings.gallery.suggestions = on;
+        self.settings_unsaved = true;
+        if !on {
+            self.gallery.clear();
+            return vec![GalleryCommand::CancelScan];
+        }
+        if self.gallery.access.readable() {
+            return self.start_gallery_scan();
+        }
+        Vec::new()
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Gallery settings callbacks are wired in the gallery UI plan"
+    )]
+    pub(crate) fn set_location_enabled(&mut self, on: bool) -> Vec<GalleryCommand> {
+        if on {
+            if !self.location_allowed() {
+                self.open_explainer(Permission::Location);
+            }
+            return Vec::new();
+        }
+        let was_allowed = self.location_allowed();
+        self.set_location_consent(LocationConsent::Declined);
+        self.gallery.drop_locations();
+        if was_allowed && self.settings.gallery.suggestions && self.gallery.access.readable() {
+            // Replacing the scan halts any in-flight location or preview reads at the platform.
+            return self.start_gallery_scan();
+        }
+        Vec::new()
+    }
+
+    fn set_location_consent(&mut self, consent: LocationConsent) {
+        if self.settings.gallery.location != consent {
+            self.settings.gallery.location = consent;
+            self.settings_unsaved = true;
+        }
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Gallery settings callbacks are wired in the gallery UI plan"
+    )]
+    pub(crate) fn open_permission_settings(&mut self) -> Vec<GalleryCommand> {
+        if self.screen == Screen::Settings && self.gallery_can_navigate() {
+            vec![GalleryCommand::OpenAppSettings]
+        } else {
+            Vec::new()
+        }
+    }
+
     // --- navigation ---
 
     /// Opens the settings screen. Only from the start screen while nothing is busy; `false` (nothing changed)
@@ -1070,6 +1350,15 @@ impl AppState {
             self.screen = Screen::Settings;
             BackOutcome::Handled
         } else if self.screen == Screen::Settings {
+            self.screen = Screen::Start;
+            BackOutcome::Handled
+        } else if matches!(self.screen, Screen::Explain(_)) {
+            self.explainer_dismiss();
+            BackOutcome::Handled
+        } else if matches!(self.screen, Screen::CatalogCriterion(_)) {
+            self.screen = Screen::Catalog;
+            BackOutcome::Handled
+        } else if self.screen == Screen::Catalog {
             self.screen = Screen::Start;
             BackOutcome::Handled
         } else if self.screen == Screen::Editor {
@@ -1890,6 +2179,272 @@ mod tests {
     use super::*;
     use collage_core::collage::MAX_SPACING;
     use slint::{Rgba8Pixel, SharedPixelBuffer};
+
+    fn readable_gallery(location: bool) -> AccessFacts {
+        AccessFacts {
+            images: true,
+            location,
+            ..AccessFacts::default()
+        }
+    }
+
+    #[test]
+    fn gallery_access_granted_starts_one_scan() {
+        let mut s = AppState::new();
+        assert_eq!(
+            s.gallery_access_changed(readable_gallery(false), true),
+            [GalleryCommand::Scan {
+                with_location: false
+            }]
+        );
+        assert!(
+            s.gallery_access_changed(readable_gallery(false), false)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn gallery_scan_uses_location_only_with_both_consents() {
+        for (consent, location, expected) in [
+            (LocationConsent::Granted, true, true),
+            (LocationConsent::Granted, false, false),
+            (LocationConsent::Declined, true, false),
+            (LocationConsent::Unasked, true, false),
+        ] {
+            let mut s = AppState::new();
+            s.settings.gallery.location = consent;
+            assert_eq!(
+                s.gallery_access_changed(readable_gallery(location), true),
+                [GalleryCommand::Scan {
+                    with_location: expected
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn gallery_scan_done_follows_with_locations_only_after_success() {
+        for complete in [false, true] {
+            let mut s = AppState::new();
+            s.settings.gallery.location = LocationConsent::Granted;
+            s.gallery_access_changed(readable_gallery(false), true);
+            assert!(
+                s.gallery_access_changed(readable_gallery(true), false)
+                    .is_empty()
+            );
+            let commands = s.gallery_scan_done(complete);
+            assert_eq!(
+                commands,
+                if complete {
+                    vec![GalleryCommand::ReadLocations]
+                } else {
+                    vec![]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn gallery_revoke_clears_data_and_ignores_late_batches() {
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        let batch = GalleryBatch {
+            kind: crate::platform::BatchKind::Base,
+            photos: vec![crate::platform::PhotoRecord {
+                id: 1,
+                taken_utc_ms: Some(42),
+                size: Some((640, 480)),
+                ..Default::default()
+            }],
+        };
+        s.gallery_batch(batch.clone());
+        assert_eq!(s.gallery.photos.len(), 1);
+        assert_eq!(
+            s.gallery_access_changed(AccessFacts::default(), false),
+            [GalleryCommand::CancelScan]
+        );
+        s.gallery_batch(batch);
+        assert!(s.gallery.photos.is_empty());
+    }
+
+    #[test]
+    fn gallery_partial_rescans_when_idle() {
+        let mut s = AppState::new();
+        let partial = AccessFacts {
+            selected: true,
+            ..AccessFacts::default()
+        };
+        assert_eq!(
+            s.gallery_access_changed(partial, true),
+            [GalleryCommand::Scan {
+                with_location: false
+            }]
+        );
+        assert!(s.gallery_access_changed(partial, false).is_empty());
+        assert!(s.gallery_scan_done(true).is_empty());
+        assert_eq!(
+            s.gallery_access_changed(partial, false),
+            [GalleryCommand::Scan {
+                with_location: false
+            }]
+        );
+    }
+
+    #[test]
+    fn gallery_batches_only_keep_gps_with_live_consent() {
+        let mut s = AppState::new();
+        s.settings.gallery.location = LocationConsent::Declined;
+        s.gallery_access_changed(readable_gallery(true), true);
+        s.gallery_batch(GalleryBatch {
+            kind: crate::platform::BatchKind::Base,
+            photos: vec![crate::platform::PhotoRecord {
+                id: 1,
+                taken_utc_ms: Some(42),
+                size: Some((640, 480)),
+                ..Default::default()
+            }],
+        });
+        let record = crate::platform::PhotoRecord {
+            id: 1,
+            gps: Some(collage_core::suggest::GeoPoint {
+                lat: 47.0,
+                lon: 8.0,
+            }),
+            ..Default::default()
+        };
+        s.gallery_batch(GalleryBatch {
+            kind: crate::platform::BatchKind::Locations,
+            photos: vec![record.clone()],
+        });
+        assert!(s.gallery.photos.get(&1).is_some_and(|p| p.gps.is_none()));
+        s.settings.gallery.location = LocationConsent::Granted;
+        s.gallery_batch(GalleryBatch {
+            kind: crate::platform::BatchKind::Locations,
+            photos: vec![record],
+        });
+        assert!(s.gallery.photos.get(&1).is_some_and(|p| p.gps.is_some()));
+        s.set_location_enabled(false);
+        assert!(s.gallery.photos.get(&1).is_some_and(|p| p.gps.is_none()));
+    }
+
+    #[test]
+    fn gallery_catalog_and_criterion_have_a_back_chain() {
+        let mut s = AppState::new();
+        assert!(!s.open_criterion(Criterion::Event));
+        assert!(s.open_catalog());
+        assert!(s.open_criterion(Criterion::Event));
+        assert_eq!(s.screen, Screen::CatalogCriterion(Criterion::Event));
+        for screen in [Screen::Catalog, Screen::Start] {
+            assert_eq!(s.request_back(), BackOutcome::Handled);
+            assert_eq!(s.screen, screen);
+        }
+        assert_eq!(s.request_back(), BackOutcome::NotHandled);
+    }
+
+    #[test]
+    fn gallery_navigation_is_blocked_in_the_editor_or_behind_a_dialog() {
+        let mut s = AppState::new();
+        s.screen = Screen::Editor;
+        assert!(!s.open_catalog() && !s.open_explainer(Permission::Photos));
+        s.screen = Screen::Start;
+        s.confirm_new_collage = true;
+        assert!(!s.open_catalog() && !s.open_explainer(Permission::Photos));
+        s.confirm_new_collage = false;
+        s.busy = Some(Busy::Exporting);
+        assert!(!s.open_catalog() && !s.open_explainer(Permission::Photos));
+    }
+
+    #[test]
+    fn gallery_explainer_restores_its_origin() {
+        for start in [Screen::Start, Screen::Catalog, Screen::Settings] {
+            let mut s = AppState::new();
+            s.screen = start;
+            assert!(s.open_explainer(Permission::Photos));
+            assert_eq!(s.request_back(), BackOutcome::Handled);
+            assert_eq!(s.screen, start);
+            assert!(!s.settings.gallery.photos_asked);
+            assert!(s.open_explainer(Permission::Photos));
+            s.explainer_dismiss();
+            assert_eq!(s.screen, start);
+            assert!(s.explainer_continue().is_empty());
+        }
+    }
+
+    #[test]
+    fn gallery_only_explainer_continue_requests_photos() {
+        let mut s = AppState::new();
+        assert!(s.explainer_continue().is_empty());
+        assert!(s.open_explainer(Permission::Photos));
+        assert_eq!(s.explainer_continue(), [GalleryCommand::RequestPhotos]);
+        assert!(s.settings.gallery.photos_asked && s.take_unsaved_settings());
+        assert!(s.explainer_continue().is_empty());
+    }
+
+    #[test]
+    fn gallery_permanent_denial_uses_settings() {
+        let mut s = AppState::new();
+        s.settings.gallery.photos_asked = true;
+        s.gallery_access_changed(AccessFacts::default(), true);
+        s.open_explainer(Permission::Photos);
+        assert_eq!(s.explainer_continue(), [GalleryCommand::OpenAppSettings]);
+    }
+
+    #[test]
+    fn gallery_location_explainer_is_only_automatic_after_photo_request() {
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        assert_eq!(s.screen, Screen::Start);
+        let mut s = AppState::new();
+        s.open_explainer(Permission::Photos);
+        s.explainer_continue();
+        s.gallery_access_changed(readable_gallery(false), false);
+        assert_eq!(s.screen, Screen::Explain(Permission::Location));
+        s.request_back();
+        s.gallery_access_changed(readable_gallery(false), false);
+        assert_eq!(s.screen, Screen::Start);
+        assert_eq!(s.settings.gallery.location, LocationConsent::Declined);
+    }
+
+    #[test]
+    fn gallery_location_continue_records_consent_and_requests_once() {
+        let mut s = AppState::new();
+        assert!(s.set_location_enabled(true).is_empty());
+        assert_eq!(s.settings.gallery.location, LocationConsent::Unasked);
+        assert_eq!(s.explainer_continue(), [GalleryCommand::RequestLocation]);
+        assert_eq!(s.settings.gallery.location, LocationConsent::Granted);
+        assert!(s.explainer_continue().is_empty());
+    }
+
+    #[test]
+    fn gallery_declined_location_is_not_read_after_scan() {
+        let mut s = AppState::new();
+        s.open_explainer(Permission::Location);
+        s.explainer_dismiss();
+        assert_eq!(s.settings.gallery.location, LocationConsent::Declined);
+        assert_eq!(
+            s.gallery_access_changed(readable_gallery(true), true),
+            [GalleryCommand::Scan {
+                with_location: false
+            }]
+        );
+        assert!(s.gallery_scan_done(true).is_empty());
+    }
+
+    #[test]
+    fn gallery_dismiss_card_turns_suggestions_off_and_enabling_rescans() {
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        assert_eq!(s.dismiss_gallery_card(), [GalleryCommand::CancelScan]);
+        assert!(
+            !s.settings.gallery.suggestions && s.gallery.photos.is_empty() && !s.gallery.scanning
+        );
+        assert_eq!(
+            s.set_suggestions_enabled(true),
+            [GalleryCommand::Scan {
+                with_location: false
+            }]
+        );
+    }
 
     #[test]
     fn restart_notice_is_a_persistent_error_on_the_start_screen() {

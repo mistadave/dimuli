@@ -8,17 +8,18 @@ use std::cell::{Cell, RefCell};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use collage_core::{CoreError, render};
 use slint::ComponentHandle;
 
+use crate::gallery::{GalleryCommand, Permission, analysis_window};
 use crate::images;
 use crate::platform::{Platform, PlatformEvent};
 use crate::settings;
 use crate::state::{
     AfterSave, AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult,
-    ThumbnailJob, ThumbnailResult,
+    Screen, ThumbnailJob, ThumbnailResult,
 };
 use crate::ui::{AppWindow, Backend, Theme};
 use crate::view::Models;
@@ -50,6 +51,13 @@ pub(crate) fn post(action: impl FnOnce(&Controller) + Send + 'static) {
     }
 }
 
+fn now_ms() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX),
+        Err(error) => -i64::try_from(error.duration().as_millis()).unwrap_or(i64::MAX),
+    }
+}
+
 pub(crate) struct Controller {
     window: slint::Weak<AppWindow>,
     platform: Rc<dyn Platform>,
@@ -62,6 +70,7 @@ pub(crate) struct Controller {
     /// Sequence number of the success message the timer was started for.
     armed_seq: Cell<Option<u64>>,
     collage_open_pushed: Cell<Option<bool>>,
+    gallery_started: Cell<Option<Instant>>,
 }
 
 impl Controller {
@@ -76,27 +85,30 @@ impl Controller {
             overlay_timer: slint::Timer::default(),
             armed_seq: Cell::new(None),
             collage_open_pushed: Cell::new(None),
+            gallery_started: Cell::new(None),
         });
         CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(&controller));
         // One source for the touch-target size: the theme. Rust needs it for divider hit-testing.
         let touch_target = window.global::<Theme>().get_touch_target();
         let share_supported = controller.platform.share_supported();
         let restored = controller.platform.restored_after_close();
+        let loaded_settings = controller
+            .platform
+            .data_dir()
+            .map_or_else(settings::AppSettings::default, |dir| settings::load(&dir));
         {
             let mut state = controller.state.borrow_mut();
             state.touch_target = touch_target;
             state.share_supported = share_supported;
-            state.settings = controller
-                .platform
-                .data_dir()
-                .map_or_else(settings::AppSettings::default, |dir| settings::load(&dir));
+            state.settings = loaded_settings;
             if restored {
                 state.show_restart_notice();
             }
         }
         controller.models.attach(window);
         controller.connect(&window.global::<Backend>());
-        controller.refresh();
+        let facts = controller.platform.gallery_access();
+        controller.update_gallery(|state| state.gallery_access_changed(facts, true));
         controller
     }
 
@@ -122,10 +134,7 @@ impl Controller {
                 s.open_about();
             });
         });
-        on!(on_back_requested, |c| c.update(|s| {
-            // The in-app back button exists only in the editor and on the info screen; both are handled.
-            s.request_back();
-        }));
+        on!(on_back_requested, |c| c.back(false));
         on!(on_new_collage_confirmed, |c| {
             c.update(AppState::confirm_new_collage)
         });
@@ -443,16 +452,84 @@ impl Controller {
                 }
             }
             PlatformEvent::Shared(result) => self.update(|s| s.share_finished(result)),
-            // The gallery controller wiring is added with the consent flow.
-            PlatformEvent::GalleryAccessChanged(_)
-            | PlatformEvent::GalleryBatch(_)
-            | PlatformEvent::GalleryScanDone { .. } => {}
-            PlatformEvent::BackPressed => {
-                let outcome = self.state.borrow_mut().request_back();
-                self.refresh();
-                if outcome == BackOutcome::NotHandled {
-                    self.platform.close_app();
+            PlatformEvent::GalleryAccessChanged(facts) => {
+                self.update_gallery(|state| state.gallery_access_changed(facts, false));
+            }
+            PlatformEvent::GalleryBatch(batch) => self.update(|state| state.gallery_batch(batch)),
+            PlatformEvent::GalleryScanDone { complete } => {
+                let elapsed = self
+                    .gallery_started
+                    .take()
+                    .map_or(0, |started| started.elapsed().as_millis());
+                let (photos, gps) = {
+                    let state = self.state.borrow();
+                    let gallery = &state.gallery;
+                    (
+                        gallery.photos.len(),
+                        gallery.photos.values().filter(|p| p.gps.is_some()).count(),
+                    )
+                };
+                log::info!(
+                    "gallery: scan done complete={complete} photos={photos} gps={gps} after {elapsed} ms"
+                );
+                self.update_gallery(|state| state.gallery_scan_done(complete));
+            }
+            PlatformEvent::BackPressed => self.back(true),
+        }
+    }
+
+    fn back(&self, from_system: bool) {
+        let (outcome, location_explainer) = {
+            let mut state = self.state.borrow_mut();
+            let location_explainer = state.screen == Screen::Explain(Permission::Location);
+            (state.request_back(), location_explainer)
+        };
+        if location_explainer {
+            self.save_pending_settings();
+        }
+        self.refresh();
+        if from_system {
+            if outcome == BackOutcome::NotHandled {
+                self.platform.close_app();
+            }
+        } else {
+            self.schedule_filter();
+            self.schedule_thumbnails();
+        }
+    }
+
+    /// Applies one gallery transition and makes platform calls after releasing the state.
+    pub(crate) fn update_gallery(
+        &self,
+        transition: impl FnOnce(&mut AppState) -> Vec<GalleryCommand>,
+    ) {
+        let commands = transition(&mut self.state.borrow_mut());
+        self.save_pending_settings();
+        self.refresh();
+        self.run_gallery_commands(commands);
+    }
+
+    fn run_gallery_commands(&self, commands: Vec<GalleryCommand>) {
+        for command in commands {
+            match command {
+                GalleryCommand::RequestPhotos => self.platform.request_gallery_access(),
+                GalleryCommand::RequestLocation => self.platform.request_location_access(),
+                GalleryCommand::OpenAppSettings => self.platform.open_app_settings(),
+                GalleryCommand::Scan { with_location } => {
+                    self.gallery_started.set(Some(Instant::now()));
+                    self.platform
+                        .scan_gallery(with_location, analysis_window(now_ms()));
                 }
+                GalleryCommand::ReadLocations => {
+                    self.gallery_started.set(Some(Instant::now()));
+                    self.platform.read_locations(analysis_window(now_ms()));
+                }
+                GalleryCommand::PrepareThumbnails { ids } => {
+                    let with_location = self.state.borrow().location_allowed();
+                    self.platform.prepare_thumbnails(&ids, with_location);
+                }
+                GalleryCommand::OpenPhotos { ids } => self.platform.open_photos(&ids),
+                GalleryCommand::CancelScan => self.platform.cancel_gallery_scan(),
             }
         }
     }
