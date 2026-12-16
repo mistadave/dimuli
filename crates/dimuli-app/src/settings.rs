@@ -35,11 +35,49 @@ const FORMAT_VERSION: u32 = 1;
 /// Settings files are tiny; anything larger is not ours and is ignored.
 const MAX_FILE_BYTES: u64 = 4096;
 
+/// Explicit in-app choice about using photo location metadata.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocationConsent {
+    #[default]
+    Unasked,
+    Granted,
+    Declined,
+}
+
+impl LocationConsent {
+    fn as_text(self) -> &'static str {
+        match self {
+            Self::Unasked => "unasked",
+            Self::Granted => "granted",
+            Self::Declined => "declined",
+        }
+    }
+}
+
+/// Gallery preferences and prior request marker. The OS grant itself is never stored here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GalleryConsent {
+    pub(crate) suggestions: bool,
+    pub(crate) location: LocationConsent,
+    pub(crate) photos_asked: bool,
+}
+
+impl Default for GalleryConsent {
+    fn default() -> Self {
+        Self {
+            suggestions: true,
+            location: LocationConsent::Unasked,
+            photos_asked: false,
+        }
+    }
+}
+
 /// The defaults the user can change. `Default` is the factory configuration.
 ///
 /// Lengths are in collage units (see [`Style`]); the background is an index into [`BACKGROUND_PRESETS`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct AppSettings {
+    pub(crate) gallery: GalleryConsent,
     pub(crate) aspect: AspectRatio,
     pub(crate) spacing: f32,
     pub(crate) padding: f32,
@@ -55,6 +93,7 @@ impl Default for AppSettings {
         let style = Style::default();
         let export = ExportOptions::default();
         Self {
+            gallery: GalleryConsent::default(),
             aspect: AspectRatio::default(),
             spacing: style.spacing,
             padding: style.padding,
@@ -259,9 +298,15 @@ impl AppSettings {
         replace(&mut self.jpeg_quality, clamped as u8)
     }
 
-    /// Back to the factory values; returns whether anything changed.
+    /// Restores the style and export defaults while retaining gallery consent.
     pub(crate) fn reset(&mut self) -> bool {
-        replace(self, Self::default())
+        replace(
+            self,
+            Self {
+                gallery: self.gallery,
+                ..Self::default()
+            },
+        )
     }
 
     // --- text format ---
@@ -270,7 +315,8 @@ impl AppSettings {
     pub(crate) fn to_text(self) -> String {
         format!(
             "version={FORMAT_VERSION}\naspect={}\nspacing={}\npadding={}\ncorner_radius={}\n\
-             background={}\nexport_long_edge={}\njpeg_quality={}\n",
+             background={}\nexport_long_edge={}\njpeg_quality={}\n\
+             suggestions={}\ngallery_location={}\ngallery_asked={}\n",
             aspect_name(self.aspect),
             self.spacing,
             self.padding,
@@ -278,6 +324,13 @@ impl AppSettings {
             background_text(self.background),
             self.long_edge,
             self.jpeg_quality,
+            if self.gallery.suggestions {
+                "on"
+            } else {
+                "off"
+            },
+            self.gallery.location.as_text(),
+            self.gallery.photos_asked,
         )
     }
 
@@ -345,6 +398,19 @@ impl AppSettings {
                     self.jpeg_quality = v;
                 }
             }
+            "suggestions" => match value {
+                "on" => self.gallery.suggestions = true,
+                "off" => self.gallery.suggestions = false,
+                _ => {}
+            },
+            "gallery_location" => {
+                self.gallery.location = match value {
+                    "granted" => LocationConsent::Granted,
+                    "declined" => LocationConsent::Declined,
+                    _ => LocationConsent::Unasked,
+                };
+            }
+            "gallery_asked" => self.gallery.photos_asked = value == "true",
             _ => {}
         }
     }
@@ -451,6 +517,73 @@ mod tests {
     }
 
     #[test]
+    fn settings_round_trip_keeps_gallery_consent() {
+        let settings = AppSettings {
+            gallery: GalleryConsent {
+                suggestions: false,
+                location: LocationConsent::Granted,
+                photos_asked: true,
+            },
+            ..AppSettings::default()
+        };
+        assert_eq!(AppSettings::parse(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn settings_garbage_location_is_unasked() {
+        for value in ["maybe", "Granted", ""] {
+            let text = format!(
+                "version=1\ngallery_location=granted\ngallery_location={value}\ngallery_asked=garbage"
+            );
+            let gallery = AppSettings::parse(&text).gallery;
+            assert_eq!(gallery.location, LocationConsent::Unasked);
+            assert!(!gallery.photos_asked);
+        }
+    }
+
+    #[test]
+    fn settings_reset_keeps_gallery_consent() {
+        let gallery = GalleryConsent {
+            suggestions: false,
+            location: LocationConsent::Declined,
+            photos_asked: true,
+        };
+        let mut settings = AppSettings {
+            gallery,
+            ..custom()
+        };
+        assert!(settings.reset());
+        assert_eq!(
+            settings,
+            AppSettings {
+                gallery,
+                ..AppSettings::default()
+            }
+        );
+        assert!(!settings.reset());
+    }
+
+    #[test]
+    fn settings_without_gallery_keys_use_defaults() {
+        let gallery = AppSettings::parse("version=1\nspacing=0.1\n").gallery;
+        assert!(gallery.suggestions && !gallery.photos_asked);
+        assert_eq!(gallery.location, LocationConsent::Unasked);
+    }
+
+    #[test]
+    fn settings_text_has_the_three_gallery_keys() {
+        let text = AppSettings::default().to_text();
+        for value in [
+            "suggestions=on",
+            "gallery_location=unasked",
+            "gallery_asked=false",
+        ] {
+            assert!(text.lines().any(|line| line == value));
+        }
+        assert!((text.len() as u64) < MAX_FILE_BYTES);
+    }
+
+    #[test]
     fn export_size_labels_match_presets() {
         let labels = slint_labels("export-size-labels");
         let expected: Vec<String> = EXPORT_SIZE_PRESETS.iter().map(u32::to_string).collect();
@@ -490,6 +623,7 @@ mod tests {
 
     fn custom() -> AppSettings {
         AppSettings {
+            gallery: GalleryConsent::default(),
             aspect: AspectRatio::Story9x16,
             spacing: 0.0125,
             padding: 0.05,

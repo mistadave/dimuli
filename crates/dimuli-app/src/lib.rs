@@ -4,6 +4,11 @@
 //! models -> Slint properties.
 
 mod controller;
+#[allow(
+    dead_code,
+    reason = "The staged gallery model is wired by subsequent auto-collage plans"
+)]
+mod gallery;
 mod images;
 mod licenses;
 pub mod platform;

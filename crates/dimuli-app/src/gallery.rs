@@ -1,0 +1,455 @@
+//! Pure gallery access and batch state for the suggestion engine.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use collage_core::suggest::{Date, PhotoInfo, local_day};
+
+use crate::platform::{AccessFacts, BatchKind, GalleryBatch, ScanWindow};
+
+pub(crate) const ANALYSIS_DAYS: i64 = 730;
+pub(crate) const ANALYSIS_MAX_PHOTOS: u32 = 3000;
+pub(crate) const SUGGEST_DEBOUNCE_MS: u64 = 300;
+pub(crate) const PREVIEW_LONG_EDGE: u32 = 360;
+pub(crate) const MAX_PREVIEWS: usize = 60;
+pub(crate) const MAX_GALLERY_PHOTOS: usize = 100_000;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GalleryAccess {
+    #[default]
+    Unknown,
+    Granted,
+    Partial,
+    Denied,
+    DeniedPermanently,
+}
+
+impl GalleryAccess {
+    pub(crate) fn readable(self) -> bool {
+        matches!(self, Self::Granted | Self::Partial)
+    }
+}
+
+/// The grant is always derived from live platform facts. Only the prior request is persisted.
+pub(crate) fn classify_access(facts: AccessFacts, asked_before: bool) -> GalleryAccess {
+    if facts.images {
+        GalleryAccess::Granted
+    } else if facts.selected {
+        GalleryAccess::Partial
+    } else if facts.rationale {
+        GalleryAccess::Denied
+    } else if asked_before {
+        GalleryAccess::DeniedPermanently
+    } else {
+        GalleryAccess::Unknown
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GalleryCommand {
+    RequestPhotos,
+    RequestLocation,
+    OpenAppSettings,
+    Scan { with_location: bool },
+    ReadLocations,
+    PrepareThumbnails { ids: Vec<u64> },
+    OpenPhotos { ids: Vec<u64> },
+    CancelScan,
+}
+
+pub(crate) fn analysis_window(now_ms: i64) -> ScanWindow {
+    ScanWindow {
+        since_utc_ms: now_ms.saturating_sub(ANALYSIS_DAYS * 86_400_000),
+        max_photos: ANALYSIS_MAX_PHOTOS,
+    }
+}
+
+pub(crate) fn today_from(now_ms: i64, offset_min: i16) -> Date {
+    Date::from_days(local_day(now_ms, offset_min))
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct GalleryState {
+    pub(crate) access: GalleryAccess,
+    pub(crate) facts: AccessFacts,
+    pub(crate) photos: BTreeMap<u64, PhotoInfo>,
+    pub(crate) thumbnails: BTreeMap<u64, PathBuf>,
+    pub(crate) scanning: bool,
+    pub(crate) scan_complete: bool,
+    pub(crate) locations_read: bool,
+    location_allowed: bool,
+}
+
+impl GalleryState {
+    pub(crate) fn merge(&mut self, batch: GalleryBatch, location_allowed: bool) {
+        self.merge_capped(batch, location_allowed, MAX_GALLERY_PHOTOS);
+    }
+
+    fn merge_capped(&mut self, batch: GalleryBatch, location_allowed: bool, cap: usize) {
+        if !location_allowed && self.location_allowed {
+            self.drop_locations();
+        }
+        self.location_allowed = location_allowed;
+        for record in batch.photos {
+            let id = record.id;
+            if batch.kind == BatchKind::Base {
+                let (Some(taken_utc_ms), Some(size)) = (record.taken_utc_ms, record.size) else {
+                    continue;
+                };
+                if let Some(photo) = self.photos.get_mut(&id) {
+                    photo.taken_utc_ms = taken_utc_ms;
+                    photo.date_exact = record.date_exact;
+                    photo.utc_offset_min = record.utc_offset_min.unwrap_or_default();
+                    photo.size = size;
+                    photo.favorite = record.favorite.unwrap_or_default();
+                    photo.bucket = record.bucket;
+                } else if self.photos.len() < cap {
+                    self.photos.insert(
+                        id,
+                        PhotoInfo {
+                            id,
+                            taken_utc_ms,
+                            utc_offset_min: record.utc_offset_min.unwrap_or_default(),
+                            date_exact: record.date_exact,
+                            size,
+                            favorite: record.favorite.unwrap_or_default(),
+                            bucket: record.bucket,
+                            gps: None,
+                            altitude_m: None,
+                            front_camera: None,
+                            faces: None,
+                            colors: None,
+                        },
+                    );
+                }
+                continue;
+            }
+            let Some(photo) = self.photos.get_mut(&id) else {
+                continue;
+            };
+            if location_allowed && let Some(gps) = record.gps {
+                photo.gps = Some(gps);
+                photo.altitude_m = record.altitude_m;
+            }
+            if batch.kind == BatchKind::Extra {
+                if let Some(offset) = record.utc_offset_min {
+                    photo.utc_offset_min = offset;
+                }
+                if let Some(size) = record.size {
+                    photo.size = size;
+                }
+                if let Some(front_camera) = record.front_camera {
+                    photo.front_camera = Some(front_camera);
+                }
+                if let Some(faces) = record.faces {
+                    photo.faces = Some(faces);
+                }
+                if let Some(thumbnail) = record.thumbnail {
+                    self.thumbnails.insert(id, thumbnail);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn drop_locations(&mut self) {
+        for photo in self.photos.values_mut() {
+            photo.gps = None;
+            photo.altitude_m = None;
+        }
+        self.locations_read = false;
+        self.location_allowed = false;
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self {
+            access: self.access,
+            facts: self.facts,
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn snapshot(&self) -> Arc<[PhotoInfo]> {
+        self.photos.values().cloned().collect()
+    }
+
+    pub(crate) fn thumbnail(&self, id: u64) -> Option<&Path> {
+        self.thumbnails.get(&id).map(PathBuf::as_path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::PhotoRecord;
+    use collage_core::suggest::{Criterion, FaceInfo, GeoPoint, SuggestParams, suggest};
+    use std::path::PathBuf;
+
+    const UTC_DAY: i64 = 86_400_000;
+
+    fn record(id: u64) -> PhotoRecord {
+        PhotoRecord {
+            id,
+            taken_utc_ms: Some(1_700_000_000_000 + i64::try_from(id).unwrap_or_default() * 60_000),
+            date_exact: true,
+            size: Some((640, 480)),
+            ..PhotoRecord::default()
+        }
+    }
+
+    fn batch(kind: BatchKind, photos: Vec<PhotoRecord>) -> GalleryBatch {
+        GalleryBatch { kind, photos }
+    }
+
+    #[test]
+    fn gallery_batch_to_suggestion_end_to_end() {
+        let mut gallery = GalleryState::default();
+        gallery.merge(batch(BatchKind::Base, (1..=5).map(record).collect()), false);
+        let today = today_from(1_700_000_000_000 + UTC_DAY, 0);
+        let result = suggest(&gallery.snapshot(), today, &SuggestParams::default());
+        assert_eq!(result.len(), 1);
+        assert!(
+            result
+                .first()
+                .is_some_and(|s| s.criterion == Criterion::SameDay && s.photos == [1, 2, 3, 4, 5])
+        );
+    }
+
+    #[test]
+    fn merge_base_keeps_existing_analysis_on_rescan() {
+        let mut gallery = GalleryState::default();
+        let path = PathBuf::from("thumb.jpg");
+        let faces = Some(FaceInfo {
+            count: 1,
+            largest_area: 0.18,
+        });
+        gallery.merge(batch(BatchKind::Base, vec![record(1)]), false);
+        gallery.merge(
+            batch(
+                BatchKind::Extra,
+                vec![PhotoRecord {
+                    id: 1,
+                    faces,
+                    thumbnail: Some(path.clone()),
+                    ..PhotoRecord::default()
+                }],
+            ),
+            false,
+        );
+        let update = PhotoRecord {
+            taken_utc_ms: Some(9),
+            size: Some((800, 600)),
+            ..record(1)
+        };
+        gallery.merge(batch(BatchKind::Base, vec![update]), false);
+        assert!(
+            gallery
+                .photos
+                .get(&1)
+                .is_some_and(|p| p.taken_utc_ms == 9 && p.size == (800, 600) && p.faces == faces)
+        );
+        assert_eq!(gallery.thumbnail(1), Some(path.as_path()));
+    }
+
+    #[test]
+    fn merge_extra_updates_known_photos_only() {
+        let mut gallery = GalleryState::default();
+        gallery.merge(batch(BatchKind::Base, vec![record(1)]), false);
+        let extra = PhotoRecord {
+            id: 1,
+            front_camera: Some(true),
+            utc_offset_min: Some(90),
+            size: Some((400, 600)),
+            thumbnail: Some(PathBuf::from("first.jpg")),
+            ..PhotoRecord::default()
+        };
+        gallery.merge(
+            batch(
+                BatchKind::Extra,
+                vec![extra.clone(), PhotoRecord { id: 2, ..extra }],
+            ),
+            false,
+        );
+        assert!(
+            gallery
+                .photos
+                .get(&1)
+                .is_some_and(|p| p.front_camera == Some(true)
+                    && p.utc_offset_min == 90
+                    && p.size == (400, 600))
+        );
+        assert!(gallery.thumbnail(1).is_some());
+        assert!(gallery.thumbnail(2).is_none() && !gallery.photos.contains_key(&2));
+    }
+
+    #[test]
+    fn merge_drops_gps_without_location_consent() {
+        let mut gallery = GalleryState::default();
+        let gps = Some(GeoPoint {
+            lat: 47.0,
+            lon: 8.0,
+        });
+        let extra = PhotoRecord {
+            id: 1,
+            gps,
+            altitude_m: Some(500.0),
+            ..PhotoRecord::default()
+        };
+        gallery.merge(batch(BatchKind::Base, vec![record(1)]), false);
+        for kind in [BatchKind::Extra, BatchKind::Locations] {
+            gallery.merge(batch(kind, vec![extra.clone()]), false);
+            assert!(
+                gallery
+                    .photos
+                    .get(&1)
+                    .is_some_and(|p| p.gps.is_none() && p.altitude_m.is_none())
+            );
+        }
+        gallery.merge(batch(BatchKind::Locations, vec![extra]), true);
+        assert!(
+            gallery
+                .photos
+                .get(&1)
+                .is_some_and(|p| p.gps == gps && p.altitude_m == Some(500.0))
+        );
+        gallery.merge(batch(BatchKind::Extra, Vec::new()), false);
+        assert!(
+            gallery
+                .photos
+                .get(&1)
+                .is_some_and(|p| p.gps.is_none() && p.altitude_m.is_none())
+        );
+    }
+
+    #[test]
+    fn drop_locations_removes_every_gps_value() {
+        let mut gallery = GalleryState::default();
+        gallery.merge(batch(BatchKind::Base, vec![record(1), record(2)]), true);
+        let entry = PhotoRecord {
+            id: 1,
+            gps: Some(GeoPoint {
+                lat: 47.0,
+                lon: 8.0,
+            }),
+            altitude_m: Some(500.0),
+            ..PhotoRecord::default()
+        };
+        gallery.merge(
+            batch(
+                BatchKind::Locations,
+                vec![entry.clone(), PhotoRecord { id: 2, ..entry }],
+            ),
+            true,
+        );
+        gallery.locations_read = true;
+        gallery.drop_locations();
+        assert!(
+            !gallery.locations_read
+                && gallery
+                    .photos
+                    .values()
+                    .all(|p| p.gps.is_none() && p.altitude_m.is_none())
+        );
+    }
+
+    #[test]
+    fn merge_caps_new_ids_but_refreshes_known_ones() {
+        let mut gallery = GalleryState::default();
+        gallery.merge_capped(
+            batch(BatchKind::Base, vec![record(1), record(2), record(3)]),
+            false,
+            2,
+        );
+        let update = PhotoRecord {
+            size: Some((900, 600)),
+            ..record(2)
+        };
+        gallery.merge_capped(batch(BatchKind::Base, vec![record(4), update]), false, 2);
+        assert_eq!(gallery.snapshot().len(), 2);
+        assert_eq!(gallery.photos.get(&2).map(|p| p.size), Some((900, 600)));
+        assert!(!gallery.photos.contains_key(&3) && !gallery.photos.contains_key(&4));
+    }
+
+    #[test]
+    fn classify_access_follows_the_table() {
+        for (images, selected, rationale, asked, expected) in [
+            (true, true, true, true, GalleryAccess::Granted),
+            (false, true, true, false, GalleryAccess::Partial),
+            (false, false, true, true, GalleryAccess::Denied),
+            (false, false, false, false, GalleryAccess::Unknown),
+            (false, false, false, true, GalleryAccess::DeniedPermanently),
+            (false, false, true, false, GalleryAccess::Denied),
+        ] {
+            assert_eq!(
+                classify_access(
+                    AccessFacts {
+                        images,
+                        selected,
+                        rationale,
+                        location: true
+                    },
+                    asked
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn access_is_readable_only_when_granted_or_partial() {
+        assert!(GalleryAccess::Granted.readable() && GalleryAccess::Partial.readable());
+        assert!(
+            !GalleryAccess::Unknown.readable()
+                && !GalleryAccess::Denied.readable()
+                && !GalleryAccess::DeniedPermanently.readable()
+        );
+    }
+
+    #[test]
+    fn window_covers_730_days_and_the_photo_cap() {
+        assert_eq!(
+            analysis_window(0),
+            ScanWindow {
+                since_utc_ms: -730 * UTC_DAY,
+                max_photos: 3000
+            }
+        );
+        assert_eq!(analysis_window(i64::MIN).since_utc_ms, i64::MIN);
+    }
+
+    #[test]
+    fn today_from_applies_the_offset() {
+        let day = Date {
+            year: 2026,
+            month: 12,
+            day: 15,
+        };
+        assert_eq!(today_from(day.days() * UTC_DAY - 1_800_000, 60), day);
+    }
+
+    #[test]
+    fn clear_keeps_permission_facts() {
+        let facts = AccessFacts {
+            images: true,
+            ..AccessFacts::default()
+        };
+        let mut gallery = GalleryState {
+            access: GalleryAccess::Granted,
+            facts,
+            scanning: true,
+            scan_complete: true,
+            locations_read: true,
+            ..GalleryState::default()
+        };
+        gallery.merge(batch(BatchKind::Base, vec![record(1)]), true);
+        gallery.clear();
+        assert!(
+            gallery.snapshot().is_empty()
+                && !gallery.scanning
+                && !gallery.scan_complete
+                && !gallery.locations_read
+        );
+        assert_eq!(gallery.access, GalleryAccess::Granted);
+        assert_eq!(gallery.facts, facts);
+    }
+}
