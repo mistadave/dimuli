@@ -15,6 +15,7 @@ pub use date::{
     Date, days_in_month, easter_sunday, is_leap_year, local_day, local_minute_of_day,
     previous_month,
 };
+pub use select::pick_for_start;
 
 /// A position in geographic degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -496,6 +497,7 @@ pub(crate) struct Group<'a> {
     title: SuggestionTitle,
     photos: Vec<&'a PhotoInfo>,
     long: bool,
+    pub(crate) bonus: bool,
 }
 
 /// Finds suggestions using local dates and returns them in descending score order.
@@ -505,7 +507,8 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
     let mut sorted: Vec<_> = photos.iter().collect();
     sorted.sort_unstable_by_key(|photo| (photo.taken_utc_ms, photo.id));
 
-    let mut suggestions: Vec<_> = time::groups(&sorted, today_local, params)
+    let collapsed = select::collapse_bursts(&sorted, params.burst_gap_ms);
+    let mut suggestions: Vec<_> = time::groups(&collapsed, today_local, params)
         .iter()
         .filter(|group| !params.hidden.contains(&group.criterion))
         .filter_map(|group| select::finish(group, today_local, params))
@@ -515,9 +518,11 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
             .total_cmp(&a.score)
             .then_with(|| a.criterion.number().cmp(&b.criterion.number()))
             .then_with(|| b.newest_utc_ms.cmp(&a.newest_utc_ms))
-            .then_with(|| a.photos.first().cmp(&b.photos.first()))
+            .then_with(|| a.photos.cmp(&b.photos))
+            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| b.group_size.cmp(&a.group_size))
     });
-    suggestions
+    select::dedupe(suggestions, params.dedupe_jaccard)
 }
 
 #[cfg(test)]
@@ -562,10 +567,10 @@ mod tests {
 
     #[test]
     fn suggest_uses_the_local_date_not_utc() {
-        let photos: Vec<_> = (0..4)
+        let photos: Vec<_> = (0..4_u8)
             .map(|i| {
-                PhotoBuilder::new(i)
-                    .local_time(2026, 12, 12, 1, 30, 120)
+                PhotoBuilder::new(u64::from(i))
+                    .local_time(2026, 12, 12, 1, 30 + i, 120)
                     .build()
             })
             .collect();
@@ -588,7 +593,11 @@ mod tests {
     #[test]
     fn suggest_is_deterministic_for_shuffled_input() {
         let mut photos = day(12, 20);
-        photos.extend(day(14, 10).into_iter().map(|mut photo| {
+        photos.extend(day(13, 20).into_iter().map(|mut photo| {
+            photo.id += 50;
+            photo
+        }));
+        photos.extend(day(14, 20).into_iter().map(|mut photo| {
             photo.id += 100;
             photo
         }));
@@ -629,9 +638,9 @@ mod tests {
     #[test]
     fn suggest_scores_newer_days_higher() {
         let mut photos = day(12, 4);
-        photos.extend((0..4).map(|i| {
-            PhotoBuilder::new(i + 4)
-                .local_time(2026, 10, 16, 12, 0, 0)
+        photos.extend((0..4_u8).map(|i| {
+            PhotoBuilder::new(u64::from(i) + 4)
+                .local_time(2026, 10, 16, 12, i, 0)
                 .build()
         }));
         let result = suggest(&photos, fixed_today(), &SuggestParams::default());
@@ -640,6 +649,62 @@ mod tests {
         };
         assert_eq!(newer.photos, [0, 1, 2, 3]);
         assert!(newer.score > older.score);
+    }
+
+    #[test]
+    fn suggest_counts_the_day_threshold_after_burst_collapse() {
+        let mut photos = day(12, 4);
+        let Some(start) = photos.first().map(|photo| photo.taken_utc_ms) else {
+            unreachable!();
+        };
+        for (photo, offset) in photos.iter_mut().zip([0, 1000, 2000, 3000]) {
+            photo.taken_utc_ms = start + offset;
+        }
+        assert!(suggest(&photos, fixed_today(), &SuggestParams::default()).is_empty());
+    }
+
+    #[test]
+    fn selection_takes_favourites_first() {
+        let mut photos = day(12, 20);
+        for photo in photos.iter_mut().filter(|photo| matches!(photo.id, 2 | 3)) {
+            photo.favorite = true;
+        }
+        let result = suggest(&photos, fixed_today(), &SuggestParams::default());
+        assert!(result.first().is_some_and(|s| {
+            s.photos.len() == 9
+                && s.photos.contains(&2)
+                && s.photos.contains(&3)
+                && s.photos
+                    .windows(2)
+                    .all(|pair| matches!(pair, [a, b] if a < b))
+        }));
+    }
+
+    #[test]
+    fn selection_prefers_the_majority_orientation() {
+        let mut photos = day(12, 13);
+        for photo in photos.iter_mut().skip(10) {
+            photo.size = (600, 800);
+        }
+        let result = suggest(&photos, fixed_today(), &SuggestParams::default());
+        assert!(
+            result
+                .first()
+                .is_some_and(|s| { s.photos.len() == 9 && s.photos.iter().all(|id| *id < 10) })
+        );
+    }
+
+    #[test]
+    fn selection_keeps_mixed_orientations_when_the_majority_is_too_small() {
+        let mut photos = day(12, 6);
+        for photo in photos.iter_mut().skip(3) {
+            photo.size = (600, 800);
+        }
+        let result = suggest(&photos, fixed_today(), &SuggestParams::default());
+        assert_eq!(
+            result.first().map(|s| s.photos.as_slice()),
+            Some([0, 1, 2, 3, 4, 5].as_slice())
+        );
     }
 
     #[test]

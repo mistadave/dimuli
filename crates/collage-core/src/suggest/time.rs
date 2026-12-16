@@ -18,6 +18,7 @@ pub(crate) fn groups<'a>(
             title: SuggestionTitle::Day(Date::from_days(day)),
             photos,
             long: false,
+            bonus: false,
         })
         .collect()
 }
