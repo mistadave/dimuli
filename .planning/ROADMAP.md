@@ -166,7 +166,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 7. Developer Docs for the Android Build | 1/1 | Complete | 2026-11-15 |
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
 | 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
-| 10.1. Auto-Collage | 4/24 | In Progress | - |
+| 10.1. Auto-Collage | 5/24 | In Progress | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -259,7 +259,7 @@ Plans:
 
 **Goal:** dimuli suggests collages from the device gallery: 2-3 automatic suggestions on the start screen as mini previews, more through a criteria catalogue (17 criteria K1-K17: day, event, place, on this day, trip, revisits, weekend, month/season/year, holidays, mountains, golden hour, favourites, album, selfies, colour theme/black-and-white, same orientation, group photos/landscapes). Gallery access only after an explainer screen and the system dialog; GPS only after a separate second consent; everything stays on the device. Spec: docs/AUTO_COLLAGE_PLAN.md (subtasks A1-A10) (docs/PLAN.md milestone 14).
 **Requirements**: CONS-01, CONS-02, CONS-03, CONS-04, CONS-05, AUTO-01, AUTO-02, AUTO-03, AUTO-04, AUTO-05, AUTO-06, AUTO-07, AUTO-08, AUTO-09, AUTO-10, AUTO-11
-**Decisions:** O1 decided by the owner (D-20: one variant, exactly three media permissions); O2-O5 accepted defaults (D-21..D-24); research questions 2-5 answered in 10.1-06 (D-25..D-28)
+**Decisions:** O1 decided by the owner (D-20: one variant, exactly three media permissions); O2-O5 accepted defaults (D-21..D-24); research questions 2-5 await owner decisions in 10.1-06 (D-25..D-28)
 
 **Success Criteria** (what must be TRUE):
 1. Without gallery access the app works as before and the start screen offers a suggestion card; every photo or location request is preceded by the own explainer screen, "Nicht jetzt" and back never open a system dialog, and the rationale and "permanently denied" (app settings) variants work
@@ -270,7 +270,7 @@ Plans:
 6. Every criterion K1-K17 and the shared rules have host tests (positive, threshold just missed, missing data); `cargo test --workspace`, clippy and fmt are green; the owner accepted the feature on desktop and Android
 
 **Depends on:** Phase 10
-**Plans:** 4/24 plans executed
+**Plans:** 5/24 plans executed
 
 Plans:
 **Wave 1**
@@ -280,7 +280,7 @@ Plans:
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [x] 10.1-04-PLAN.md — Core: render_preview (D-15), haversine, 1 km grid clustering, NOAA sun elevation, color_stats
-- [ ] 10.1-05-PLAN.md — Kotlin GalleryScanner (MediaStore, EXIF, loadThumbnail, FaceDetector, batches) and the 3000-photo throughput spike
+- [x] 10.1-05-PLAN.md — Kotlin GalleryScanner (MediaStore, EXIF, loadThumbnail, FaceDetector, batches) and the 3000-photo throughput spike
 
 **Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 10.1-06-PLAN.md — Owner decisions Q2-Q5 with the spike numbers (checkpoint:decision): thumbnails/workers, Platform additions, holiday windows, date fallback -> D-25..D-28
