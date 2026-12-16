@@ -9,9 +9,82 @@ mod desktop;
 #[cfg(any(target_os = "android", test))]
 mod native_events;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-pub use desktop::DesktopPlatform;
+use collage_core::suggest::{FaceInfo, GeoPoint};
+
+pub use desktop::{DesktopArgs, DesktopPlatform, parse_cli};
+
+/// Raw platform permission facts. The application classifies the access state.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AccessFacts {
+    /// Full photo access.
+    pub images: bool,
+    /// Access to user-selected photos.
+    pub selected: bool,
+    /// Whether the system advises explaining the photo request again.
+    pub rationale: bool,
+    /// Access to photo location metadata.
+    pub location: bool,
+}
+
+/// Limits for the expensive gallery analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanWindow {
+    /// Earliest accepted capture time, in UTC milliseconds.
+    pub since_utc_ms: i64,
+    /// Maximum number of photos in the analysis window.
+    pub max_photos: u32,
+}
+
+/// Which fields a batch adds to gallery records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchKind {
+    /// Cheap metadata for all matching photos.
+    Base,
+    /// Analysis results and thumbnails.
+    Extra,
+    /// Location metadata only.
+    Locations,
+}
+
+/// One platform gallery entry. Absent fields are not supplied by this batch.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PhotoRecord {
+    /// Platform photo ID.
+    pub id: u64,
+    /// Resolved capture or fallback time in UTC milliseconds.
+    pub taken_utc_ms: Option<i64>,
+    /// Whether the timestamp is an actual capture time.
+    pub date_exact: bool,
+    /// Capture offset from UTC, in minutes.
+    pub utc_offset_min: Option<i16>,
+    /// Image dimensions in pixels after orientation.
+    pub size: Option<(u32, u32)>,
+    /// Platform favourite state.
+    pub favorite: Option<bool>,
+    /// Album or folder name.
+    pub bucket: Option<Arc<str>>,
+    /// Front camera indicator when known.
+    pub front_camera: Option<bool>,
+    /// Available face measurements.
+    pub faces: Option<FaceInfo>,
+    /// Location when allowed and available.
+    pub gps: Option<GeoPoint>,
+    /// Altitude in metres when available.
+    pub altitude_m: Option<f32>,
+    /// App-owned thumbnail path.
+    pub thumbnail: Option<PathBuf>,
+}
+
+/// A batch of gallery records delivered to the UI thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GalleryBatch {
+    /// Stage that produced the batch.
+    pub kind: BatchKind,
+    /// Records contributed by the stage.
+    pub photos: Vec<PhotoRecord>,
+}
 
 /// Platform services. All methods return immediately; the outcome arrives as a [`PlatformEvent`].
 pub trait Platform {
@@ -41,6 +114,26 @@ pub trait Platform {
     fn forget_images(&self, paths: Vec<PathBuf>);
     /// Closes the app, e.g. after a back gesture on the start screen that the app did not use.
     fn close_app(&self);
+    /// Returns the current gallery permission facts synchronously.
+    fn gallery_access(&self) -> AccessFacts;
+    /// Starts the system photo-permission flow. Answers with [`PlatformEvent::GalleryAccessChanged`].
+    fn request_gallery_access(&self);
+    /// Starts the photo-location permission flow. Answers with [`PlatformEvent::GalleryAccessChanged`].
+    fn request_location_access(&self);
+    /// Opens the OS app settings and returns at once.
+    fn open_app_settings(&self);
+    /// Starts a gallery scan. Answers with gallery batches and [`PlatformEvent::GalleryScanDone`].
+    fn scan_gallery(&self, with_location: bool, window: ScanWindow);
+    /// Starts a location-only pass. Answers with location batches and [`PlatformEvent::GalleryScanDone`].
+    fn read_locations(&self, window: ScanWindow);
+    /// Requests priority analysis. Answers with an extra gallery batch when available.
+    fn prepare_thumbnails(&self, ids: &[u64], with_location: bool);
+    /// Opens gallery photos. Answers with [`PlatformEvent::ImagesPicked`] or [`PlatformEvent::PickFailed`].
+    fn open_photos(&self, ids: &[u64]);
+    /// Stops gallery work and clears app-owned thumbnails.
+    fn cancel_gallery_scan(&self);
+    /// Returns the current local UTC offset in minutes synchronously.
+    fn local_utc_offset_min(&self) -> i16;
 }
 
 /// Something that happened outside the app's own UI.
@@ -58,6 +151,12 @@ pub enum PlatformEvent {
     Shared(Result<(), String>),
     /// The system back button or gesture was used.
     BackPressed,
+    /// Permission facts changed or were returned after a request.
+    GalleryAccessChanged(AccessFacts),
+    /// New gallery metadata is available.
+    GalleryBatch(GalleryBatch),
+    /// The gallery pass finished. An interrupted or failed pass reports false.
+    GalleryScanDone { complete: bool },
 }
 
 /// Delivers `event` to the controller in the UI thread. May be called from any thread.

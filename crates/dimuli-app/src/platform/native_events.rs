@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use super::PlatformEvent;
+use super::{AccessFacts, PlatformEvent};
 
 /// Builds the event for the paths Kotlin copied into the cache. An empty list means the user
 /// cancelled when no copies failed; empty strings count as failed copies.
@@ -46,9 +46,45 @@ pub(super) fn shared_event(ok: bool) -> PlatformEvent {
     })
 }
 
+/// Decodes the gallery permission flags produced by the Kotlin activity.
+pub(super) fn access_facts(bits: i32) -> AccessFacts {
+    let bits = u32::try_from(bits).unwrap_or_default();
+    AccessFacts {
+        images: bits & 1 != 0,
+        selected: bits & 2 != 0,
+        rationale: bits & 4 != 0,
+        location: bits & 8 != 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn access_facts_decodes_each_bit() {
+        for (bits, expected) in [
+            (1, (true, false, false, false)),
+            (2, (false, true, false, false)),
+            (4, (false, false, true, false)),
+            (8, (false, false, false, true)),
+            (15, (true, true, true, true)),
+            (0, (false, false, false, false)),
+            (-1, (false, false, false, false)),
+            (16 | 4, (false, false, true, false)),
+        ] {
+            let facts = access_facts(bits);
+            assert_eq!(
+                (
+                    facts.images,
+                    facts.selected,
+                    facts.rationale,
+                    facts.location
+                ),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn picked_paths_carry_the_failed_copy_count() {

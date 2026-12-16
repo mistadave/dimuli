@@ -11,8 +11,10 @@ use jni::refs::Global;
 use jni::{Env, JValue, JavaVM, jni_sig, jni_str, native_method};
 use slint::android::AndroidApp;
 
-use super::native_events::{images_picked_event, pick_failed_event, saved_event, shared_event};
-use super::{Platform, PlatformEvent, post_event};
+use super::native_events::{
+    access_facts, images_picked_event, pick_failed_event, saved_event, shared_event,
+};
+use super::{AccessFacts, Platform, PlatformEvent, ScanWindow, post_event};
 use crate::texts;
 
 /// Local reference capacity per JNI call; `forget_images` makes one string per image (`MAX_IMAGES`) plus
@@ -243,6 +245,159 @@ impl Platform for AndroidPlatform {
 
     fn close_app(&self) {
         self.call_void(jni_str!("finish"));
+    }
+    /// Reads the Kotlin `galleryAccessFacts` permission flags.
+    fn gallery_access(&self) -> AccessFacts {
+        let result = self.with_activity(|env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("galleryAccessFacts"),
+                jni_sig!(() -> jint),
+                &[],
+            )?
+            .i()
+        });
+        match result {
+            Ok(bits) => access_facts(bits),
+            Err(error) => {
+                log::error!("cannot read gallery permissions: {error}");
+                AccessFacts::default()
+            }
+        }
+    }
+
+    /// Asks Kotlin `requestGalleryAccess` to open the photo permission dialog.
+    fn request_gallery_access(&self) {
+        self.call_void(jni_str!("requestGalleryAccess"));
+    }
+
+    /// Asks Kotlin `requestLocationAccess` to open the separate location permission dialog.
+    fn request_location_access(&self) {
+        self.call_void(jni_str!("requestLocationAccess"));
+    }
+
+    /// Opens Android settings through Kotlin `openAppSettings`.
+    fn open_app_settings(&self) {
+        self.call_void(jni_str!("openAppSettings"));
+    }
+
+    /// Starts the background Kotlin `scanGallery` operation.
+    fn scan_gallery(&self, with_location: bool, window: ScanWindow) {
+        let max = i32::try_from(window.max_photos).unwrap_or(i32::MAX);
+        let result = self.with_activity(|env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("scanGallery"),
+                jni_sig!((location: jboolean, since: jlong, max: jint) -> void),
+                &[
+                    JValue::Bool(with_location),
+                    JValue::Long(window.since_utc_ms),
+                    JValue::Int(max),
+                ],
+            )?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::error!("cannot start the gallery scan: {error}");
+            post_event(PlatformEvent::GalleryScanDone { complete: false });
+        }
+    }
+
+    /// Starts the background Kotlin `readLocations` operation.
+    fn read_locations(&self, window: ScanWindow) {
+        let max = i32::try_from(window.max_photos).unwrap_or(i32::MAX);
+        let result = self.with_activity(|env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("readLocations"),
+                jni_sig!((since: jlong, max: jint) -> void),
+                &[JValue::Long(window.since_utc_ms), JValue::Int(max)],
+            )?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::error!("cannot start reading photo locations: {error}");
+            post_event(PlatformEvent::GalleryScanDone { complete: false });
+        }
+    }
+
+    /// Sends a bounded priority request to Kotlin `prepareThumbnails`.
+    fn prepare_thumbnails(&self, ids: &[u64], with_location: bool) {
+        let ids: Vec<_> = ids
+            .iter()
+            .filter_map(|id| i64::try_from(*id).ok())
+            .take(64)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let result = self.with_activity(|env, activity| {
+            let array = env.new_long_array(ids.len())?;
+            array.set_region(env, 0, &ids)?;
+            env.call_method(
+                activity,
+                jni_str!("prepareThumbnails"),
+                jni_sig!((ids: jlong[], location: jboolean) -> void),
+                &[JValue::Object(&array), JValue::Bool(with_location)],
+            )?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::error!("cannot start gallery thumbnail preparation: {error}");
+        }
+    }
+
+    /// Opens selected gallery IDs through Kotlin `openPhotos`.
+    fn open_photos(&self, ids: &[u64]) {
+        let ids: Vec<_> = ids
+            .iter()
+            .filter_map(|id| i64::try_from(*id).ok())
+            .take(collage_core::MAX_IMAGES)
+            .collect();
+        if ids.is_empty() {
+            post_event(pick_failed_event());
+            return;
+        }
+        let result = self.with_activity(|env, activity| {
+            let array = env.new_long_array(ids.len())?;
+            array.set_region(env, 0, &ids)?;
+            env.call_method(
+                activity,
+                jni_str!("openPhotos"),
+                jni_sig!((ids: jlong[]) -> void),
+                &[JValue::Object(&array)],
+            )?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::error!("cannot open gallery photos: {error}");
+            post_event(pick_failed_event());
+        }
+    }
+
+    /// Requests cancellation and cache cleanup through Kotlin `cancelGalleryScan`.
+    fn cancel_gallery_scan(&self) {
+        self.call_void(jni_str!("cancelGalleryScan"));
+    }
+
+    /// Reads the device's offset in minutes from Kotlin `localUtcOffsetMin`.
+    fn local_utc_offset_min(&self) -> i16 {
+        let result = self.with_activity(|env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("localUtcOffsetMin"),
+                jni_sig!(() -> jint),
+                &[],
+            )?
+            .i()
+        });
+        match result {
+            Ok(value) => value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            Err(error) => {
+                log::error!("cannot read the device UTC offset: {error}");
+                0
+            }
+        }
     }
 }
 

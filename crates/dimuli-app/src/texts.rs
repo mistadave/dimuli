@@ -14,7 +14,6 @@ pub(crate) const NO_IMAGE_ARGUMENTS: &str = "Keine Bilder angegeben. Starte die 
 pub(crate) const SAVE_FAILED: &str =
     "Die Collage konnte nicht als Bild gespeichert werden. Bitte versuche es noch einmal.";
 // Only used by the Android platform (and its host tests) until the desktop needs them.
-#[cfg(any(target_os = "android", test))]
 pub(crate) const PICK_FAILED: &str =
     "Die Bildauswahl konnte nicht geöffnet werden. Bitte versuche es noch einmal.";
 #[cfg(any(target_os = "android", test))]

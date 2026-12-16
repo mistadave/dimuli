@@ -443,6 +443,10 @@ impl Controller {
                 }
             }
             PlatformEvent::Shared(result) => self.update(|s| s.share_finished(result)),
+            // The gallery controller wiring is added with the consent flow.
+            PlatformEvent::GalleryAccessChanged(_)
+            | PlatformEvent::GalleryBatch(_)
+            | PlatformEvent::GalleryScanDone { .. } => {}
             PlatformEvent::BackPressed => {
                 let outcome = self.state.borrow_mut().request_back();
                 self.refresh();
