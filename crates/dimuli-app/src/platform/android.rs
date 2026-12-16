@@ -6,13 +6,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use jni::errors::LogErrorAndDefault;
-use jni::objects::{JObject, JObjectArray, JString};
+use jni::objects::{JLongArray, JObject, JObjectArray, JString};
 use jni::refs::Global;
 use jni::{Env, JValue, JavaVM, jni_sig, jni_str, native_method};
 use slint::android::AndroidApp;
 
 use super::native_events::{
-    access_facts, images_picked_event, pick_failed_event, saved_event, shared_event,
+    MAX_BATCH_ROWS, MAX_BATCH_STRINGS, STRIDE, access_facts, gallery_batch_event,
+    images_picked_event, pick_failed_event, saved_event, shared_event,
 };
 use super::{AccessFacts, Platform, PlatformEvent, ScanWindow, post_event};
 use crate::texts;
@@ -403,7 +404,7 @@ impl Platform for AndroidPlatform {
 
 // jni 0.22.4's macro expansion calls AtomicBool::fetch_update (deprecated since Rust 1.99).
 #[allow(deprecated)]
-const NATIVES: [jni::NativeMethod<'static>; 6] = [
+const NATIVES: [jni::NativeMethod<'static>; 9] = [
     native_method! {
         fn native_back_pressed(),
         fn = native_back_pressed,
@@ -432,6 +433,21 @@ const NATIVES: [jni::NativeMethod<'static>; 6] = [
     native_method! {
         fn native_shared(ok: jboolean),
         fn = native_shared,
+        error_policy = LogErrorAndDefault
+    },
+    native_method! {
+        fn native_gallery_access(facts: jint),
+        fn = native_gallery_access,
+        error_policy = LogErrorAndDefault
+    },
+    native_method! {
+        fn native_gallery_batch(kind: jint, data: jlong[], strings: java.lang.String[], dir: java.lang.String),
+        fn = native_gallery_batch,
+        error_policy = LogErrorAndDefault
+    },
+    native_method! {
+        fn native_gallery_scan_done(complete: jboolean),
+        fn = native_gallery_scan_done,
         error_policy = LogErrorAndDefault
     },
 ];
@@ -503,5 +519,60 @@ fn native_shared<'local>(
 ) -> jni::errors::Result<()> {
     log::info!("share sheet opened: {ok}");
     post_event(shared_event(ok));
+    Ok(())
+}
+
+/// Kotlin reports a change in gallery access.
+fn native_gallery_access<'local>(
+    _env: &mut Env<'local>,
+    _this: JObject<'local>,
+    facts: i32,
+) -> jni::errors::Result<()> {
+    post_event(PlatformEvent::GalleryAccessChanged(access_facts(facts)));
+    Ok(())
+}
+
+/// Kotlin reports a gallery batch. Check lengths before copying across JNI.
+fn native_gallery_batch<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    kind: i32,
+    data: JLongArray<'local>,
+    strings: JObjectArray<'local, JString<'local>>,
+    dir: JString<'local>,
+) -> jni::errors::Result<()> {
+    let values = data.len(env)?;
+    let count = strings.len(env)?;
+    if values > MAX_BATCH_ROWS * STRIDE
+        || !values.is_multiple_of(STRIDE)
+        || count > MAX_BATCH_STRINGS
+    {
+        log::warn!("discarding malformed gallery batch: {values} values, {count} strings");
+        return Ok(());
+    }
+    let mut words = vec![0; values];
+    data.get_region(env, 0, &mut words)?;
+    let mut dictionary = Vec::with_capacity(count);
+    for index in 0..count {
+        dictionary.push(
+            env.with_local_frame(2, |env| strings.get_element(env, index)?.try_to_string(env))?,
+        );
+    }
+    let dir = dir.try_to_string(env)?;
+    if let Some(event) = gallery_batch_event(kind, &words, &dictionary, &dir) {
+        post_event(event);
+    } else {
+        log::warn!("discarding invalid gallery batch: {values} values, {count} strings");
+    }
+    Ok(())
+}
+
+/// Kotlin reports a terminal result for the gallery pass.
+fn native_gallery_scan_done<'local>(
+    _env: &mut Env<'local>,
+    _this: JObject<'local>,
+    complete: bool,
+) -> jni::errors::Result<()> {
+    post_event(PlatformEvent::GalleryScanDone { complete });
     Ok(())
 }

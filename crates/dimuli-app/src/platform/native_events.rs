@@ -2,9 +2,12 @@
 //!
 //! Pure functions, so the mapping is covered by host tests; the JNI glue in `android.rs` stays thin.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::{AccessFacts, PlatformEvent};
+use collage_core::suggest::{FaceInfo, GeoPoint};
+
+use super::{AccessFacts, BatchKind, GalleryBatch, PhotoRecord, PlatformEvent};
 
 /// Builds the event for the paths Kotlin copied into the cache. An empty list means the user
 /// cancelled when no copies failed; empty strings count as failed copies.
@@ -57,9 +60,431 @@ pub(super) fn access_facts(bits: i32) -> AccessFacts {
     }
 }
 
+/// Number of longs per row in GalleryScanner.kt's layout table.
+pub(super) const STRIDE: usize = 18;
+/// Limits input copied from the Java arrays.
+pub(super) const MAX_BATCH_ROWS: usize = 1000;
+pub(super) const MAX_BATCH_STRINGS: usize = 512;
+const KIND_BASE: i32 = 0;
+const KIND_EXTRA: i32 = 1;
+const KIND_LOCATIONS: i32 = 2;
+const FAVORITE: i64 = 1;
+const THUMBNAIL: i64 = 2;
+const EXIF_OFFSET: i64 = 4;
+const MIN_EDGE: u32 = 200;
+const FACE_BOX_FACTOR: f32 = 2.5;
+
+/// Decodes the fixed-width batches described in GalleryScanner.kt's KDoc.
+/// Malformed batch shapes are rejected. Malformed rows are skipped independently.
+pub(super) fn gallery_batch_event(
+    kind: i32,
+    data: &[i64],
+    strings: &[String],
+    dir: &str,
+) -> Option<PlatformEvent> {
+    let kind = match kind {
+        KIND_BASE => BatchKind::Base,
+        KIND_EXTRA => BatchKind::Extra,
+        KIND_LOCATIONS => BatchKind::Locations,
+        _ => return None,
+    };
+    let (rows, trailing) = data.as_chunks::<STRIDE>();
+    if !trailing.is_empty() || rows.len() > MAX_BATCH_ROWS || strings.len() > MAX_BATCH_STRINGS {
+        return None;
+    }
+    let dictionary: Vec<Arc<str>> = strings
+        .iter()
+        .map(|value| Arc::from(value.as_str()))
+        .collect();
+    let dir = Path::new(dir);
+    let photos = rows
+        .iter()
+        .filter_map(|row| gallery_record(kind, row, &dictionary, dir))
+        .collect();
+    Some(PlatformEvent::GalleryBatch(GalleryBatch { kind, photos }))
+}
+
+fn gallery_record(
+    kind: BatchKind,
+    row: &[i64; STRIDE],
+    dictionary: &[Arc<str>],
+    dir: &Path,
+) -> Option<PhotoRecord> {
+    let &[
+        id,
+        taken,
+        modified,
+        added,
+        offset,
+        width,
+        height,
+        orientation,
+        flags,
+        bucket,
+        lens,
+        latitude,
+        longitude,
+        altitude,
+        face_count,
+        eyes,
+        thumb_width,
+        thumb_height,
+    ] = row;
+
+    let id = u64::try_from(id).ok().filter(|id| *id > 0)?;
+    let lookup = |index| {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| dictionary.get(index))
+    };
+    let offset = i16::try_from(offset)
+        .ok()
+        .filter(|value| (-1080..=1080).contains(value));
+    let mut photo = PhotoRecord {
+        id,
+        ..PhotoRecord::default()
+    };
+    if kind == BatchKind::Base {
+        let width = u32::try_from(width).ok().filter(|w| *w >= MIN_EDGE)?;
+        let height = u32::try_from(height).ok().filter(|h| *h >= MIN_EDGE)?;
+        let fallback = |seconds: i64| (seconds > 0).then(|| seconds.checked_mul(1000)).flatten();
+        let timestamp = (taken > 0)
+            .then_some(taken)
+            .or_else(|| fallback(modified))
+            .or_else(|| fallback(added))?;
+        photo.taken_utc_ms = Some(timestamp);
+        photo.date_exact = taken > 0;
+        photo.utc_offset_min = offset;
+        photo.size = Some(if matches!(orientation, 90 | 270) {
+            (height, width)
+        } else {
+            (width, height)
+        });
+        photo.favorite = Some(flags & FAVORITE != 0);
+        photo.bucket = lookup(bucket).cloned();
+        return Some(photo);
+    }
+
+    photo.gps = coordinates(latitude, longitude);
+    if photo.gps.is_some() {
+        photo.altitude_m = i32::try_from(altitude)
+            .ok()
+            .filter(|value| (-5000..=90_000).contains(value))
+            .map(|value| scaled_f32(f64::from(value) / 10.0));
+    }
+    if kind == BatchKind::Extra {
+        if flags & EXIF_OFFSET != 0 {
+            photo.utc_offset_min = offset;
+        }
+        photo.front_camera = lookup(lens).and_then(|model| is_front_lens(model));
+        photo.faces = u8::try_from(face_count).ok().map(|count| {
+            let eyes_px = if count == 0 {
+                0.0
+            } else {
+                u16::try_from(eyes)
+                    .ok()
+                    .map_or(0.0, |value| f32::from(value) / 100.0)
+            };
+            let width = u32::try_from(thumb_width).unwrap_or_default();
+            let height = u32::try_from(thumb_height).unwrap_or_default();
+            FaceInfo {
+                count,
+                largest_area: face_area_share(eyes_px, width, height),
+            }
+        });
+        if flags & THUMBNAIL != 0 && dir.is_absolute() {
+            photo.thumbnail = Some(dir.join(format!("t-{id}.jpg")));
+        }
+    }
+    Some(photo)
+}
+
+fn coordinates(lat: i64, lon: i64) -> Option<GeoPoint> {
+    let lat = i32::try_from(lat)
+        .ok()
+        .filter(|value| (-900_000_000..=900_000_000).contains(value))?;
+    let lon = i32::try_from(lon)
+        .ok()
+        .filter(|value| (-1_800_000_000..=1_800_000_000).contains(value))?;
+    (lat != 0 || lon != 0).then(|| GeoPoint {
+        lat: f64::from(lat) / 10_000_000.0,
+        lon: f64::from(lon) / 10_000_000.0,
+    })
+}
+
+fn is_front_lens(model: &str) -> Option<bool> {
+    let model = model.trim();
+    (!model.is_empty()).then(|| {
+        let ascii = model.to_ascii_lowercase();
+        ascii.contains("front") || ascii.contains("selfie")
+    })
+}
+
+fn face_area_share(eyes_px: f32, width: u32, height: u32) -> f32 {
+    if width == 0 || height == 0 || !eyes_px.is_finite() || eyes_px <= 0.0 {
+        return 0.0;
+    }
+    let side = f64::from(FACE_BOX_FACTOR) * f64::from(eyes_px);
+    scaled_f32((side * side / (f64::from(width) * f64::from(height))).min(1.0))
+}
+
+// The caller supplies bounded finite values, and this clamp also bounds any future caller.
+fn scaled_f32(value: f64) -> f32 {
+    value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(fields: &[(usize, i64)]) -> [i64; 18] {
+        let mut row = [i64::MIN; 18];
+        for &(index, value) in fields {
+            if let Some(slot) = row.get_mut(index) {
+                *slot = value;
+            }
+        }
+        row
+    }
+
+    fn base(fields: &[(usize, i64)]) -> [i64; 18] {
+        let mut all = vec![
+            (0, 7),
+            (1, 5555),
+            (4, 60),
+            (5, 4000),
+            (6, 3000),
+            (7, 0),
+            (8, 1),
+            (9, 0),
+        ];
+        all.extend_from_slice(fields);
+        row(&all)
+    }
+
+    fn records(kind: i32, rows: &[i64], strings: &[String], dir: &str) -> Vec<PhotoRecord> {
+        let Some(PlatformEvent::GalleryBatch(batch)) =
+            gallery_batch_event(kind, rows, strings, dir)
+        else {
+            unreachable!()
+        };
+        batch.photos
+    }
+
+    #[test]
+    fn gallery_batch_decodes_base_metadata() {
+        let photos = records(0, &base(&[]), &["Camera".into()], "");
+        assert_eq!(
+            photos,
+            [PhotoRecord {
+                id: 7,
+                taken_utc_ms: Some(5555),
+                date_exact: true,
+                utc_offset_min: Some(60),
+                size: Some((4000, 3000)),
+                favorite: Some(true),
+                bucket: Some("Camera".into()),
+                ..PhotoRecord::default()
+            }]
+        );
+    }
+
+    #[test]
+    fn gallery_batch_rotates_raw_sizes() {
+        for degrees in [90, 270] {
+            assert_eq!(
+                records(0, &base(&[(7, degrees)]), &[], "")
+                    .first()
+                    .and_then(|p| p.size),
+                Some((3000, 4000))
+            );
+        }
+    }
+
+    #[test]
+    fn gallery_batch_filters_small_or_missing_sizes() {
+        for dimensions in [(199, 3000), (0, 0), (4000, i64::MIN)] {
+            assert!(records(0, &base(&[(5, dimensions.0), (6, dimensions.1)]), &[], "").is_empty());
+        }
+        assert_eq!(records(0, &base(&[(5, 200), (6, 200)]), &[], "").len(), 1);
+    }
+
+    #[test]
+    fn gallery_batch_checks_each_date_fallback() {
+        for (taken, modified, added, date, exact) in [
+            (5555, 12, 13, Some(5555), true),
+            (i64::MIN, 12, 13, Some(12_000), false),
+            (i64::MIN, i64::MAX, 13, Some(13_000), false),
+            (0, 0, 0, None, false),
+        ] {
+            let photos = records(
+                0,
+                &base(&[(1, taken), (2, modified), (3, added), (4, 2000)]),
+                &[],
+                "",
+            );
+            assert_eq!(
+                photos
+                    .first()
+                    .map(|p| (p.taken_utc_ms, p.date_exact, p.utc_offset_min)),
+                date.map(|value| (Some(value), exact, None))
+            );
+        }
+    }
+
+    #[test]
+    fn gallery_batch_rejects_malformed_shapes() {
+        for (kind, rows, strings) in [
+            (9, vec![], vec![]),
+            (0, vec![0; 17], vec![]),
+            (0, vec![0; 18 * 1001], vec![]),
+            (0, vec![], vec![String::new(); 513]),
+        ] {
+            assert!(gallery_batch_event(kind, &rows, &strings, "").is_none());
+        }
+    }
+
+    #[test]
+    fn gallery_batch_ignores_invalid_dictionary_ids() {
+        for index in [5, -7] {
+            let photos = records(0, &base(&[(9, index)]), &["A".into()], "");
+            assert_eq!(photos.first().map(|p| p.bucket.clone()), Some(None));
+        }
+    }
+
+    #[test]
+    fn gallery_batch_drops_invalid_photo_ids() {
+        for id in [-1, 0] {
+            assert!(records(0, &base(&[(0, id)]), &[], "").is_empty());
+        }
+    }
+
+    #[test]
+    fn gallery_batch_decodes_extra_fields() {
+        let dir = std::env::temp_dir();
+        let data = row(&[
+            (0, 7),
+            (4, 60),
+            (8, 6),
+            (10, 0),
+            (14, 2),
+            (15, 4000),
+            (16, 256),
+            (17, 192),
+        ]);
+        let photos = records(
+            1,
+            &data,
+            &["Pixel 7 FRONT lens".into()],
+            &dir.to_string_lossy(),
+        );
+        assert_eq!(
+            photos,
+            [PhotoRecord {
+                id: 7,
+                utc_offset_min: Some(60),
+                front_camera: Some(true),
+                faces: Some(collage_core::suggest::FaceInfo {
+                    count: 2,
+                    largest_area: face_area_share(40.0, 256, 192)
+                }),
+                thumbnail: Some(dir.join("t-7.jpg")),
+                ..PhotoRecord::default()
+            }]
+        );
+        assert_eq!(
+            records(1, &row(&[(0, 7), (4, 60), (8, 0)]), &[], "")
+                .first()
+                .and_then(|p| p.utc_offset_min),
+            None
+        );
+    }
+
+    #[test]
+    fn gallery_batch_validates_gps() {
+        for (lat, lon) in [(950_000_000, 1), (1, 2_000_000_000), (0, 0), (i64::MIN, 1)] {
+            assert!(
+                records(
+                    1,
+                    &row(&[(0, 7), (11, lat), (12, lon), (13, 23500)]),
+                    &[],
+                    ""
+                )
+                .first()
+                .is_some_and(|p| p.gps.is_none() && p.altitude_m.is_none())
+            );
+        }
+        let gps = row(&[(0, 7), (11, 473_769_000), (12, 85_417_000), (13, 23500)]);
+        let photos = records(1, &gps, &[], "");
+        assert!(photos.first().is_some_and(|p| {
+            p.gps
+                .is_some_and(|g| (g.lat - 47.3769).abs() < 1e-8 && (g.lon - 8.5417).abs() < 1e-8)
+                && p.altitude_m
+                    .is_some_and(|a| (a - 2350.0).abs() < f32::EPSILON)
+        }));
+        let invalid_altitude = row(&[(0, 7), (11, 1), (12, 1), (13, 99999)]);
+        assert!(
+            records(1, &invalid_altitude, &[], "")
+                .first()
+                .is_some_and(|p| p.gps.is_some() && p.altitude_m.is_none())
+        );
+    }
+
+    #[test]
+    fn gallery_batch_location_rows_only_carry_gps() {
+        let data = row(&[
+            (0, 7),
+            (8, 7),
+            (4, 60),
+            (14, 2),
+            (15, 4000),
+            (16, 256),
+            (17, 192),
+            (11, 10_000_000),
+            (12, 20_000_000),
+        ]);
+        let dir = std::env::temp_dir();
+        let photos = records(2, &data, &[], &dir.to_string_lossy());
+        assert_eq!(
+            photos,
+            [PhotoRecord {
+                id: 7,
+                gps: Some(collage_core::suggest::GeoPoint { lat: 1.0, lon: 2.0 }),
+                ..PhotoRecord::default()
+            }]
+        );
+    }
+
+    #[test]
+    fn gallery_batch_ignores_relative_or_empty_thumbnail_dirs() {
+        for dir in ["", "relative"] {
+            assert!(
+                records(1, &row(&[(0, 7), (8, 2)]), &[], dir)
+                    .first()
+                    .is_some_and(|p| p.thumbnail.is_none())
+            );
+        }
+    }
+
+    #[test]
+    fn is_front_lens_matches_common_models() {
+        for (model, expected) in [
+            ("iPhone front camera", Some(true)),
+            ("Galaxy S21 FRONT", Some(true)),
+            ("selfie", Some(true)),
+            ("Pixel back camera", Some(false)),
+            ("  ", None),
+        ] {
+            assert_eq!(is_front_lens(model), expected);
+        }
+    }
+
+    #[test]
+    fn face_area_share_grows_and_clamps() {
+        assert!(face_area_share(10.0, 256, 192) < face_area_share(40.0, 256, 192));
+        assert!((face_area_share(1000.0, 256, 192) - 1.0).abs() < f32::EPSILON);
+        assert!(face_area_share(40.0, 0, 192).abs() < f32::EPSILON);
+    }
 
     #[test]
     fn access_facts_decodes_each_bit() {

@@ -343,6 +343,15 @@ class MainActivity : NativeActivity() {
     /** Rust: `native_back_pressed` in platform/android.rs, JNI signature `()V`. */
     private external fun nativeBackPressed()
 
+    /** Reports photo and location permissions to Rust's native_gallery_access (wired in 10.1-20). */
+    private external fun nativeGalleryAccess(facts: Int)
+
+    /** Sends a GalleryScanner batch to Rust's native_gallery_batch (wired in 10.1-20). */
+    private external fun nativeGalleryBatch(kind: Int, data: LongArray, strings: Array<String>, dir: String)
+
+    /** Reports the terminal scan result to Rust's native_gallery_scan_done (wired in 10.1-20). */
+    private external fun nativeGalleryScanDone(complete: Boolean)
+
     /**
      * Runs [task] on [io]. After [onDestroy] the executor rejects work; [onRejected] then reports the
      * failure so the Rust side does not wait forever (and the JNI/UI thread does not throw).

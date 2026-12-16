@@ -136,7 +136,7 @@ Auto-collage from the device gallery follows `docs/AUTO_COLLAGE_PLAN.md` and `10
 
 ### Auto-Collage App and Android
 
-- [ ] **AUTO-07**: The `Platform` trait gains the gallery methods and events confirmed in 10.1-06 (D-17); the desktop implements them with `cargo run -p dimuli-app -- --gallery <dir>` (JPEG/PNG, file time, no GPS/faces/favourites, thumbnails made in Rust, access granted); the JNI batch decoding lives in `native_events.rs` and is host-tested (D-10, D-21).
+- [x] **AUTO-07**: The `Platform` trait gains the gallery methods and events confirmed in 10.1-06 (D-17); the desktop implements them with `cargo run -p dimuli-app -- --gallery <dir>` (JPEG/PNG, file time, no GPS/faces/favourites, thumbnails made in Rust, access granted); the JNI batch decoding lives in `native_events.rs` and is host-tested (D-10, D-21).
 - [ ] **AUTO-08**: `AppState` keeps the gallery state, re-runs `suggest` in a short-lived background thread debounced to 300 ms after each batch (stale results dropped), renders mini previews one job at a time, visible ones first, at most 60 kept, and opens a suggestion through the same `ImagesPicked` path as a pick (after the "Neue Collage" confirmation when a collage is retained) (D-11, D-15, D-18).
 - [ ] **AUTO-09**: UI: without access the start screen shows the consent card; with access 2-3 suggestion cards (mini preview, title, "n Bilder", loading cards ("Platzhalter") while scanning) and "Mehr Vorschläge"; the catalogue lists all criteria with count (empty ones greyed at the bottom with a reason; location criteria show "Ortsdaten nicht erlaubt" with "Erlauben"); a criterion shows its suggestions as a grid, newest first; built and checked on the desktop first (D-16).
 - [ ] **AUTO-10**: Android: Kotlin requests the permissions with the framework APIs of the `NativeActivity`, re-checks on `onResume`, queries MediaStore (excluding `Pictures/dimuli`, screenshots and edges < 200 px), reads EXIF with the framework `ExifInterface`, writes 256 px thumbnails to `cacheDir/suggest/` (cleared on start), counts faces with `FaceDetector`, sends results to Rust in batches (MediaStore data first), cancels on `onStop`, and opens a suggestion through the existing picker copy path (D-07..D-11).
@@ -250,7 +250,7 @@ Which phases cover which requirements. Phase N corresponds to `docs/PLAN.md` mil
 | AUTO-04 | Phase 10.1 | Pending |
 | AUTO-05 | Phase 10.1 | Complete |
 | AUTO-06 | Phase 10.1 | Pending |
-| AUTO-07 | Phase 10.1 | Pending |
+| AUTO-07 | Phase 10.1 | Complete |
 | AUTO-08 | Phase 10.1 | Pending |
 | AUTO-09 | Phase 10.1 | Pending |
 | AUTO-10 | Phase 10.1 | Pending |
