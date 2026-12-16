@@ -25,7 +25,12 @@ pub(crate) fn finish(group: &Group<'_>, today: Date, params: &SuggestParams) -> 
         params.max_select
     };
     let max = max.min(crate::MAX_IMAGES);
-    let min = params.min_select.max(1);
+    // Anniversary suggestions have their own, lower minimum.
+    let min = match group.criterion {
+        super::Criterion::OnThisDay => params.min_select.min(params.on_this_day_min),
+        _ => params.min_select,
+    }
+    .max(1);
     if group.photos.len().min(max) < min {
         return None;
     }
