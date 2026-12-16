@@ -3,7 +3,7 @@
 //! Only the controller owns and mutates an [`AppState`], always in the UI thread. All methods here are plain
 //! Rust without any window, so the behavior can be unit-tested.
 
-use collage_core::suggest::Criterion;
+use collage_core::suggest::{Criterion, Date, SuggestParams};
 use collage_core::{
     Adjustments, AspectRatio, CellId, CellTransform, Collage, CoreError, DividerId, ExportOptions,
     FilterSlider, ImageId, ImageMeta, ImageSource, MAX_IMAGES, Preset, Rgba, Size, Style, Template,
@@ -13,7 +13,8 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::path::PathBuf;
 
 use crate::gallery::{
-    GalleryAccess, GalleryCommand, GalleryState, Permission, ScanKind, classify_access,
+    GalleryAccess, GalleryCommand, GalleryState, Permission, ScanKind, SuggestJob, SuggestResult,
+    classify_access,
 };
 use crate::images::{ImageStore, LoadedImage, preview_max_edge, previews_over_budget};
 use crate::platform::{AccessFacts, GalleryBatch};
@@ -1116,7 +1117,53 @@ impl AppState {
         if self.settings.gallery.suggestions && self.gallery.access.readable() {
             let allowed = self.location_allowed();
             self.gallery.merge(batch, allowed);
+            self.gallery.dirty = true;
         }
+    }
+
+    #[allow(
+        dead_code,
+        reason = "The controller timer is wired in the next step of Plan 10.1-15"
+    )]
+    pub(crate) fn begin_suggest(&mut self, today: Date) -> Option<SuggestJob> {
+        let gallery = &mut self.gallery;
+        if !self.settings.gallery.suggestions
+            || !gallery.access.readable()
+            || !gallery.dirty
+            || gallery.suggest_in_flight
+        {
+            return None;
+        }
+        gallery.suggest_in_flight = true;
+        gallery.dirty = false;
+        Some(SuggestJob {
+            seq: gallery.suggest_seq,
+            photos: gallery.snapshot(),
+            today,
+            params: SuggestParams::default(),
+        })
+    }
+
+    #[allow(
+        dead_code,
+        reason = "The controller timer is wired in the next step of Plan 10.1-15"
+    )]
+    pub(crate) fn finish_suggest(&mut self, result: SuggestResult) -> bool {
+        let gallery = &mut self.gallery;
+        gallery.suggest_in_flight = false;
+        if result.seq == gallery.suggest_seq
+            && gallery.access.readable()
+            && self.settings.gallery.suggestions
+        {
+            gallery.suggestions = result.suggestions;
+            gallery.start = result.start;
+        }
+        gallery.dirty && gallery.access.readable() && self.settings.gallery.suggestions
+    }
+
+    pub(crate) fn suggest_spawn_failed(&mut self) {
+        self.gallery.suggest_in_flight = false;
+        self.gallery.dirty = true;
     }
 
     pub(crate) fn gallery_scan_done(&mut self, complete: bool) -> Vec<GalleryCommand> {
@@ -2179,6 +2226,60 @@ mod tests {
     use super::*;
     use collage_core::collage::MAX_SPACING;
     use slint::{Rgba8Pixel, SharedPixelBuffer};
+
+    #[test]
+    fn gallery_suggest_installs_results_and_queues_new_data() {
+        let mut state = AppState::new();
+        state.gallery_access_changed(readable_gallery(false), true);
+        let today = Date {
+            year: 2026,
+            month: 12,
+            day: 15,
+        };
+        let batch = GalleryBatch {
+            kind: crate::platform::BatchKind::Base,
+            photos: (1..=5_i64)
+                .map(|i| crate::platform::PhotoRecord {
+                    id: u64::try_from(i).unwrap_or_default(),
+                    taken_utc_ms: Some(today.days() * 86_400_000 + i * 60_000),
+                    size: Some((640, 480)),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        state.gallery_batch(batch.clone());
+        let Some(job) = state.begin_suggest(today) else {
+            unreachable!()
+        };
+        assert_eq!(job.photos.len(), 5);
+        state.gallery_batch(batch);
+        assert!(state.begin_suggest(today).is_none());
+        assert!(state.finish_suggest(crate::gallery::run_suggest(job)));
+        assert_eq!(state.gallery.suggestions.len(), 1);
+        assert_eq!(state.gallery.start, [0]);
+    }
+
+    #[test]
+    fn gallery_stale_suggest_result_is_dropped() {
+        let mut state = AppState::new();
+        let today = Date {
+            year: 2026,
+            month: 12,
+            day: 15,
+        };
+        state.gallery.dirty = true;
+        assert!(state.begin_suggest(today).is_none());
+        state.gallery_access_changed(readable_gallery(false), true);
+        let Some(job) = state.begin_suggest(today) else {
+            unreachable!()
+        };
+        state.set_suggestions_enabled(false);
+        assert!(state.begin_suggest(today).is_none());
+        let mut stale = crate::gallery::run_suggest(job);
+        stale.start.push(0);
+        assert!(!state.finish_suggest(stale));
+        assert!(state.gallery.start.is_empty());
+    }
 
     fn readable_gallery(location: bool) -> AccessFacts {
         AccessFacts {

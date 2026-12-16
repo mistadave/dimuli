@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use collage_core::suggest::{Date, PhotoInfo, local_day};
+use collage_core::suggest::{
+    Date, PhotoInfo, SuggestParams, Suggestion, local_day, pick_for_start, suggest,
+};
 
 use crate::platform::{AccessFacts, BatchKind, GalleryBatch, ScanWindow};
 
@@ -81,6 +83,29 @@ pub(crate) enum ScanKind {
     Locations,
 }
 
+pub(crate) struct SuggestJob {
+    pub(crate) seq: u64,
+    pub(crate) photos: Arc<[PhotoInfo]>,
+    pub(crate) today: Date,
+    pub(crate) params: SuggestParams,
+}
+
+pub(crate) struct SuggestResult {
+    pub(crate) seq: u64,
+    pub(crate) suggestions: Vec<Suggestion>,
+    pub(crate) start: Vec<usize>,
+}
+
+pub(crate) fn run_suggest(job: SuggestJob) -> SuggestResult {
+    let suggestions = suggest(&job.photos, job.today, &job.params);
+    let start = pick_for_start(&suggestions, &job.params);
+    SuggestResult {
+        seq: job.seq,
+        suggestions,
+        start,
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct GalleryState {
     pub(crate) access: GalleryAccess,
@@ -92,6 +117,11 @@ pub(crate) struct GalleryState {
     pub(crate) locations_read: bool,
     pub(crate) pending: Option<ScanKind>,
     pub(crate) awaiting_photo_answer: bool,
+    pub(crate) suggestions: Vec<Suggestion>,
+    pub(crate) start: Vec<usize>,
+    pub(crate) suggest_seq: u64,
+    pub(crate) suggest_in_flight: bool,
+    pub(crate) dirty: bool,
     location_allowed: bool,
 }
 
@@ -173,12 +203,19 @@ impl GalleryState {
         }
         self.locations_read = false;
         self.location_allowed = false;
+        self.suggestions
+            .retain(|item| !item.criterion.needs_location());
+        self.start = pick_for_start(&self.suggestions, &SuggestParams::default());
+        self.suggest_seq = self.suggest_seq.wrapping_add(1);
+        self.dirty = !self.photos.is_empty();
     }
 
     pub(crate) fn clear(&mut self) {
         *self = Self {
             access: self.access,
             facts: self.facts,
+            suggest_seq: self.suggest_seq.wrapping_add(1),
+            suggest_in_flight: self.suggest_in_flight,
             ..Self::default()
         };
     }
@@ -196,7 +233,7 @@ impl GalleryState {
 mod tests {
     use super::*;
     use crate::platform::PhotoRecord;
-    use collage_core::suggest::{Criterion, FaceInfo, GeoPoint, SuggestParams, suggest};
+    use collage_core::suggest::{Criterion, FaceInfo, GeoPoint};
     use std::path::PathBuf;
 
     const UTC_DAY: i64 = 86_400_000;

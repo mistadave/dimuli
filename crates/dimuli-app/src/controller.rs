@@ -13,7 +13,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use collage_core::{CoreError, render};
 use slint::ComponentHandle;
 
-use crate::gallery::{GalleryCommand, Permission, analysis_window};
+use crate::gallery::{
+    GalleryCommand, Permission, SUGGEST_DEBOUNCE_MS, SuggestResult, analysis_window, run_suggest,
+    today_from,
+};
 use crate::images;
 use crate::platform::{Platform, PlatformEvent};
 use crate::settings;
@@ -71,6 +74,8 @@ pub(crate) struct Controller {
     armed_seq: Cell<Option<u64>>,
     collage_open_pushed: Cell<Option<bool>>,
     gallery_started: Cell<Option<Instant>>,
+    first_suggestions_started: Cell<Option<Instant>>,
+    suggest_timer: slint::Timer,
 }
 
 impl Controller {
@@ -86,6 +91,8 @@ impl Controller {
             armed_seq: Cell::new(None),
             collage_open_pushed: Cell::new(None),
             gallery_started: Cell::new(None),
+            first_suggestions_started: Cell::new(None),
+            suggest_timer: slint::Timer::default(),
         });
         CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(&controller));
         // One source for the touch-target size: the theme. Rust needs it for divider hit-testing.
@@ -455,7 +462,10 @@ impl Controller {
             PlatformEvent::GalleryAccessChanged(facts) => {
                 self.update_gallery(|state| state.gallery_access_changed(facts, false));
             }
-            PlatformEvent::GalleryBatch(batch) => self.update(|state| state.gallery_batch(batch)),
+            PlatformEvent::GalleryBatch(batch) => {
+                self.update(|state| state.gallery_batch(batch));
+                self.schedule_suggest();
+            }
             PlatformEvent::GalleryScanDone { complete } => {
                 let elapsed = self
                     .gallery_started
@@ -507,6 +517,7 @@ impl Controller {
         self.save_pending_settings();
         self.refresh();
         self.run_gallery_commands(commands);
+        self.schedule_suggest();
     }
 
     fn run_gallery_commands(&self, commands: Vec<GalleryCommand>) {
@@ -516,7 +527,9 @@ impl Controller {
                 GalleryCommand::RequestLocation => self.platform.request_location_access(),
                 GalleryCommand::OpenAppSettings => self.platform.open_app_settings(),
                 GalleryCommand::Scan { with_location } => {
-                    self.gallery_started.set(Some(Instant::now()));
+                    let started = Instant::now();
+                    self.gallery_started.set(Some(started));
+                    self.first_suggestions_started.set(Some(started));
                     self.platform
                         .scan_gallery(with_location, analysis_window(now_ms()));
                 }
@@ -529,8 +542,72 @@ impl Controller {
                     self.platform.prepare_thumbnails(&ids, with_location);
                 }
                 GalleryCommand::OpenPhotos { ids } => self.platform.open_photos(&ids),
-                GalleryCommand::CancelScan => self.platform.cancel_gallery_scan(),
+                GalleryCommand::CancelScan => {
+                    self.first_suggestions_started.set(None);
+                    self.platform.cancel_gallery_scan();
+                }
             }
+        }
+    }
+
+    fn schedule_suggest(&self) {
+        let ready = {
+            let state = self.state.borrow();
+            state.gallery.dirty
+                && !state.gallery.suggest_in_flight
+                && state.gallery.access.readable()
+                && state.settings.gallery.suggestions
+        };
+        if ready && !self.suggest_timer.running() {
+            self.suggest_timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(SUGGEST_DEBOUNCE_MS),
+                || {
+                    if let Some(controller) = CURRENT.with(|current| current.borrow().upgrade()) {
+                        controller.start_suggest();
+                    }
+                },
+            );
+        }
+    }
+
+    fn start_suggest(&self) {
+        let today = today_from(now_ms(), self.platform.local_utc_offset_min());
+        let job = self.state.borrow_mut().begin_suggest(today);
+        let Some(job) = job else { return };
+        if let Err(error) = std::thread::Builder::new()
+            .name("suggest".into())
+            .spawn(move || {
+                let result = run_suggest(job);
+                post(move |controller| controller.finish_suggest(result));
+            })
+        {
+            log::error!("cannot start gallery suggestions: {error}");
+            self.state.borrow_mut().suggest_spawn_failed();
+        }
+    }
+
+    fn finish_suggest(&self, result: SuggestResult) {
+        let (again, count, start) = {
+            let mut state = self.state.borrow_mut();
+            let again = state.finish_suggest(result);
+            (
+                again,
+                state.gallery.suggestions.len(),
+                state.gallery.start.len(),
+            )
+        };
+        if count > 0
+            && let Some(started) = self.first_suggestions_started.take()
+        {
+            log::info!(
+                "gallery: first suggestions after {} ms ({count} suggestions, {start} on start)",
+                started.elapsed().as_millis()
+            );
+        }
+        self.refresh();
+        if again {
+            self.schedule_suggest();
         }
     }
 
