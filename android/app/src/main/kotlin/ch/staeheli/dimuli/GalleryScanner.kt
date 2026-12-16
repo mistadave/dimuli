@@ -26,6 +26,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
@@ -394,16 +395,21 @@ internal class GalleryScanner(context: Context, workers: Int) {
 
             val thumbStart = SystemClock.elapsedRealtimeNanos()
             attemptPhotoStep {
-                val bitmap = resolver.loadThumbnail(uri, Size(THUMB_EDGE, THUMB_EDGE), signal)
+                val loaded = resolver.loadThumbnail(uri, Size(THUMB_EDGE, THUMB_EDGE), signal)
                 try {
-                    attemptPhotoStep { writeThumbnail(id, bitmap, scanGeneration, result.words) }
-                    result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
-                    if (!isCurrent(scanGeneration)) return null
-                    val facesStart = SystemClock.elapsedRealtimeNanos()
-                    attemptPhotoStep { readFaces(bitmap, result.words) }
-                    result.facesNs = SystemClock.elapsedRealtimeNanos() - facesStart
+                    val bitmap = fitThumbnail(loaded)
+                    try {
+                        attemptPhotoStep { writeThumbnail(id, bitmap, scanGeneration, result.words) }
+                        result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
+                        if (!isCurrent(scanGeneration)) return null
+                        val facesStart = SystemClock.elapsedRealtimeNanos()
+                        attemptPhotoStep { readFaces(bitmap, result.words) }
+                        result.facesNs = SystemClock.elapsedRealtimeNanos() - facesStart
+                    } finally {
+                        if (bitmap !== loaded) bitmap.recycle()
+                    }
                 } finally {
-                    bitmap.recycle()
+                    loaded.recycle()
                 }
             }
             if (result.thumbNs == 0L) result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
@@ -413,6 +419,16 @@ internal class GalleryScanner(context: Context, workers: Int) {
         } finally {
             releaseSignal(signal)
         }
+    }
+
+    private fun fitThumbnail(bitmap: Bitmap): Bitmap {
+        // MediaStore can return a bitmap larger than the requested size.
+        val longestEdge = maxOf(bitmap.width, bitmap.height)
+        if (longestEdge <= THUMB_EDGE) return bitmap
+        val scale = THUMB_EDGE.toDouble() / longestEdge
+        val width = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+        val height = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, width, height, true)
     }
 
     private inline fun attemptPhotoStep(block: () -> Unit) {
