@@ -21,7 +21,7 @@ pub fn haversine_m(a: GeoPoint, b: GeoPoint) -> f64 {
     2.0 * EARTH_RADIUS_M * term.clamp(0.0, 1.0).sqrt().asin()
 }
 
-fn valid_point(point: GeoPoint) -> bool {
+pub(crate) fn valid_point(point: GeoPoint) -> bool {
     (-90.0..=90.0).contains(&point.lat) && (-180.0..=180.0).contains(&point.lon)
 }
 
@@ -178,15 +178,32 @@ impl Cluster {
         for (sum, addend) in self.vector_sum.iter_mut().zip(unit_vector(point)) {
             *sum += addend;
         }
-        let [x, y, z] = self.vector_sum;
-        let horizontal = x.hypot(y);
-        if horizontal.hypot(z) > f64::EPSILON {
-            self.centroid = GeoPoint {
-                lat: z.atan2(horizontal).to_degrees(),
-                lon: y.atan2(x).to_degrees(),
-            };
+        if let Some(centroid) = point_from_vector(self.vector_sum) {
+            self.centroid = centroid;
         }
     }
+}
+
+pub(crate) fn spherical_centroid(points: impl IntoIterator<Item = GeoPoint>) -> Option<GeoPoint> {
+    let vector =
+        points
+            .into_iter()
+            .filter(|point| valid_point(*point))
+            .fold([0.0; 3], |mut sum, point| {
+                for (axis, value) in sum.iter_mut().zip(unit_vector(point)) {
+                    *axis += value;
+                }
+                sum
+            });
+    point_from_vector(vector)
+}
+
+fn point_from_vector([x, y, z]: [f64; 3]) -> Option<GeoPoint> {
+    let horizontal = x.hypot(y);
+    (horizontal.hypot(z) > f64::EPSILON).then(|| GeoPoint {
+        lat: z.atan2(horizontal).to_degrees(),
+        lon: y.atan2(x).to_degrees(),
+    })
 }
 
 fn unit_vector(point: GeoPoint) -> [f64; 3] {

@@ -11,11 +11,12 @@ use super::{
 
 pub(crate) fn groups<'a>(
     photos: &[&'a PhotoInfo],
+    events: &[Vec<&'a PhotoInfo>],
     today: Date,
     params: &SuggestParams,
 ) -> Vec<Group<'a>> {
     let mut groups = same_day_groups(photos, params);
-    groups.extend(event_groups(photos, params));
+    groups.extend(event_groups(events, params));
     let variants: Vec<_> = groups
         .iter()
         .flat_map(|group| orientation_variants(group, params))
@@ -88,7 +89,7 @@ pub(crate) fn events<'a>(
     events
 }
 
-fn date_range(photos: &[&PhotoInfo]) -> Option<(i64, i64)> {
+pub(crate) fn date_range(photos: &[&PhotoInfo]) -> Option<(i64, i64)> {
     let first = photos.first()?.local_day();
     Some(
         photos
@@ -101,19 +102,19 @@ fn date_range(photos: &[&PhotoInfo]) -> Option<(i64, i64)> {
     )
 }
 
-fn event_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Group<'a>> {
-    events(photos, params)
-        .into_iter()
+fn event_groups<'a>(events: &[Vec<&'a PhotoInfo>], params: &SuggestParams) -> Vec<Group<'a>> {
+    events
+        .iter()
         .filter(|photos| photos.len() >= params.event_min)
         .filter_map(|photos| {
-            let (first, last) = date_range(&photos)?;
+            let (first, last) = date_range(photos)?;
             Some(Group {
                 criterion: Criterion::Event,
                 title: SuggestionTitle::Range {
                     first: Date::from_days(first),
                     last: Date::from_days(last),
                 },
-                photos,
+                photos: photos.clone(),
                 long: false,
                 bonus: false,
             })

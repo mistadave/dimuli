@@ -9,6 +9,7 @@ mod fixtures;
 pub mod geo;
 mod holiday;
 mod library;
+mod place;
 mod select;
 mod time;
 
@@ -510,7 +511,9 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
     sorted.sort_unstable_by_key(|photo| (photo.taken_utc_ms, photo.id));
 
     let collapsed = select::collapse_bursts(&sorted, params.burst_gap_ms);
-    let mut groups = time::groups(&collapsed, today_local, params);
+    let events = time::events(&collapsed, params);
+    let mut groups = time::groups(&collapsed, &events, today_local, params);
+    groups.extend(place::groups(&collapsed, &events, today_local, params));
     groups.extend(holiday::groups(&collapsed, today_local, params));
     groups.extend(library::groups(&collapsed, params));
     let mut suggestions: Vec<_> = groups
