@@ -53,13 +53,14 @@ pub(crate) fn finish(group: &Group<'_>, today: Date, params: &SuggestParams) -> 
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Orientation {
+pub(crate) enum Orientation {
     Landscape,
     Portrait,
     Square,
 }
 
-fn orientation(photo: &PhotoInfo, tolerance: f64) -> Orientation {
+pub(crate) fn orientation(photo: &PhotoInfo, tolerance: f32) -> Orientation {
+    let tolerance = 1.0 + finite(tolerance).max(0.0);
     let (width, height) = photo.size;
     if width == 0 || height == 0 {
         return Orientation::Square;
@@ -84,11 +85,10 @@ fn orientation_candidates<'a>(
     square_tolerance: f32,
     min: usize,
 ) -> Vec<&'a PhotoInfo> {
-    let ratio = 1.0 + finite(square_tolerance).max(0.0);
     let mut landscape = 0;
     let mut portrait = 0;
     for photo in photos {
-        match orientation(photo, ratio) {
+        match orientation(photo, square_tolerance) {
             Orientation::Landscape => landscape += 1,
             Orientation::Portrait => portrait += 1,
             Orientation::Square => {}
@@ -102,7 +102,7 @@ fn orientation_candidates<'a>(
     let matching: Vec<_> = photos
         .iter()
         .copied()
-        .filter(|photo| orientation(photo, ratio) != excluded)
+        .filter(|photo| orientation(photo, square_tolerance) != excluded)
         .collect();
     if matching.len() >= min {
         matching

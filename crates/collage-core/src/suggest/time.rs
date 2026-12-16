@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::geo::haversine_m;
+use super::select::{Orientation, orientation};
 
 use super::{
     Criterion, Date, Group, PhotoInfo, Season, SuggestParams, SuggestionTitle, local_minute_of_day,
@@ -15,6 +16,11 @@ pub(crate) fn groups<'a>(
 ) -> Vec<Group<'a>> {
     let mut groups = same_day_groups(photos, params);
     groups.extend(event_groups(photos, params));
+    let variants: Vec<_> = groups
+        .iter()
+        .flat_map(|group| orientation_variants(group, params))
+        .collect();
+    groups.extend(variants);
     groups.extend(anniversary_groups(photos, today, params));
     groups.extend(weekend_groups(photos, params));
     groups.extend(review_groups(photos, today, params));
@@ -289,6 +295,39 @@ fn review(title: SuggestionTitle, photos: Vec<&PhotoInfo>, long: bool) -> Group<
     }
 }
 
+fn orientation_variants<'a>(group: &Group<'a>, params: &SuggestParams) -> Vec<Group<'a>> {
+    if group.photos.len() < params.orientation_group_min {
+        return Vec::new();
+    }
+    let mut landscape = Vec::new();
+    let mut portrait = Vec::new();
+    for &photo in &group.photos {
+        match orientation(photo, params.square_tolerance) {
+            Orientation::Landscape => landscape.push(photo),
+            Orientation::Portrait => portrait.push(photo),
+            Orientation::Square => {}
+        }
+    }
+    [(false, landscape), (true, portrait)]
+        .into_iter()
+        .filter(|(_, photos)| photos.len() >= params.orientation_min)
+        .filter_map(|(portrait, photos)| {
+            let (first, last) = date_range(&photos)?;
+            Some(Group {
+                criterion: Criterion::Orientation,
+                title: SuggestionTitle::Orientation {
+                    portrait,
+                    first: Date::from_days(first),
+                    last: Date::from_days(last),
+                },
+                photos,
+                long: false,
+                bonus: false,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::fixtures::{PhotoBuilder, fixed_today};
@@ -331,6 +370,65 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn orientation_day(landscape: u8, portrait: u8, square: u8) -> Vec<PhotoInfo> {
+        (0..landscape + portrait + square)
+            .map(|i| {
+                let size = if i < landscape {
+                    (800, 600)
+                } else if i < landscape + portrait {
+                    (600, 800)
+                } else {
+                    (600, 600)
+                };
+                PhotoBuilder::new(u64::from(i))
+                    .local_time(2026, 12, 14, 10, i, 0)
+                    .size(size.0, size.1)
+                    .build()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn orientation_variants_for_a_large_day() {
+        let groups = only(
+            &orientation_day(5, 5, 0),
+            fixed_today(),
+            Criterion::Orientation,
+        );
+        assert_eq!(groups.len(), 2);
+        for group in groups {
+            let SuggestionTitle::Orientation { portrait, .. } = group.title else {
+                unreachable!()
+            };
+            assert_eq!(group.photos.len(), 5);
+            assert!(group.photos.iter().all(|id| (*id >= 5) == portrait));
+        }
+    }
+
+    #[test]
+    fn orientation_needs_eight_in_the_group() {
+        assert!(
+            only(
+                &orientation_day(4, 3, 0),
+                fixed_today(),
+                Criterion::Orientation
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn orientation_ignores_square_photos() {
+        assert!(
+            only(
+                &orientation_day(0, 3, 5),
+                fixed_today(),
+                Criterion::Orientation
+            )
+            .is_empty()
+        );
     }
 
     #[test]

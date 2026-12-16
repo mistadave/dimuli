@@ -166,7 +166,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 7. Developer Docs for the Android Build | 1/1 | Complete | 2026-11-15 |
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
 | 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
-| 10.1. Auto-Collage | 11/24 | In Progress | - |
+| 10.1. Auto-Collage | 12/24 | In Progress | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -270,7 +270,7 @@ Plans:
 6. Every criterion K1-K17 and the shared rules have host tests (positive, threshold just missed, missing data); `cargo test --workspace`, clippy and fmt are green; the owner accepted the feature on desktop and Android
 
 **Depends on:** Phase 10
-**Plans:** 11/24 plans executed
+**Plans:** 12/24 plans executed
 
 Plans:
 **Wave 1**
@@ -293,7 +293,7 @@ Plans:
 **Wave 5** *(blocked on Wave 4 completion)*
 - [x] 10.1-10-PLAN.md — JNI batch decoder in native_events (D-28 date fallback, validation) and three natives, registered in Rust and declared in Kotlin together (app still starts)
 - [x] 10.1-11-PLAN.md — Gallery model: GalleryConsent in settings.txt (reset keeps it), classify_access, commands, GalleryState merge
-- [ ] 10.1-12-PLAN.md — Core: K9 Swiss holidays (D-27), K12 favourites, K13 albums, K16 orientation variants
+- [x] 10.1-12-PLAN.md — Core: K9 Swiss holidays (D-27), K12 favourites, K13 albums, K16 orientation variants
 
 **Wave 6** *(blocked on Wave 5 completion)*
 - [ ] 10.1-13-PLAN.md — State: consent flow (explainer only path to a dialog), access lifecycle, toggles, new screens and back chain; controller commands

@@ -128,7 +128,7 @@ Auto-collage from the device gallery follows `docs/AUTO_COLLAGE_PLAN.md` and `10
 ### Suggestion Engine (collage-core)
 
 - [ ] **AUTO-01**: `collage_core::suggest` is pure and host-tested: data model `PhotoInfo`, `Suggestion`, `Criterion`, `SuggestionTitle`, `SuggestParams` (all thresholds in `SuggestParams::default()`), `suggest(photos, today_local, params)`, local-date arithmetic without new crates, `easter_sunday`, haversine and 1 km grid clustering, `sun_elevation_deg` (NOAA approximation) and `color_stats` (D-12).
-- [ ] **AUTO-02**: Time-based criteria K1 (same day), K2 (event/period), K4 (on this day), K7 (weekend), K8 (month/season/year review), K9 (Swiss holidays), K12 (favourites), K13 (album/folder) and K16 (same orientation) follow the spec table, each with host tests for a positive case, a just-missed threshold and missing data (D-13, D-23).
+- [x] **AUTO-02**: Time-based criteria K1 (same day), K2 (event/period), K4 (on this day), K7 (weekend), K8 (month/season/year review), K9 (Swiss holidays), K12 (favourites), K13 (album/folder) and K16 (same orientation) follow the spec table, each with host tests for a positive case, a just-missed threshold and missing data (D-13, D-23).
 - [ ] **AUTO-03**: GPS criteria K3 (same place), K5 (trip), K6 (revisits), K10 (mountains) and K11 (golden hour) including the "Zuhause" rule; without GPS data none of them and no home (D-13).
 - [ ] **AUTO-04**: Image-analysis criteria K14 (selfies), K15 (colour theme / black-and-white) and K17 (group photos / landscapes) from face counts and `color_stats`; a criterion that tests badly on a real device is hidden from the catalogue through `SuggestParams` instead of being deleted (D-13).
 - [x] **AUTO-05**: Shared rules: bursts (< 3 s) collapse to one photo (favourite before the middle one); each suggestion selects 4-9 photos (up to 12 for month and year review), favourites first, then spread over time, uniform orientation preferred; suggestions overlapping > 60 % (Jaccard) keep the higher score; the score combines recency (half-life 30 days), a "today" bonus, the favourite share and the capped group size; the start screen gets the best 2-3, at most one per criterion, only above a threshold; results are deterministic (D-14).
@@ -245,7 +245,7 @@ Which phases cover which requirements. Phase N corresponds to `docs/PLAN.md` mil
 | CONS-04 | Phase 10.1 | Pending |
 | CONS-05 | Phase 10.1 | Pending |
 | AUTO-01 | Phase 10.1 | Pending |
-| AUTO-02 | Phase 10.1 | Pending |
+| AUTO-02 | Phase 10.1 | Complete |
 | AUTO-03 | Phase 10.1 | Pending |
 | AUTO-04 | Phase 10.1 | Pending |
 | AUTO-05 | Phase 10.1 | Complete |

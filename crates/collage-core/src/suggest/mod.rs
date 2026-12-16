@@ -7,6 +7,8 @@ mod date;
 #[cfg(test)]
 mod fixtures;
 pub mod geo;
+mod holiday;
+mod library;
 mod select;
 mod time;
 
@@ -508,7 +510,10 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
     sorted.sort_unstable_by_key(|photo| (photo.taken_utc_ms, photo.id));
 
     let collapsed = select::collapse_bursts(&sorted, params.burst_gap_ms);
-    let mut suggestions: Vec<_> = time::groups(&collapsed, today_local, params)
+    let mut groups = time::groups(&collapsed, today_local, params);
+    groups.extend(holiday::groups(&collapsed, today_local, params));
+    groups.extend(library::groups(&collapsed, params));
+    let mut suggestions: Vec<_> = groups
         .iter()
         .filter(|group| !params.hidden.contains(&group.criterion))
         .filter_map(|group| select::finish(group, today_local, params))
