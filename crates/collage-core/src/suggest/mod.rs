@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+mod analysis;
 mod color;
 mod date;
 #[cfg(test)]
@@ -516,6 +517,7 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
     groups.extend(place::groups(&collapsed, &events, today_local, params));
     groups.extend(holiday::groups(&collapsed, today_local, params));
     groups.extend(library::groups(&collapsed, params));
+    groups.extend(analysis::groups(&collapsed, params));
     let mut suggestions: Vec<_> = groups
         .iter()
         .filter(|group| !params.hidden.contains(&group.criterion))
