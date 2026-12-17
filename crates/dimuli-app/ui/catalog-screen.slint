@@ -1,0 +1,87 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Texts } from "texts.slint";
+import { Backend } from "backend.slint";
+import { AppButton } from "app-button.slint";
+import { BackBar } from "back-bar.slint";
+
+// All criteria: those with suggestions first, the empty ones greyed with the reason.
+export component CatalogScreen inherits Rectangle {
+    VerticalLayout {
+        BackBar {
+            title: Texts.catalog-title;
+        }
+
+        ScrollView {
+            VerticalLayout {
+                padding: Theme.spacing-m;
+                spacing: Theme.spacing-s;
+
+                if !Backend.catalog-access: AppButton {
+                    primary: true;
+                    text: Texts.catalog-activate;
+                    clicked => {
+                        Backend.gallery-allow();
+                    }
+                }
+                for item in Backend.catalog: Rectangle {
+                    background: Theme.surface;
+                    border-radius: Theme.radius-s;
+                    min-height: Theme.touch-target + 2 * Theme.spacing-s;
+
+                    // First, so the row's own button stays on top and keeps its tap.
+                    TouchArea {
+                        enabled: item.enabled;
+                        clicked => {
+                            Backend.open-criterion(item.criterion);
+                        }
+                    }
+                    HorizontalLayout {
+                        padding: Theme.spacing-s;
+                        spacing: Theme.spacing-m;
+
+                        // Symbol: the first suggestion's preview, or a neutral circle.
+                        Rectangle {
+                            width: Theme.touch-target;
+                            height: Theme.touch-target;
+                            border-radius: self.width / 2;
+                            clip: true;
+                            background: Theme.surface-raised;
+                            if item.has-symbol && item.enabled: Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: item.symbol;
+                                image-fit: cover;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text {
+                                text: item.name;
+                                wrap: word-wrap;
+                                font-size: Theme.font-m;
+                                font-weight: 700;
+                                color: item.enabled ? Theme.on-surface : Theme.disabled;
+                            }
+                            Text {
+                                text: item.enabled ? item.count : item.reason;
+                                wrap: word-wrap;
+                                font-size: Theme.font-s;
+                                color: Theme.on-surface-muted;
+                            }
+                        }
+                        if item.location-button: AppButton {
+                            compact: true;
+                            y: (parent.height - self.height) / 2;
+                            text: Texts.gallery-allow;
+                            clicked => {
+                                Backend.allow-location();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

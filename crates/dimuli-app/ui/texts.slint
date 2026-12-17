@@ -62,6 +62,33 @@ export global Texts {
     out property <string> gallery-allow: @tr("Erlauben");
     out property <string> gallery-allow-in-settings: @tr("In den Einstellungen erlauben");
     out property <string> gallery-not-now: @tr("Nicht jetzt");
+    // Permission explainer (photos). Wording is binding (docs/AUTO_COLLAGE_PLAN.md, "Zustimmungen").
+    out property <string> explain-photos-title: @tr("Collagen aus deiner Galerie vorschlagen");
+    out property <string> explain-why-heading: @tr("Wofür");
+    out property <string> explain-read-heading: @tr("Was gelesen wird");
+    out property <string> explain-not-heading: @tr("Was nicht passiert");
+    out property <string> explain-photos-why: @tr("dimuli sucht Fotos, die zusammenpassen, zum Beispiel vom gleichen Tag, Wochenende oder Feiertag, und zeigt dir fertige Collagen als Vorschlag.");
+    out property <string> explain-photos-read: @tr("Aufnahmedatum, Bildgröße, Favoriten-Markierung, Album und kleine Vorschaubilder für Farben und Gesichter (nur Anzahl, keine Personenerkennung).");
+    out property <string> explain-photos-not: @tr("Deine Fotos verlassen das Gerät nie. dimuli hat keinen Internetzugriff und speichert nichts davon dauerhaft.");
+    out property <string> explain-photos-next: @tr("Android fragt dich gleich nach dem Zugriff auf Fotos. Du kannst auch nur ausgewählte Fotos freigeben.");
+    out property <string> explain-rationale: @tr("Ohne Zugriff kann dimuli keine Vorschläge machen. Alles andere funktioniert weiter.");
+    out property <string> explain-permanent-note: @tr("Android fragt nicht mehr nach. Du kannst den Zugriff in den Android-Einstellungen erlauben.");
+    out property <string> explain-continue: @tr("Weiter");
+    out property <string> explain-open-android-settings: @tr("In den Android-Einstellungen erlauben");
+    // Permission explainer (location).
+    out property <string> explain-location-title: @tr("Aufnahmeorte nutzen?");
+    out property <string> explain-location-why: @tr("Damit kann dimuli Fotos vom gleichen Ort, von Reisen, aus den Bergen und mit Abendstimmung zusammenstellen.");
+    out property <string> explain-location-read: @tr("Die GPS-Koordinaten und Höhe, die deine Kamera in den Fotos gespeichert hat. dimuli fragt nicht nach deinem aktuellen Standort.");
+    out property <string> explain-location-not: @tr("Orte bleiben auf dem Gerät und werden nicht gespeichert. Ortsnamen gibt es nicht, weil dimuli nichts nachschlägt.");
+    out property <string> explain-location-decline: @tr("Nein danke");
+    // Catalogue.
+    out property <string> catalog-title: @tr("Mehr Vorschläge");
+    out property <string> catalog-activate: @tr("Vorschläge aktivieren");
+    // Settings: gallery section.
+    out property <string> gallery-settings-heading: @tr("Vorschläge aus der Galerie");
+    out property <string> suggestions-switch: @tr("Vorschläge anzeigen");
+    out property <string> location-switch: @tr("Ortsdaten nutzen");
+    out property <string> open-permissions: @tr("App-Berechtigungen öffnen");
     out property <[string]> export-size-labels: ["2000", "3000", "4000", "6000"];
     out property <[string]> export-quality-labels: [@tr("Niedrig (75 %)"), @tr("Normal (85 %)"), @tr("Hoch (95 %)"), @tr("Eigene")];
     out property <[string]> aspect-labels: ["1:1", "4:5", "3:4", "2:3", "9:16", "4:3", "3:2", "16:9"];

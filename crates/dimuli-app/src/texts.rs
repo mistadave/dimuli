@@ -27,17 +27,11 @@ pub(crate) const SETTINGS_SAVE_FAILED: &str = "Die Einstellungen konnten nicht g
 pub(crate) const SAVED: &str = "Collage als Bild in der Galerie gespeichert.";
 
 // Reasons why a criterion of the catalogue has no suggestions (used by the catalogue screen).
-#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
 pub(crate) const LOCATION_NOT_ALLOWED: &str = "Ortsdaten nicht erlaubt";
-#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
 pub(crate) const NO_LOCATION_DATA: &str = "Keine Ortsdaten";
-#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
 pub(crate) const NO_FAVORITES: &str = "Keine Favoriten";
-#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
 pub(crate) const NO_FACE_DATA: &str = "Keine Gesichtsdaten";
-#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
 pub(crate) const STILL_ANALYSING: &str = "Wird analysiert …";
-#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
 pub(crate) const NO_MATCH: &str = "Keine passenden Fotos";
 
 const MONTHS: [&str; 12] = [
@@ -233,8 +227,16 @@ pub(crate) fn photo_count(n: usize) -> String {
     }
 }
 
+/// "1 Vorschlag" / "n Vorschläge": the count of a catalogue row.
+pub(crate) fn suggestion_count(n: usize) -> String {
+    if n == 1 {
+        "1 Vorschlag".to_owned()
+    } else {
+        format!("{n} Vorschläge")
+    }
+}
+
 /// The catalogue name of a criterion.
-#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
 pub(crate) fn criterion_name(criterion: Criterion) -> &'static str {
     match criterion {
         Criterion::SameDay => "Gleicher Tag",
@@ -467,6 +469,13 @@ mod tests {
             }),
             " 2026"
         );
+    }
+
+    #[test]
+    fn suggestion_count_text() {
+        assert_eq!(suggestion_count(1), "1 Vorschlag");
+        assert_eq!(suggestion_count(0), "0 Vorschläge");
+        assert_eq!(suggestion_count(4), "4 Vorschläge");
     }
 
     #[test]

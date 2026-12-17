@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, Switch } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Texts } from "texts.slint";
 import { Backend } from "backend.slint";
@@ -165,6 +165,57 @@ export component SettingsScreen inherits Rectangle {
                         color: Theme.on-surface;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+                }
+
+                Separator { }
+                Heading {
+                    text: Texts.gallery-settings-heading;
+                }
+                HorizontalLayout {
+                    spacing: Theme.spacing-s;
+                    Text {
+                        text: Texts.suggestions-switch;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        font-size: Theme.font-m;
+                        color: Theme.on-surface;
+                        vertical-alignment: center;
+                    }
+                    Switch {
+                        min-height: Theme.touch-target;
+                        checked: Backend.suggestions-enabled;
+                        toggled => {
+                            Backend.suggestions-toggled(self.checked);
+                            // One-way data flow: show what Rust decided.
+                            self.checked = Backend.suggestions-enabled;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.spacing-s;
+                    Text {
+                        text: Texts.location-switch;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        font-size: Theme.font-m;
+                        color: Theme.on-surface;
+                        vertical-alignment: center;
+                    }
+                    Switch {
+                        min-height: Theme.touch-target;
+                        checked: Backend.location-enabled;
+                        toggled => {
+                            Backend.location-toggled(self.checked);
+                            // Switching on only opens the explainer; the switch shows the stored consent.
+                            self.checked = Backend.location-enabled;
+                        }
+                    }
+                }
+                AppButton {
+                    text: Texts.open-permissions;
+                    clicked => {
+                        Backend.open-permissions();
                     }
                 }
 

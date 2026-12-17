@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use collage_core::suggest::Criterion;
 use collage_core::{CoreError, render};
 use slint::ComponentHandle;
 
@@ -146,6 +147,34 @@ impl Controller {
         on!(on_change_selection, |c| c.open_photo_explainer());
         on!(on_gallery_not_now, |c| c
             .update_gallery(|s| { s.dismiss_gallery_card() }));
+        on!(on_explain_continue, |c| c
+            .update_gallery(AppState::explainer_continue));
+        on!(on_explain_dismiss, |c| c.update_gallery(|s| {
+            s.explainer_dismiss();
+            Vec::new()
+        }));
+        on!(on_open_criterion, |c, number| {
+            // Criterion numbers are 1..=17 (K1..K17); anything else is ignored.
+            let criterion = usize::try_from(number)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|i| Criterion::ALL.get(i).copied());
+            if let Some(criterion) = criterion {
+                c.update_gallery(|s| {
+                    s.open_criterion(criterion);
+                    Vec::new()
+                });
+            }
+        });
+        on!(on_allow_location, |c| c.update(|s| {
+            s.open_explainer(Permission::Location);
+        }));
+        on!(on_suggestions_toggled, |c, on| c
+            .update_gallery(|s| s.set_suggestions_enabled(on)));
+        on!(on_location_toggled, |c, on| c
+            .update_gallery(|s| s.set_location_enabled(on)));
+        on!(on_open_permissions, |c| c
+            .update_gallery(AppState::open_permission_settings));
         on!(on_settings_requested, |c| c.update(|s| {
             s.open_settings();
         }));

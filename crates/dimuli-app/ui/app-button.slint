@@ -6,6 +6,8 @@ export component AppButton inherits Rectangle {
     in property <bool> enabled: true;
     // Less horizontal text padding for narrow buttons in a row (the height stays a touch target).
     in property <bool> compact: false;
+    // Long labels wrap onto several lines instead of ending in an ellipsis; the caller sets the height.
+    in property <bool> wrap: false;
     property <length> text-padding: root.compact ? Theme.spacing-xs : Theme.spacing-m;
     callback clicked();
 
@@ -20,7 +22,8 @@ export component AppButton inherits Rectangle {
         height: parent.height;
         text: root.text;
         // Too long labels end in an ellipsis instead of being cut off.
-        overflow: elide;
+        overflow: root.wrap ? TextOverflow.clip : TextOverflow.elide;
+        wrap: root.wrap ? TextWrap.word-wrap : TextWrap.no-wrap;
         font-size: Theme.font-m;
         horizontal-alignment: center;
         vertical-alignment: center;

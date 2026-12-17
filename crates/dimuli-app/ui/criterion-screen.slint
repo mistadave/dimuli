@@ -1,0 +1,46 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Texts } from "texts.slint";
+import { Backend } from "backend.slint";
+import { BackBar } from "back-bar.slint";
+import { SuggestionCard } from "suggestion-card.slint";
+
+// The suggestions of one criterion as a grid of mini previews, newest first.
+export component CriterionScreen inherits Rectangle {
+    property <length> gap: Theme.spacing-s;
+    // As many cards per row as fit; the last row is left aligned.
+    property <int> columns: max(1, floor((self.width - 2 * Theme.spacing-m + gap) / (Theme.suggestion-card-width + gap)));
+    property <int> rows: ceil(Backend.criterion-suggestions.length / columns);
+
+    VerticalLayout {
+        BackBar {
+            title: Backend.criterion-title;
+        }
+
+        ScrollView {
+            VerticalLayout {
+                padding: Theme.spacing-m;
+                spacing: root.gap;
+
+                if Backend.criterion-suggestions.length == 0: Text {
+                    text: Texts.no-suggestions;
+                    font-size: Theme.font-m;
+                    color: Theme.on-surface-muted;
+                }
+                for row in root.rows: HorizontalLayout {
+                    alignment: start;
+                    spacing: root.gap;
+                    for column in root.columns: HorizontalLayout {
+                        // Cells past the last suggestion stay empty.
+                        if row * root.columns + column < Backend.criterion-suggestions.length: SuggestionCard {
+                            item: Backend.criterion-suggestions[row * root.columns + column];
+                            tapped => {
+                                Backend.open-suggestion(self.item.index);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

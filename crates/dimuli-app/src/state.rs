@@ -1219,19 +1219,7 @@ impl AppState {
     fn wanted_suggestions(&self) -> Vec<usize> {
         let gallery = &self.gallery;
         let mut wanted: Vec<usize> = match self.screen {
-            Screen::CatalogCriterion(criterion) => {
-                let mut rows: Vec<usize> = gallery
-                    .suggestions
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, item)| item.criterion == criterion)
-                    .map(|(index, _)| index)
-                    .collect();
-                rows.sort_by_key(|index| {
-                    std::cmp::Reverse(gallery.suggestions.get(*index).map(|s| s.newest_utc_ms))
-                });
-                rows
-            }
+            Screen::CatalogCriterion(criterion) => view::criterion_rows(gallery, criterion),
             Screen::Catalog => Criterion::ALL
                 .iter()
                 .filter_map(|criterion| {
@@ -1417,10 +1405,6 @@ impl AppState {
         true
     }
 
-    #[allow(
-        dead_code,
-        reason = "Catalogue callbacks are wired in the gallery UI plan"
-    )]
     pub(crate) fn open_criterion(&mut self, criterion: Criterion) -> bool {
         if self.screen != Screen::Catalog || !self.gallery_can_navigate() {
             return false;
@@ -1442,10 +1426,6 @@ impl AppState {
         true
     }
 
-    #[allow(
-        dead_code,
-        reason = "Permission callbacks are wired in the gallery UI plan"
-    )]
     pub(crate) fn explainer_continue(&mut self) -> Vec<GalleryCommand> {
         let Screen::Explain(permission) = self.screen else {
             return Vec::new();
@@ -1486,10 +1466,6 @@ impl AppState {
         self.set_suggestions_enabled(false)
     }
 
-    #[allow(
-        dead_code,
-        reason = "Gallery settings callbacks are wired in the gallery UI plan"
-    )]
     pub(crate) fn set_suggestions_enabled(&mut self, on: bool) -> Vec<GalleryCommand> {
         if self.settings.gallery.suggestions == on {
             return Vec::new();
@@ -1506,10 +1482,6 @@ impl AppState {
         Vec::new()
     }
 
-    #[allow(
-        dead_code,
-        reason = "Gallery settings callbacks are wired in the gallery UI plan"
-    )]
     pub(crate) fn set_location_enabled(&mut self, on: bool) -> Vec<GalleryCommand> {
         if on {
             if !self.location_allowed() {
@@ -1534,10 +1506,6 @@ impl AppState {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "Gallery settings callbacks are wired in the gallery UI plan"
-    )]
     pub(crate) fn open_permission_settings(&mut self) -> Vec<GalleryCommand> {
         if self.screen == Screen::Settings && self.gallery_can_navigate() {
             vec![GalleryCommand::OpenAppSettings]

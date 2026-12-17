@@ -1,0 +1,109 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Texts } from "texts.slint";
+import { Backend } from "backend.slint";
+import { AppButton } from "app-button.slint";
+import { BackBar } from "back-bar.slint";
+
+// A labelled paragraph of the explainer.
+component Block inherits VerticalLayout {
+    in property <string> heading;
+    in property <string> body;
+    spacing: Theme.spacing-xs;
+
+    Text {
+        text: root.heading;
+        font-size: Theme.font-m;
+        font-weight: 700;
+        color: Theme.on-surface;
+    }
+    Text {
+        text: root.body;
+        wrap: word-wrap;
+        font-size: Theme.font-m;
+        color: Theme.on-surface-muted;
+    }
+}
+
+// Shown before every permission request: what the permission is for, what is read and what never happens.
+// Photos: "Weiter" asks the system; location: "Erlauben" is the consent itself. Back acts like the decline button.
+export component PermissionExplainer inherits Rectangle {
+    VerticalLayout {
+        BackBar { }
+
+        ScrollView {
+            VerticalLayout {
+                padding: Theme.spacing-m;
+                spacing: Theme.spacing-m;
+
+                // Plain symbol: a ring in the primary colour.
+                Rectangle {
+                    height: Theme.explainer-symbol;
+                    Rectangle {
+                        width: Theme.explainer-symbol;
+                        height: Theme.explainer-symbol;
+                        border-radius: self.width / 2;
+                        background: Theme.surface;
+                        border-width: Theme.border-thick;
+                        border-color: Theme.primary;
+                    }
+                }
+                Text {
+                    text: Backend.explain-location ? Texts.explain-location-title : Texts.explain-photos-title;
+                    wrap: word-wrap;
+                    font-size: Theme.font-l;
+                    font-weight: 700;
+                    color: Theme.on-surface;
+                    horizontal-alignment: center;
+                }
+                Block {
+                    heading: Texts.explain-why-heading;
+                    body: Backend.explain-location ? Texts.explain-location-why : Texts.explain-photos-why;
+                }
+                Block {
+                    heading: Texts.explain-read-heading;
+                    body: Backend.explain-location ? Texts.explain-location-read : Texts.explain-photos-read;
+                }
+                Block {
+                    heading: Texts.explain-not-heading;
+                    body: Backend.explain-location ? Texts.explain-location-not : Texts.explain-photos-not;
+                }
+                if !Backend.explain-location && !Backend.explain-permanent: Text {
+                    text: Texts.explain-photos-next;
+                    wrap: word-wrap;
+                    font-size: Theme.font-m;
+                    color: Theme.on-surface;
+                }
+                if Backend.explain-rationale: Text {
+                    text: Texts.explain-rationale;
+                    wrap: word-wrap;
+                    font-size: Theme.font-m;
+                    color: Theme.notice;
+                }
+                if Backend.explain-permanent: Text {
+                    text: Texts.explain-permanent-note;
+                    wrap: word-wrap;
+                    font-size: Theme.font-m;
+                    color: Theme.notice;
+                }
+
+                // The permanent variant never offers "Weiter": the system would not show a window.
+                AppButton {
+                    primary: true;
+                    wrap: Backend.explain-permanent;
+                    min-height: Backend.explain-permanent ? 2 * Theme.touch-target : Theme.touch-target;
+                    text: Backend.explain-location ? Texts.gallery-allow : Backend.explain-permanent ? Texts.explain-open-android-settings : Texts.explain-continue;
+                    clicked => {
+                        Backend.explain-continue();
+                    }
+                }
+                AppButton {
+                    text: Backend.explain-location ? Texts.explain-location-decline : Texts.gallery-not-now;
+                    clicked => {
+                        Backend.explain-dismiss();
+                    }
+                }
+            }
+        }
+    }
+}

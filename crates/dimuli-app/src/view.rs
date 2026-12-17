@@ -7,20 +7,22 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use collage_core::collage::{MAX_CORNER_RADIUS, MAX_PADDING, MAX_SPACING, style_scale};
+use collage_core::suggest::{Criterion, SuggestParams};
 use collage_core::{
     Adjustments, CellId, Collage, Divider, DividerId, FilterSlider, Preset, Rect, Rgba, Size,
     SplitDir, Template, Vec2,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::gallery::{GalleryAccess, GalleryState};
+use crate::gallery::{GalleryAccess, GalleryState, Permission};
 use crate::images::ImageStore;
 use crate::licenses;
-use crate::settings::{MAX_JPEG_QUALITY, MIN_JPEG_QUALITY};
+use crate::platform::AccessFacts;
+use crate::settings::{LocationConsent, MAX_JPEG_QUALITY, MIN_JPEG_QUALITY};
 use crate::state::{AppState, Busy, FULL_INTENSITY, FilterChoice, Gesture, MessageKind};
 use crate::ui::{
-    AppWindow, Backend, CellView, DividerView, FilterSliderView, LicenseEntry, MessageStyle,
-    Screen, SuggestionView, TemplateRect, TemplateView,
+    AppWindow, Backend, CellView, CriterionView, DividerView, FilterSliderView, LicenseEntry,
+    MessageStyle, Screen, SuggestionView, TemplateRect, TemplateView,
 };
 
 /// Gap used for template previews, relative to the preview size.
@@ -386,6 +388,18 @@ pub(crate) struct Snapshot {
     suggestions_partial: bool,
     /// The start picks as cards; filled only while the start screen shows the section.
     start_suggestions: Vec<SuggestionView>,
+    /// Explainer variant: location, rationale sentence, permanently denied.
+    explain: (bool, bool, bool),
+    /// Photos are readable: the catalogue shows its rows.
+    catalog_access: bool,
+    /// The catalogue rows; filled only while the catalogue is shown.
+    catalog: Vec<CriterionView>,
+    criterion_title: String,
+    /// The open criterion's suggestions, newest first; filled only on the criterion screen.
+    criterion_suggestions: Vec<SuggestionView>,
+    suggestions_enabled: bool,
+    /// The location consent is granted (the settings switch).
+    location_enabled: bool,
     /// Set only when the template list changed.
     templates: Option<(Vec<String>, Vec<TemplateView>)>,
     active_template: i32,
@@ -434,6 +448,153 @@ fn suggestion_view(gallery: &GalleryState, index: usize) -> Option<SuggestionVie
     })
 }
 
+/// Which variant the explainer shows: (location, rationale, permanently denied). The photo explainer adds the
+/// rationale sentence only when Android asks for one and the permanent note when the system no longer asks.
+pub(crate) fn explainer_flags(
+    screen: crate::state::Screen,
+    access: GalleryAccess,
+    facts: AccessFacts,
+) -> (bool, bool, bool) {
+    match screen {
+        crate::state::Screen::Explain(Permission::Location) => (true, false, false),
+        crate::state::Screen::Explain(Permission::Photos) => (
+            false,
+            access == GalleryAccess::Denied && facts.rationale,
+            access == GalleryAccess::DeniedPermanently,
+        ),
+        _ => (false, false, false),
+    }
+}
+
+/// One row of the criteria catalogue before it becomes a [`CriterionView`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CatalogEntry {
+    pub(crate) criterion: Criterion,
+    /// Number of suggestions of the criterion.
+    pub(crate) count: usize,
+    /// Why the criterion has no suggestions; `None` for a row with suggestions.
+    pub(crate) reason: Option<&'static str>,
+    /// The row offers "Erlauben" for the location explainer.
+    pub(crate) location_button: bool,
+    /// Global index of the criterion's first suggestion; its preview is the row's symbol.
+    pub(crate) first: Option<usize>,
+}
+
+/// Whether the gallery is still scanned or analysed, so a missing suggestion may yet appear.
+fn gallery_working(gallery: &GalleryState) -> bool {
+    gallery.scanning || gallery.suggest_in_flight || gallery.analyze_in_flight || gallery.dirty
+}
+
+/// The reason a criterion has no suggestions, and whether the row offers the location button.
+fn empty_reason(
+    gallery: &GalleryState,
+    criterion: Criterion,
+    location_consented: bool,
+) -> (&'static str, bool) {
+    use crate::texts;
+    let any =
+        |test: fn(&collage_core::suggest::PhotoInfo) -> bool| gallery.photos.values().any(test);
+    if criterion.needs_location() && !location_consented {
+        (texts::LOCATION_NOT_ALLOWED, true)
+    } else if gallery_working(gallery) {
+        (texts::STILL_ANALYSING, false)
+    } else if criterion.needs_location() && !any(|p| p.gps.is_some()) {
+        (texts::NO_LOCATION_DATA, false)
+    } else if criterion == Criterion::Favorites && !any(|p| p.favorite) {
+        (texts::NO_FAVORITES, false)
+    } else if matches!(
+        criterion,
+        Criterion::Selfies | Criterion::GroupsAndLandscapes
+    ) && !any(|p| p.faces.is_some())
+    {
+        (texts::NO_FACE_DATA, false)
+    } else {
+        (texts::NO_MATCH, false)
+    }
+}
+
+/// The rows of the catalogue: every criterion that is not hidden, those with suggestions first (K order),
+/// then the empty ones (K order) with the reason.
+pub(crate) fn catalog_entries(
+    gallery: &GalleryState,
+    location_consented: bool,
+    params: &SuggestParams,
+) -> Vec<CatalogEntry> {
+    let (mut filled, mut empty) = (Vec::new(), Vec::new());
+    for criterion in Criterion::ALL
+        .into_iter()
+        .filter(|criterion| !params.hidden.contains(criterion))
+    {
+        let mut matching = gallery
+            .suggestions
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.criterion == criterion);
+        let first = matching.next().map(|(index, _)| index);
+        let count = first.map_or(0, |_| 1 + matching.count());
+        if first.is_some() {
+            filled.push(CatalogEntry {
+                criterion,
+                count,
+                reason: None,
+                location_button: false,
+                first,
+            });
+        } else {
+            let (reason, location_button) = empty_reason(gallery, criterion, location_consented);
+            empty.push(CatalogEntry {
+                criterion,
+                count: 0,
+                reason: Some(reason),
+                location_button,
+                first: None,
+            });
+        }
+    }
+    filled.extend(empty);
+    filled
+}
+
+/// Global indices of the suggestions of one criterion, newest first (ties keep the gallery order).
+pub(crate) fn criterion_rows(gallery: &GalleryState, criterion: Criterion) -> Vec<usize> {
+    let mut rows: Vec<usize> = gallery
+        .suggestions
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.criterion == criterion)
+        .map(|(index, _)| index)
+        .collect();
+    rows.sort_by_key(|index| {
+        std::cmp::Reverse(gallery.suggestions.get(*index).map(|s| s.newest_utc_ms))
+    });
+    rows
+}
+
+/// The catalogue row as the UI shows it. The symbol is the preview of the first suggestion; built here on the
+/// UI thread.
+fn criterion_view(gallery: &GalleryState, entry: &CatalogEntry) -> CriterionView {
+    let preview = entry
+        .first
+        .and_then(|index| gallery.suggestions.get(index))
+        .and_then(|item| gallery.preview(&item.photos));
+    CriterionView {
+        criterion: i32::from(entry.criterion.number()),
+        name: crate::texts::criterion_name(entry.criterion).into(),
+        count: if entry.count > 0 {
+            crate::texts::suggestion_count(entry.count).into()
+        } else {
+            "".into()
+        },
+        reason: entry.reason.unwrap_or("").into(),
+        location_button: entry.location_button,
+        enabled: entry.count > 0,
+        has_symbol: preview.is_some(),
+        symbol: preview
+            .map(|buffer| slint::Image::from_rgba8(buffer.clone()))
+            .unwrap_or_default(),
+    }
+}
+
 /// Slint index of an optional list position; `-1` (nothing selected) if absent.
 fn index_or_none(index: Option<usize>) -> i32 {
     index.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1)
@@ -448,6 +609,8 @@ pub(crate) struct Models {
     preset_thumbs: Rc<VecModel<slint::Image>>,
     selection: Rc<VecModel<slint::Image>>,
     start_suggestions: Rc<VecModel<SuggestionView>>,
+    catalog: Rc<VecModel<CriterionView>>,
+    criterion_suggestions: Rc<VecModel<SuggestionView>>,
     /// Names of the templates currently in `templates`.
     shown_templates: RefCell<Vec<String>>,
     /// Reused row buffers of the gesture fast path.
@@ -469,6 +632,8 @@ impl Models {
             preset_thumbs: Rc::new(VecModel::default()),
             selection: Rc::new(VecModel::default()),
             start_suggestions: Rc::new(VecModel::default()),
+            catalog: Rc::new(VecModel::default()),
+            criterion_suggestions: Rc::new(VecModel::default()),
             shown_templates: RefCell::new(Vec::new()),
             cell_rows: RefCell::new(Vec::new()),
             divider_rows: RefCell::new(Vec::new()),
@@ -487,6 +652,8 @@ impl Models {
         backend.set_preset_thumbs(ModelRc::from(self.preset_thumbs.clone()));
         backend.set_selection(ModelRc::from(self.selection.clone()));
         backend.set_start_suggestions(ModelRc::from(self.start_suggestions.clone()));
+        backend.set_catalog(ModelRc::from(self.catalog.clone()));
+        backend.set_criterion_suggestions(ModelRc::from(self.criterion_suggestions.clone()));
         backend.set_max_filter_intensity(f32::from(FULL_INTENSITY));
         backend.set_app_version(env!("CARGO_PKG_VERSION").into());
         backend.set_app_license(env!("CARGO_PKG_LICENSE").into());
@@ -559,6 +726,25 @@ impl Models {
         } else {
             Vec::new()
         };
+        let catalog = if state.screen == crate::state::Screen::Catalog && gallery.access.readable()
+        {
+            catalog_entries(gallery, state.location_allowed(), &SuggestParams::default())
+                .iter()
+                .map(|entry| criterion_view(gallery, entry))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (criterion_title, criterion_suggestions) = match state.screen {
+            crate::state::Screen::CatalogCriterion(criterion) => (
+                crate::texts::criterion_name(criterion).to_owned(),
+                criterion_rows(gallery, criterion)
+                    .into_iter()
+                    .filter_map(|index| suggestion_view(gallery, index))
+                    .collect(),
+            ),
+            _ => (String::new(), Vec::new()),
+        };
         let templates_changed = !self
             .shown_templates
             .borrow()
@@ -598,12 +784,16 @@ impl Models {
                 && !gallery.access.readable(),
             gallery_card_permanent: gallery.access == GalleryAccess::DeniedPermanently,
             suggestions_visible,
-            suggestions_scanning: gallery.scanning
-                || gallery.suggest_in_flight
-                || gallery.analyze_in_flight
-                || gallery.dirty,
+            suggestions_scanning: gallery_working(gallery),
             suggestions_partial: gallery.access == GalleryAccess::Partial,
             start_suggestions,
+            explain: explainer_flags(state.screen, gallery.access, gallery.facts),
+            catalog_access: gallery.access.readable(),
+            catalog,
+            criterion_title,
+            criterion_suggestions,
+            suggestions_enabled: state.settings.gallery.suggestions,
+            location_enabled: state.settings.gallery.location == LocationConsent::Granted,
             templates: templates_changed.then(|| {
                 (
                     state
@@ -725,6 +915,13 @@ impl Models {
         backend.set_suggestions_visible(snapshot.suggestions_visible);
         backend.set_suggestions_scanning(snapshot.suggestions_scanning);
         backend.set_suggestions_partial(snapshot.suggestions_partial);
+        backend.set_explain_location(snapshot.explain.0);
+        backend.set_explain_rationale(snapshot.explain.1);
+        backend.set_explain_permanent(snapshot.explain.2);
+        backend.set_catalog_access(snapshot.catalog_access);
+        backend.set_criterion_title(snapshot.criterion_title.into());
+        backend.set_suggestions_enabled(snapshot.suggestions_enabled);
+        backend.set_location_enabled(snapshot.location_enabled);
         backend.set_confirm_share_visible(snapshot.confirm_share);
         backend.set_active_template(snapshot.active_template);
         backend.set_collage_background(snapshot.background);
@@ -759,6 +956,8 @@ impl Models {
         sync_model(&self.preset_thumbs, snapshot.preset_thumbs);
         sync_model(&self.selection, snapshot.selection);
         sync_model(&self.start_suggestions, snapshot.start_suggestions);
+        sync_model(&self.catalog, snapshot.catalog);
+        sync_model(&self.criterion_suggestions, snapshot.criterion_suggestions);
         if let Some((names, views)) = snapshot.templates {
             self.templates.set_vec(views);
             *self.shown_templates.borrow_mut() = names;
@@ -1641,5 +1840,197 @@ mod tests {
         let cards = models.snapshot(&state).start_suggestions;
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].index, 1);
+    }
+
+    fn suggestion_of(
+        criterion: Criterion,
+        id: u64,
+        newest_utc_ms: i64,
+    ) -> collage_core::suggest::Suggestion {
+        collage_core::suggest::Suggestion {
+            criterion,
+            title: collage_core::suggest::SuggestionTitle::Favorites,
+            photos: vec![id, id + 1],
+            group_size: 2,
+            score: 1.0,
+            newest_utc_ms,
+        }
+    }
+
+    fn plain_photo(id: u64) -> collage_core::suggest::PhotoInfo {
+        collage_core::suggest::PhotoInfo {
+            id,
+            taken_utc_ms: 0,
+            utc_offset_min: 0,
+            date_exact: true,
+            size: (100, 100),
+            gps: None,
+            altitude_m: None,
+            favorite: false,
+            bucket: None,
+            front_camera: None,
+            faces: None,
+            colors: None,
+        }
+    }
+
+    fn row(entries: &[CatalogEntry], criterion: Criterion) -> Option<&CatalogEntry> {
+        entries.iter().find(|entry| entry.criterion == criterion)
+    }
+
+    #[test]
+    fn explainer_flags_follow_access_and_permission() {
+        use crate::state::Screen as S;
+        let facts = |rationale| AccessFacts {
+            rationale,
+            ..AccessFacts::default()
+        };
+        let photos = S::Explain(Permission::Photos);
+        assert_eq!(
+            explainer_flags(photos, GalleryAccess::Unknown, facts(false)),
+            (false, false, false)
+        );
+        assert_eq!(
+            explainer_flags(photos, GalleryAccess::Denied, facts(true)),
+            (false, true, false)
+        );
+        assert_eq!(
+            explainer_flags(photos, GalleryAccess::DeniedPermanently, facts(false)),
+            (false, false, true)
+        );
+        assert_eq!(
+            explainer_flags(
+                S::Explain(Permission::Location),
+                GalleryAccess::Granted,
+                facts(true)
+            ),
+            (true, false, false)
+        );
+        assert_eq!(
+            explainer_flags(S::Start, GalleryAccess::Denied, facts(true)),
+            (false, false, false)
+        );
+    }
+
+    #[test]
+    fn catalog_entries_put_empty_criteria_last_with_reasons() {
+        let mut gallery = GalleryState::default();
+        gallery.suggestions = vec![
+            suggestion_of(Criterion::Favorites, 1, 5),
+            suggestion_of(Criterion::SameDay, 10, 6),
+            suggestion_of(Criterion::Favorites, 20, 7),
+        ];
+        let entries = catalog_entries(&gallery, false, &SuggestParams::default());
+        assert_eq!(entries.len(), Criterion::ALL.len());
+        assert_eq!(entries[0].criterion, Criterion::SameDay);
+        assert_eq!((entries[0].count, entries[0].first), (1, Some(1)));
+        assert_eq!(entries[1].criterion, Criterion::Favorites);
+        assert_eq!((entries[1].count, entries[1].first), (2, Some(0)));
+        assert!(entries[..2].iter().all(|e| e.reason.is_none()));
+        let empty: Vec<Criterion> = entries[2..].iter().map(|e| e.criterion).collect();
+        let mut sorted = empty.clone();
+        sorted.sort();
+        assert_eq!(empty, sorted, "empty rows keep the K order");
+        let place = row(&entries, Criterion::SamePlace);
+        assert_eq!(
+            place.and_then(|e| e.reason),
+            Some("Ortsdaten nicht erlaubt")
+        );
+        assert!(place.is_some_and(|e| e.location_button));
+        let weekend = row(&entries, Criterion::Weekend);
+        assert!(weekend.is_some_and(|e| !e.location_button && e.reason.is_some()));
+    }
+
+    #[test]
+    fn catalog_entries_name_missing_data() {
+        let mut gallery = GalleryState::default();
+        gallery.photos.insert(1, plain_photo(1));
+        let reason = |gallery: &GalleryState, criterion| {
+            let entries = catalog_entries(gallery, true, &SuggestParams::default());
+            row(&entries, criterion).and_then(|e| e.reason)
+        };
+        assert_eq!(reason(&gallery, Criterion::Trip), Some("Keine Ortsdaten"));
+        assert_eq!(
+            reason(&gallery, Criterion::Favorites),
+            Some("Keine Favoriten")
+        );
+        assert_eq!(
+            reason(&gallery, Criterion::Selfies),
+            Some("Keine Gesichtsdaten")
+        );
+        assert_eq!(
+            reason(&gallery, Criterion::GroupsAndLandscapes),
+            Some("Keine Gesichtsdaten")
+        );
+        assert_eq!(
+            reason(&gallery, Criterion::Weekend),
+            Some("Keine passenden Fotos")
+        );
+        gallery.scanning = true;
+        assert_eq!(reason(&gallery, Criterion::Trip), Some("Wird analysiert …"));
+        assert_eq!(
+            reason(&gallery, Criterion::Weekend),
+            Some("Wird analysiert …")
+        );
+    }
+
+    #[test]
+    fn catalog_entries_skip_hidden_criteria() {
+        let gallery = GalleryState::default();
+        let params = SuggestParams {
+            hidden: vec![Criterion::Selfies],
+            ..SuggestParams::default()
+        };
+        let entries = catalog_entries(&gallery, true, &params);
+        assert_eq!(entries.len(), Criterion::ALL.len() - 1);
+        assert!(row(&entries, Criterion::Selfies).is_none());
+    }
+
+    #[test]
+    fn criterion_grid_lists_newest_first() {
+        let mut gallery = GalleryState::default();
+        gallery.suggestions = vec![
+            suggestion_of(Criterion::Event, 1, 10),
+            suggestion_of(Criterion::SameDay, 3, 99),
+            suggestion_of(Criterion::Event, 5, 30),
+            suggestion_of(Criterion::Event, 7, 20),
+        ];
+        assert_eq!(criterion_rows(&gallery, Criterion::Event), vec![2, 3, 0]);
+        assert!(criterion_rows(&gallery, Criterion::Trip).is_empty());
+    }
+
+    #[test]
+    fn view_catalog_and_criterion_models_follow_the_screen() {
+        let models = Models::new();
+        let mut state = gallery_with_start_picks(GalleryAccess::Granted);
+        state.screen = crate::state::Screen::Catalog;
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.catalog_access);
+        assert_eq!(snapshot.catalog.len(), Criterion::ALL.len());
+        assert_eq!(snapshot.catalog[0].name.as_str(), "Gleicher Tag");
+        assert_eq!(snapshot.catalog[0].count.as_str(), "3 Vorschläge");
+        assert!(snapshot.catalog[0].enabled);
+        assert!(snapshot.criterion_suggestions.is_empty());
+        state.screen = crate::state::Screen::CatalogCriterion(Criterion::SameDay);
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.catalog.is_empty());
+        assert_eq!(snapshot.criterion_title, "Gleicher Tag");
+        assert_eq!(snapshot.criterion_suggestions.len(), 3);
+        state.gallery.access = GalleryAccess::Denied;
+        state.screen = crate::state::Screen::Catalog;
+        let snapshot = models.snapshot(&state);
+        assert!(!snapshot.catalog_access && snapshot.catalog.is_empty());
+    }
+
+    #[test]
+    fn view_settings_switches_show_the_persisted_consent() {
+        let models = Models::new();
+        let mut state = AppState::new();
+        state.settings.gallery.location = LocationConsent::Granted;
+        state.settings.gallery.suggestions = false;
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.location_enabled && !snapshot.suggestions_enabled);
+        state.settings.gallery.location = LocationConsent::Declined;
+        assert!(!models.snapshot(&state).location_enabled);
     }
 }
