@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# D-19 measurement: gallery scan timings, peak memory (VmHWM) and ANR check on an emulator.
+# Usage: android/scripts/measure-gallery.sh [-s SERIAL] [-r RUNS]
+# Prerequisites: debuggable debug APK installed, test gallery pushed (push-test-gallery.sh).
+# Each run: force-stop, pm clear, preset the consent in the private settings file (run-as), grant the
+# gallery permissions, start the app, wait for the scan to finish, read the numbers.
+# The first "scan done" line counts; later ones come from resume rescans.
+# Output: one `RUN ...` line per run, then `D19 OK` or `D19 FAIL <reason>` (exit 1).
+# Never sends scroll/mouse-wheel input (Slint's Android backend panics on it).
+set -euo pipefail
+
+PKG="ch.staeheli.dimuli"
+SERIAL=""
+RUNS=3
+# D-19 targets.
+MAX_FIRST_MS=2000
+MAX_SCAN_MS=30000
+MAX_VMHWM_KB=409600
+WAIT_SECONDS=120
+
+usage() { echo "usage: $0 [-s SERIAL] [-r RUNS]" >&2; exit 2; }
+while getopts "s:r:" opt; do
+    case "$opt" in
+        s) SERIAL="$OPTARG" ;;
+        r) RUNS="$OPTARG" ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+[ "$#" -eq 0 ] || usage
+[[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || usage
+
+if [ -z "$SERIAL" ]; then
+    SERIAL="$(adb devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2=="device" {print $1; exit}')"
+fi
+fail() { echo "D19 FAIL $1"; exit 1; }
+[[ "$SERIAL" =~ ^emulator-[0-9]+$ ]] || fail "choose a local emulator serial"
+ADB=(adb -s "$SERIAL")
+
+# Same format as AppSettings::to_text; the app reads it from <internal data path>/settings.txt.
+# Unknown or missing keys keep their defaults, so only the consent keys are written.
+PRESET='version=1\nsuggestions=on\ngallery_location=granted\ngallery_asked=true\n'
+
+failures=()
+for run in $(seq 1 "$RUNS"); do
+    "${ADB[@]}" shell am force-stop "$PKG"
+    "${ADB[@]}" shell pm clear "$PKG" >/dev/null || fail "pm clear"
+    "${ADB[@]}" shell "run-as $PKG sh -c 'mkdir -p files && printf \"$PRESET\" > files/settings.txt'" \
+        || fail "consent preset (is the APK a debug build?)"
+    "${ADB[@]}" shell pm grant "$PKG" android.permission.READ_MEDIA_IMAGES || fail "grant READ_MEDIA_IMAGES"
+    "${ADB[@]}" shell pm grant "$PKG" android.permission.ACCESS_MEDIA_LOCATION || fail "grant ACCESS_MEDIA_LOCATION"
+    "${ADB[@]}" logcat -c
+    "${ADB[@]}" shell am start -W -n "$PKG/.MainActivity" >/dev/null || fail "launch"
+
+    logs=""
+    done_line=""
+    for _ in $(seq 1 "$WAIT_SECONDS"); do
+        logs="$("${ADB[@]}" logcat -d -s dimuli 2>/dev/null || true)"
+        done_line="$(grep 'gallery: scan done complete=true' <<<"$logs" | head -n 1 || true)"
+        [ -z "$done_line" ] || break
+        sleep 1
+    done
+    [ -n "$done_line" ] || fail "run $run: no 'scan done complete=true' within ${WAIT_SECONDS} s"
+
+    # VmHWM right after the scan; a preview may still be rendering, which is part of the peak.
+    pid="$("${ADB[@]}" shell pidof "$PKG" | tr -d '\r' | awk '{print $1}')"
+    [ -n "$pid" ] || fail "run $run: app process is gone (crash?)"
+    vmhwm="$("${ADB[@]}" shell "grep VmHWM /proc/$pid/status" | tr -d '\r' | awk '{print $2}')"
+    [[ "$vmhwm" =~ ^[0-9]+$ ]] || fail "run $run: cannot read VmHWM"
+
+    first="$(sed -n 's/.*gallery: first suggestions after \([0-9]*\) ms.*/\1/p' <<<"$logs" | head -n 1)"
+    preview="$(sed -n 's/.*gallery: first preview after \([0-9]*\) ms.*/\1/p' <<<"$logs" | head -n 1)"
+    scan="$(sed -n 's/.*gallery: scan done .* after \([0-9]*\) ms.*/\1/p' <<<"$done_line")"
+    # The preview line can come after the scan line; give it a moment before reading it as missing.
+    if [ -z "$preview" ]; then
+        for _ in $(seq 1 10); do
+            sleep 1
+            preview="$("${ADB[@]}" logcat -d -s dimuli 2>/dev/null \
+                | sed -n 's/.*gallery: first preview after \([0-9]*\) ms.*/\1/p' | head -n 1)"
+            [ -z "$preview" ] || break
+        done
+    fi
+    [[ "$first" =~ ^[0-9]+$ ]] || fail "run $run: no 'first suggestions' line"
+    [[ "$preview" =~ ^[0-9]+$ ]] || fail "run $run: no 'first preview' line"
+    [[ "$scan" =~ ^[0-9]+$ ]] || fail "run $run: cannot parse scan time"
+
+    anr="no"
+    if "${ADB[@]}" logcat -d 2>/dev/null | grep -q "ANR in $PKG"; then
+        anr="yes"
+    fi
+
+    echo "RUN first_suggestions_ms=$first first_preview_ms=$preview scan_ms=$scan vmhwm_kb=$vmhwm anr=$anr"
+
+    ((first < MAX_FIRST_MS)) || failures+=("run $run first suggestions $first ms >= $MAX_FIRST_MS")
+    ((scan < MAX_SCAN_MS)) || failures+=("run $run scan $scan ms >= $MAX_SCAN_MS")
+    ((vmhwm < MAX_VMHWM_KB)) || failures+=("run $run VmHWM $vmhwm kB >= $MAX_VMHWM_KB")
+    [ "$anr" = "no" ] || failures+=("run $run ANR")
+done
+
+if [ "${#failures[@]}" -gt 0 ]; then
+    echo "D19 FAIL ${failures[*]}"
+    exit 1
+fi
+echo "D19 OK"
