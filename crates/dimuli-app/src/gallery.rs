@@ -348,10 +348,6 @@ impl GalleryState {
     }
 
     /// The finished mini preview of the suggestion with these photo ids.
-    #[allow(
-        dead_code,
-        reason = "The preview models are bound in the gallery UI plans"
-    )]
     pub(crate) fn preview(&self, ids: &[u64]) -> Option<&SharedPixelBuffer<Rgba8Pixel>> {
         self.previews.get(ids)
     }

@@ -13,13 +13,14 @@ use collage_core::{
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
+use crate::gallery::{GalleryAccess, GalleryState};
 use crate::images::ImageStore;
 use crate::licenses;
 use crate::settings::{MAX_JPEG_QUALITY, MIN_JPEG_QUALITY};
 use crate::state::{AppState, Busy, FULL_INTENSITY, FilterChoice, Gesture, MessageKind};
 use crate::ui::{
     AppWindow, Backend, CellView, DividerView, FilterSliderView, LicenseEntry, MessageStyle,
-    Screen, TemplateRect, TemplateView,
+    Screen, SuggestionView, TemplateRect, TemplateView,
 };
 
 /// Gap used for template previews, relative to the preview size.
@@ -373,6 +374,18 @@ pub(crate) struct Snapshot {
     selection: Vec<slint::Image>,
     /// A collage is retained and at least one more image fits.
     can_add_images: bool,
+    /// Suggestions are on but photos are not readable: the start screen shows the consent card.
+    gallery_card_visible: bool,
+    /// Access was denied for good (the consent button leads to the system settings).
+    gallery_card_permanent: bool,
+    /// Suggestions are on and photos readable: the start screen shows the suggestion section.
+    suggestions_visible: bool,
+    /// The gallery is scanned or analysed right now.
+    suggestions_scanning: bool,
+    /// Only selected photos are readable.
+    suggestions_partial: bool,
+    /// The start picks as cards; filled only while the start screen shows the section.
+    start_suggestions: Vec<SuggestionView>,
     /// Set only when the template list changed.
     templates: Option<(Vec<String>, Vec<TemplateView>)>,
     active_template: i32,
@@ -405,6 +418,22 @@ pub(crate) struct Snapshot {
     export_quality: i32,
 }
 
+/// The card of the suggestion `index` (a global index into `gallery.suggestions`): title and count from
+/// [`crate::texts`], the preview as a `slint::Image` (built here, on the UI thread). `None` for an unknown index.
+fn suggestion_view(gallery: &GalleryState, index: usize) -> Option<SuggestionView> {
+    let item = gallery.suggestions.get(index)?;
+    let preview = gallery.preview(&item.photos);
+    Some(SuggestionView {
+        index: i32::try_from(index).ok()?,
+        title: crate::texts::suggestion_title(&item.title).into(),
+        count: crate::texts::photo_count(item.photos.len()).into(),
+        ready: preview.is_some(),
+        preview: preview
+            .map(|buffer| slint::Image::from_rgba8(buffer.clone()))
+            .unwrap_or_default(),
+    })
+}
+
 /// Slint index of an optional list position; `-1` (nothing selected) if absent.
 fn index_or_none(index: Option<usize>) -> i32 {
     index.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1)
@@ -418,6 +447,7 @@ pub(crate) struct Models {
     filter_sliders: Rc<VecModel<FilterSliderView>>,
     preset_thumbs: Rc<VecModel<slint::Image>>,
     selection: Rc<VecModel<slint::Image>>,
+    start_suggestions: Rc<VecModel<SuggestionView>>,
     /// Names of the templates currently in `templates`.
     shown_templates: RefCell<Vec<String>>,
     /// Reused row buffers of the gesture fast path.
@@ -438,6 +468,7 @@ impl Models {
             filter_sliders: Rc::new(VecModel::default()),
             preset_thumbs: Rc::new(VecModel::default()),
             selection: Rc::new(VecModel::default()),
+            start_suggestions: Rc::new(VecModel::default()),
             shown_templates: RefCell::new(Vec::new()),
             cell_rows: RefCell::new(Vec::new()),
             divider_rows: RefCell::new(Vec::new()),
@@ -455,6 +486,7 @@ impl Models {
         backend.set_filter_sliders(ModelRc::from(self.filter_sliders.clone()));
         backend.set_preset_thumbs(ModelRc::from(self.preset_thumbs.clone()));
         backend.set_selection(ModelRc::from(self.selection.clone()));
+        backend.set_start_suggestions(ModelRc::from(self.start_suggestions.clone()));
         backend.set_max_filter_intensity(f32::from(FULL_INTENSITY));
         backend.set_app_version(env!("CARGO_PKG_VERSION").into());
         backend.set_app_license(env!("CARGO_PKG_LICENSE").into());
@@ -514,6 +546,19 @@ impl Models {
             }
             _ => Vec::new(),
         };
+        let gallery = &state.gallery;
+        let on_start = state.screen == crate::state::Screen::Start;
+        let suggestions_visible =
+            on_start && state.settings.gallery.suggestions && gallery.access.readable();
+        let start_suggestions = if suggestions_visible {
+            gallery
+                .start
+                .iter()
+                .filter_map(|&index| suggestion_view(gallery, index))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let templates_changed = !self
             .shown_templates
             .borrow()
@@ -548,6 +593,17 @@ impl Models {
             dividers,
             selection,
             can_add_images: state.collage.is_some() && state.remaining_slots() > 0,
+            gallery_card_visible: on_start
+                && state.settings.gallery.suggestions
+                && !gallery.access.readable(),
+            gallery_card_permanent: gallery.access == GalleryAccess::DeniedPermanently,
+            suggestions_visible,
+            suggestions_scanning: gallery.scanning
+                || gallery.suggest_in_flight
+                || gallery.analyze_in_flight
+                || gallery.dirty,
+            suggestions_partial: gallery.access == GalleryAccess::Partial,
+            start_suggestions,
             templates: templates_changed.then(|| {
                 (
                     state
@@ -664,6 +720,11 @@ impl Models {
         backend.set_confirm_new_collage_visible(snapshot.confirm_new_collage);
         backend.set_has_collage(snapshot.has_collage);
         backend.set_can_add_images(snapshot.can_add_images);
+        backend.set_gallery_card_visible(snapshot.gallery_card_visible);
+        backend.set_gallery_card_permanent(snapshot.gallery_card_permanent);
+        backend.set_suggestions_visible(snapshot.suggestions_visible);
+        backend.set_suggestions_scanning(snapshot.suggestions_scanning);
+        backend.set_suggestions_partial(snapshot.suggestions_partial);
         backend.set_confirm_share_visible(snapshot.confirm_share);
         backend.set_active_template(snapshot.active_template);
         backend.set_collage_background(snapshot.background);
@@ -697,6 +758,7 @@ impl Models {
         sync_model(&self.filter_sliders, snapshot.filter_sliders);
         sync_model(&self.preset_thumbs, snapshot.preset_thumbs);
         sync_model(&self.selection, snapshot.selection);
+        sync_model(&self.start_suggestions, snapshot.start_suggestions);
         if let Some((names, views)) = snapshot.templates {
             self.templates.set_vec(views);
             *self.shown_templates.borrow_mut() = names;
@@ -1493,5 +1555,91 @@ mod tests {
             models.snapshot(&full).selection.len(),
             collage_core::MAX_IMAGES
         );
+    }
+
+    fn gallery_with_start_picks(access: GalleryAccess) -> AppState {
+        use collage_core::suggest::{Criterion, Date, Suggestion, SuggestionTitle};
+        let mut state = AppState::new();
+        state.gallery.access = access;
+        state.gallery.suggestions = (0..3u64)
+            .map(|i| Suggestion {
+                criterion: Criterion::SameDay,
+                title: SuggestionTitle::Day(
+                    Date::new(2026, 12, 12 + u8::try_from(i).unwrap()).unwrap(),
+                ),
+                photos: vec![i * 10 + 1, i * 10 + 2],
+                group_size: 2,
+                score: 1.0,
+                newest_utc_ms: 0,
+            })
+            .collect();
+        state.gallery.start = vec![2, 0];
+        state
+    }
+
+    #[test]
+    fn view_start_suggestions_follow_the_start_picks_with_global_indices() {
+        let models = Models::new();
+        let mut state = gallery_with_start_picks(GalleryAccess::Granted);
+        state
+            .gallery
+            .previews
+            .insert(vec![21, 22], SharedPixelBuffer::<Rgba8Pixel>::new(2, 2));
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.suggestions_visible);
+        assert!(!snapshot.gallery_card_visible);
+        let cards = snapshot.start_suggestions;
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].index, 2);
+        assert_eq!(cards[0].title.as_str(), "Montag, 14. Dezember 2026");
+        assert_eq!(cards[0].count.as_str(), "2 Bilder");
+        assert!(cards[0].ready);
+        assert_eq!(cards[1].index, 0);
+        assert!(!cards[1].ready);
+    }
+
+    #[test]
+    fn view_start_section_shows_the_consent_card_without_access() {
+        let models = Models::new();
+        let mut state = gallery_with_start_picks(GalleryAccess::DeniedPermanently);
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.gallery_card_visible && snapshot.gallery_card_permanent);
+        assert!(!snapshot.suggestions_visible);
+        assert!(snapshot.start_suggestions.is_empty());
+        state.settings.gallery.suggestions = false;
+        let snapshot = models.snapshot(&state);
+        assert!(!snapshot.gallery_card_visible && !snapshot.suggestions_visible);
+    }
+
+    #[test]
+    fn view_start_section_flags_partial_access_and_scanning() {
+        let models = Models::new();
+        let mut state = gallery_with_start_picks(GalleryAccess::Partial);
+        state.gallery.scanning = true;
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.suggestions_partial && snapshot.suggestions_scanning);
+        state.gallery.access = GalleryAccess::Granted;
+        state.gallery.scanning = false;
+        let snapshot = models.snapshot(&state);
+        assert!(!snapshot.suggestions_partial && !snapshot.suggestions_scanning);
+    }
+
+    #[test]
+    fn view_start_suggestions_are_empty_outside_the_start_screen() {
+        let models = Models::new();
+        let mut state = gallery_with_start_picks(GalleryAccess::Granted);
+        state.screen = crate::state::Screen::Settings;
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.start_suggestions.is_empty() && !snapshot.suggestions_visible);
+    }
+
+    #[test]
+    fn view_start_picks_with_an_unknown_index_are_skipped() {
+        let models = Models::new();
+        let mut state = gallery_with_start_picks(GalleryAccess::Granted);
+        state.gallery.start = vec![9, 1];
+        let cards = models.snapshot(&state).start_suggestions;
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].index, 1);
     }
 }

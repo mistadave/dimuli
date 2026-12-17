@@ -166,7 +166,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 7. Developer Docs for the Android Build | 1/1 | Complete | 2026-11-15 |
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
 | 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
-| 10.1. Auto-Collage | 17/24 | In Progress | - |
+| 10.1. Auto-Collage | 18/24 | In Progress | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -270,7 +270,7 @@ Plans:
 6. Every criterion K1-K17 and the shared rules have host tests (positive, threshold just missed, missing data); `cargo test --workspace`, clippy and fmt are green; the owner accepted the feature on desktop and Android
 
 **Depends on:** Phase 10
-**Plans:** 17/24 plans executed
+**Plans:** 18/24 plans executed
 
 Plans:
 **Wave 1**
@@ -307,7 +307,7 @@ Plans:
 - [x] 10.1-17-PLAN.md — Open a suggestion through the pick path (with "Neue Collage" confirmation); mini-preview queue (visible first, cap 60)
 
 **Wave 9** *(blocked on Wave 8 completion)*
-- [ ] 10.1-18-PLAN.md — UI: Backend gallery interface, start-screen suggestions with cards, consent card, partial hint, German titles (desktop first)
+- [x] 10.1-18-PLAN.md — UI: Backend gallery interface, start-screen suggestions with cards, consent card, partial hint, German titles (desktop first)
 
 **Wave 10** *(blocked on Wave 9 completion)*
 - [ ] 10.1-19-PLAN.md — UI: PermissionExplainer (all variants, spec texts), catalogue, criterion grid, settings switches (desktop)

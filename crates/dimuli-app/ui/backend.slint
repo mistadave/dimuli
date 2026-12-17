@@ -1,4 +1,4 @@
-import { Screen, MessageStyle, CellView, DividerView, TemplateView, LicenseEntry, FilterSliderView } from "types.slint";
+import { Screen, MessageStyle, CellView, DividerView, TemplateView, LicenseEntry, FilterSliderView, SuggestionView, CriterionView } from "types.slint";
 
 // The only interface between the UI and Rust: properties flow in, callbacks flow out.
 export global Backend {
@@ -52,6 +52,37 @@ export global Backend {
     in property <float> filter-intensity: 100;
     in property <bool> filter-intensity-enabled;
     in property <float> max-filter-intensity: 100;
+
+    // --- gallery suggestions: start section ---
+    // Suggestions are on but access is missing: the start screen shows the consent card.
+    in property <bool> gallery-card-visible;
+    // Access was denied for good: "Erlauben" leads to the system settings.
+    in property <bool> gallery-card-permanent;
+    // Suggestions are on and readable: the start screen shows the "Vorschläge" section.
+    in property <bool> suggestions-visible;
+    // The gallery scan or the analysis is still running.
+    in property <bool> suggestions-scanning;
+    // Only selected photos are readable (Android partial access).
+    in property <bool> suggestions-partial;
+    // The best suggestions of the start screen.
+    in property <[SuggestionView]> start-suggestions;
+    // --- gallery suggestions: explainer, catalogue, criterion grid ---
+    // The explainer asks for the location (otherwise for photo access).
+    in property <bool> explain-location;
+    // The explainer was reached after an earlier refusal.
+    in property <bool> explain-rationale;
+    // Access is denied for good: the explainer's button leads to the system settings.
+    in property <bool> explain-permanent;
+    // Photo access is readable (the catalogue shows its rows).
+    in property <bool> catalog-access;
+    // One row per criterion in K1..K17 order, disabled rows last.
+    in property <[CriterionView]> catalog;
+    // Name of the open criterion and its suggestions (newest first).
+    in property <string> criterion-title;
+    in property <[SuggestionView]> criterion-suggestions;
+    // The two gallery switches of the settings screen.
+    in property <bool> suggestions-enabled;
+    in property <bool> location-enabled;
 
     // --- actions to Rust ---
     callback pick-images();
@@ -140,4 +171,20 @@ export global Backend {
     callback color-picker-cancelled();
     callback color-picker-applied(color);
     callback settings-reset();
+
+    // Gallery suggestions: consent card, start section, catalogue, explainer and settings switches.
+    callback gallery-allow();
+    callback gallery-not-now();
+    callback change-selection();
+    // Global suggestion index (`SuggestionView.index`).
+    callback open-suggestion(int);
+    callback more-suggestions();
+    callback explain-continue();
+    callback explain-dismiss();
+    // Criterion number 1..17 (`CriterionView.criterion`).
+    callback open-criterion(int);
+    callback allow-location();
+    callback suggestions-toggled(bool);
+    callback location-toggled(bool);
+    callback open-permissions();
 }

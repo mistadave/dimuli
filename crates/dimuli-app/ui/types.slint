@@ -54,3 +54,29 @@ export struct FilterSliderView {
     minimum: float,
     maximum: float,
 }
+
+// One suggestion card or tile; `index` is the global index into the suggestion list in Rust.
+export struct SuggestionView {
+    index: int,
+    title: string,
+    // "n Bilder"
+    count: string,
+    preview: image,
+    // The mini preview is rendered; otherwise the card shows its loading state.
+    ready: bool,
+}
+
+// One row of the criteria catalogue; `criterion` is the number 1..17 (K1..K17).
+export struct CriterionView {
+    criterion: int,
+    name: string,
+    // "n Vorschläge", empty without suggestions.
+    count: string,
+    // Why there are no suggestions (empty with suggestions).
+    reason: string,
+    // The row offers the "Ortsdaten erlauben" button.
+    location-button: bool,
+    enabled: bool,
+    symbol: image,
+    has-symbol: bool,
+}

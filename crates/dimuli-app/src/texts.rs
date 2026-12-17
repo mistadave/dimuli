@@ -1,6 +1,8 @@
 //! User-visible texts produced by Rust code (German). Texts of the `.slint` files live in `ui/texts.slint`.
 //! Messages say what happened and what the user can do, without technical details.
 
+use collage_core::suggest::{Criterion, Date, Holiday, Season, SuggestionTitle};
+
 pub(crate) const LOADING: &str = "Bilder werden geladen …";
 pub(crate) const RESTARTED: &str = "Die App wurde vom System geschlossen. Die Collage konnte nicht erhalten bleiben. Wähle die Bilder bitte erneut aus.";
 pub(crate) const NO_IMAGES_LOADED: &str =
@@ -23,6 +25,237 @@ pub(crate) const SHARE_UNAVAILABLE: &str = "Teilen ist auf diesem Gerät nicht v
 pub(crate) const SETTINGS_SAVE_FAILED: &str = "Die Einstellungen konnten nicht gespeichert werden. \
      Sie gelten nur, bis die App geschlossen wird.";
 pub(crate) const SAVED: &str = "Collage als Bild in der Galerie gespeichert.";
+
+// Reasons why a criterion of the catalogue has no suggestions (used by the catalogue screen).
+#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
+pub(crate) const LOCATION_NOT_ALLOWED: &str = "Ortsdaten nicht erlaubt";
+#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
+pub(crate) const NO_LOCATION_DATA: &str = "Keine Ortsdaten";
+#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
+pub(crate) const NO_FAVORITES: &str = "Keine Favoriten";
+#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
+pub(crate) const NO_FACE_DATA: &str = "Keine Gesichtsdaten";
+#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
+pub(crate) const STILL_ANALYSING: &str = "Wird analysiert …";
+#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
+pub(crate) const NO_MATCH: &str = "Keine passenden Fotos";
+
+const MONTHS: [&str; 12] = [
+    "Januar",
+    "Februar",
+    "März",
+    "April",
+    "Mai",
+    "Juni",
+    "Juli",
+    "August",
+    "September",
+    "Oktober",
+    "November",
+    "Dezember",
+];
+/// Monday first, like [`Date::weekday`].
+const WEEKDAYS: [&str; 7] = [
+    "Montag",
+    "Dienstag",
+    "Mittwoch",
+    "Donnerstag",
+    "Freitag",
+    "Samstag",
+    "Sonntag",
+];
+/// The 12 hue bins of the colour analysis, centred on red, orange, and so on.
+const HUES: [&str; 12] = [
+    "Rottöne",
+    "Orangetöne",
+    "Gelbtöne",
+    "Gelbgrüne Töne",
+    "Grüntöne",
+    "Smaragdtöne",
+    "Türkistöne",
+    "Hellblaue Töne",
+    "Blautöne",
+    "Violetttöne",
+    "Magentatöne",
+    "Rosatöne",
+];
+
+fn month_name(month: u8) -> &'static str {
+    usize::from(month)
+        .checked_sub(1)
+        .and_then(|i| MONTHS.get(i))
+        .copied()
+        .unwrap_or("")
+}
+
+fn weekday_name(date: Date) -> &'static str {
+    WEEKDAYS
+        .get(usize::from(date.weekday()))
+        .copied()
+        .unwrap_or("")
+}
+
+fn holiday_name(holiday: Holiday) -> &'static str {
+    match holiday {
+        Holiday::NewYear => "Neujahr",
+        Holiday::Easter => "Ostern",
+        Holiday::Ascension => "Auffahrt",
+        Holiday::Pentecost => "Pfingsten",
+        Holiday::NationalDay => "1. August",
+        Holiday::Christmas => "Weihnachten",
+        Holiday::NewYearsEve => "Silvester",
+    }
+}
+
+/// "12. Juli", optionally followed by the year.
+fn day_month(date: Date, with_year: bool) -> String {
+    if with_year {
+        format!("{}. {} {}", date.day, month_name(date.month), date.year)
+    } else {
+        format!("{}. {}", date.day, month_name(date.month))
+    }
+}
+
+/// A span of days: "12.–19. Juli 2026" within a month, otherwise "28. Juni – 3. Juli 2026"; a year change
+/// names both years. A span of one day is just that day.
+fn day_span(first: Date, last: Date, with_year: bool) -> String {
+    if first == last {
+        return day_month(first, with_year);
+    }
+    if first.year == last.year && first.month == last.month {
+        let tail = if with_year {
+            format!("{} {}", month_name(last.month), last.year)
+        } else {
+            month_name(last.month).to_owned()
+        };
+        return format!("{}.–{}. {tail}", first.day, last.day);
+    }
+    let first_with_year = with_year && first.year != last.year;
+    format!(
+        "{} – {}",
+        day_month(first, first_with_year),
+        day_month(last, with_year)
+    )
+}
+
+fn month_year(year: i32, month: u8) -> String {
+    format!("{} {year}", month_name(month))
+}
+
+fn plural(n: u16, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The German title of a suggestion card.
+pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
+    match title {
+        SuggestionTitle::Day(date) => {
+            format!("{}, {}", weekday_name(*date), day_month(*date, true))
+        }
+        SuggestionTitle::Range { first, last } => day_span(*first, *last, true),
+        SuggestionTitle::Place { first, .. } => {
+            format!("Gleicher Ort · {}", month_year(first.year, first.month))
+        }
+        SuggestionTitle::YearsAgo { years, .. } => {
+            format!("Heute vor {}", plural(*years, "Jahr", "Jahren"))
+        }
+        SuggestionTitle::Trip { days, first } => format!(
+            "Reise · {} · {}",
+            plural(*days, "Tag", "Tage"),
+            month_year(first.year, first.month)
+        ),
+        SuggestionTitle::Revisits { visits } => {
+            format!(
+                "Immer wieder hier · {}",
+                plural(*visits, "Besuch", "Besuche")
+            )
+        }
+        SuggestionTitle::Weekend { saturday } => {
+            format!(
+                "Wochenende {}",
+                day_span(*saturday, saturday.add_days(1), false)
+            )
+        }
+        SuggestionTitle::Month { year, month } => month_year(*year, *month),
+        SuggestionTitle::Season { season, year } => match season {
+            Season::Winter => format!(
+                "Winter {}/{:02}",
+                year.saturating_sub(1),
+                year.rem_euclid(100)
+            ),
+            Season::Spring => format!("Frühling {year}"),
+            Season::Summer => format!("Sommer {year}"),
+            Season::Autumn => format!("Herbst {year}"),
+        },
+        SuggestionTitle::YearReview { year } => format!("Jahresrückblick {year}"),
+        SuggestionTitle::Holiday { holiday, year } => {
+            format!("{} {year}", holiday_name(*holiday))
+        }
+        SuggestionTitle::Mountains { altitude_m } => format!("In den Bergen · {altitude_m} m"),
+        SuggestionTitle::GoldenHour => "Abendstimmung".to_owned(),
+        SuggestionTitle::Favorites => "Deine Favoriten".to_owned(),
+        SuggestionTitle::Album { name } => name.to_string(),
+        SuggestionTitle::Selfies => "Selfies".to_owned(),
+        SuggestionTitle::HueTheme { bin } => HUES
+            .get(usize::from(*bin))
+            .copied()
+            .unwrap_or("Farbtöne")
+            .to_owned(),
+        SuggestionTitle::BlackWhite => "Schwarzweiss".to_owned(),
+        SuggestionTitle::Orientation {
+            portrait,
+            first,
+            last,
+        } => format!(
+            "{} · {}",
+            if *portrait {
+                "Hochformat"
+            } else {
+                "Querformat"
+            },
+            day_span(*first, *last, false)
+        ),
+        SuggestionTitle::GroupPhotos { year, month } => {
+            format!("Gruppenfotos · {}", month_year(*year, *month))
+        }
+        SuggestionTitle::Landscapes { year, month } => {
+            format!("Landschaften · {}", month_year(*year, *month))
+        }
+    }
+}
+
+/// "1 Bild" / "n Bilder".
+pub(crate) fn photo_count(n: usize) -> String {
+    if n == 1 {
+        "1 Bild".to_owned()
+    } else {
+        format!("{n} Bilder")
+    }
+}
+
+/// The catalogue name of a criterion.
+#[allow(dead_code, reason = "Bound by the catalogue screen in plan 10.1-19")]
+pub(crate) fn criterion_name(criterion: Criterion) -> &'static str {
+    match criterion {
+        Criterion::SameDay => "Gleicher Tag",
+        Criterion::Event => "Ereignisse",
+        Criterion::SamePlace => "Gleicher Ort",
+        Criterion::OnThisDay => "An diesem Tag",
+        Criterion::Trip => "Reisen",
+        Criterion::Revisits => "Immer wieder hier",
+        Criterion::Weekend => "Wochenenden",
+        Criterion::Period => "Monat und Jahreszeit",
+        Criterion::Holiday => "Feiertage",
+        Criterion::Mountains => "In den Bergen",
+        Criterion::GoldenHour => "Abendstimmung",
+        Criterion::Favorites => "Favoriten",
+        Criterion::Album => "Alben",
+        Criterion::Selfies => "Selfies",
+        Criterion::Colors => "Farbthema und Schwarzweiss",
+        Criterion::Orientation => "Gleiche Ausrichtung",
+        Criterion::GroupsAndLandscapes => "Gruppenfotos und Landschaften",
+    }
+}
 
 /// Notice after some of the chosen files could not be read.
 pub(crate) fn images_skipped(count: usize) -> String {
@@ -100,5 +333,163 @@ mod tests {
                 assert!(!text.contains(marker), "technical marker in: {text}");
             }
         }
+    }
+
+    fn date(year: i32, month: u8, day: u8) -> Date {
+        Date::new(year, month, day).expect("valid test date")
+    }
+
+    #[test]
+    fn title_texts_match_the_spec_examples() {
+        let t = |title: SuggestionTitle| suggestion_title(&title);
+        assert_eq!(
+            t(SuggestionTitle::Day(date(2026, 12, 12))),
+            "Samstag, 12. Dezember 2026"
+        );
+        assert_eq!(
+            t(SuggestionTitle::Range {
+                first: date(2026, 7, 12),
+                last: date(2026, 7, 19)
+            }),
+            "12.–19. Juli 2026"
+        );
+        assert_eq!(
+            t(SuggestionTitle::Range {
+                first: date(2026, 6, 28),
+                last: date(2026, 7, 3)
+            }),
+            "28. Juni – 3. Juli 2026"
+        );
+        assert_eq!(
+            t(SuggestionTitle::YearsAgo {
+                years: 2,
+                day: date(2024, 12, 17)
+            }),
+            "Heute vor 2 Jahren"
+        );
+        assert_eq!(
+            t(SuggestionTitle::YearsAgo {
+                years: 1,
+                day: date(2025, 12, 17)
+            }),
+            "Heute vor 1 Jahr"
+        );
+        assert_eq!(
+            t(SuggestionTitle::Trip {
+                days: 5,
+                first: date(2026, 7, 10)
+            }),
+            "Reise · 5 Tage · Juli 2026"
+        );
+        assert_eq!(
+            t(SuggestionTitle::Revisits { visits: 4 }),
+            "Immer wieder hier · 4 Besuche"
+        );
+        assert_eq!(
+            t(SuggestionTitle::Weekend {
+                saturday: date(2026, 12, 5)
+            }),
+            "Wochenende 5.–6. Dezember"
+        );
+        assert_eq!(
+            t(SuggestionTitle::Month {
+                year: 2026,
+                month: 11
+            }),
+            "November 2026"
+        );
+        assert_eq!(
+            t(SuggestionTitle::Season {
+                season: Season::Summer,
+                year: 2026
+            }),
+            "Sommer 2026"
+        );
+        assert_eq!(
+            t(SuggestionTitle::Season {
+                season: Season::Winter,
+                year: 2026
+            }),
+            "Winter 2025/26"
+        );
+        assert_eq!(
+            t(SuggestionTitle::YearReview { year: 2026 }),
+            "Jahresrückblick 2026"
+        );
+        assert_eq!(
+            t(SuggestionTitle::Holiday {
+                holiday: Holiday::Christmas,
+                year: 2025
+            }),
+            "Weihnachten 2025"
+        );
+        assert_eq!(
+            t(SuggestionTitle::Mountains { altitude_m: 2350 }),
+            "In den Bergen · 2350 m"
+        );
+        assert_eq!(t(SuggestionTitle::GoldenHour), "Abendstimmung");
+        assert_eq!(t(SuggestionTitle::Favorites), "Deine Favoriten");
+        assert_eq!(
+            t(SuggestionTitle::Album {
+                name: "WhatsApp Images".into()
+            }),
+            "WhatsApp Images"
+        );
+        assert_eq!(t(SuggestionTitle::HueTheme { bin: 8 }), "Blautöne");
+        assert_eq!(t(SuggestionTitle::BlackWhite), "Schwarzweiss");
+        assert_eq!(
+            t(SuggestionTitle::Orientation {
+                portrait: true,
+                first: date(2026, 7, 12),
+                last: date(2026, 7, 12)
+            }),
+            "Hochformat · 12. Juli"
+        );
+        assert_eq!(
+            t(SuggestionTitle::GroupPhotos {
+                year: 2026,
+                month: 7
+            }),
+            "Gruppenfotos · Juli 2026"
+        );
+    }
+
+    #[test]
+    fn title_texts_survive_out_of_range_data() {
+        assert_eq!(
+            suggestion_title(&SuggestionTitle::HueTheme { bin: 200 }),
+            "Farbtöne"
+        );
+        assert_eq!(
+            suggestion_title(&SuggestionTitle::Month {
+                year: 2026,
+                month: 0
+            }),
+            " 2026"
+        );
+    }
+
+    #[test]
+    fn photo_count_text() {
+        assert_eq!(photo_count(1), "1 Bild");
+        assert_eq!(photo_count(9), "9 Bilder");
+    }
+
+    #[test]
+    fn criterion_names_cover_all_seventeen() {
+        let names: std::collections::BTreeSet<&str> =
+            Criterion::ALL.iter().map(|&c| criterion_name(c)).collect();
+        assert_eq!(names.len(), 17);
+        assert!(names.iter().all(|n| !n.is_empty()));
+    }
+
+    #[test]
+    fn weekend_title_across_a_month_boundary() {
+        assert_eq!(
+            suggestion_title(&SuggestionTitle::Weekend {
+                saturday: date(2026, 10, 31)
+            }),
+            "Wochenende 31. Oktober – 1. November"
+        );
     }
 }

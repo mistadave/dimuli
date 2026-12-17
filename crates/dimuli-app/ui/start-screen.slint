@@ -4,6 +4,7 @@ import { Backend } from "backend.slint";
 import { AppButton } from "app-button.slint";
 import { GearButton } from "gear-button.slint";
 import { SelectionGrid } from "selection-grid.slint";
+import { SuggestionCard } from "suggestion-card.slint";
 
 export component StartScreen inherits Rectangle {
     VerticalLayout {
@@ -63,6 +64,94 @@ export component StartScreen inherits Rectangle {
             vertical-stretch: 0;
             clicked => {
                 Backend.new-collage-requested();
+            }
+        }
+        if Backend.suggestions-visible: VerticalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.spacing-s;
+
+            Text {
+                text: Texts.suggestions-heading;
+                font-size: Theme.font-l;
+                font-weight: 700;
+                color: Theme.on-surface;
+            }
+            HorizontalLayout {
+                spacing: Theme.spacing-s;
+                alignment: start;
+
+                for item in Backend.start-suggestions: SuggestionCard {
+                    item: item;
+                    tapped => {
+                        Backend.open-suggestion(item.index);
+                    }
+                }
+                // Placeholders while the analysis runs and nothing is ready yet.
+                if Backend.suggestions-scanning && Backend.start-suggestions.length == 0: HorizontalLayout {
+                    spacing: Theme.spacing-s;
+                    for slot in 3: SuggestionCard {
+                        loading: true;
+                    }
+                }
+            }
+            if !Backend.suggestions-scanning && Backend.start-suggestions.length == 0: Text {
+                text: Texts.no-suggestions;
+                font-size: Theme.font-m;
+                color: Theme.on-surface-muted;
+            }
+            if Backend.suggestions-partial: Text {
+                text: Texts.partial-hint;
+                font-size: Theme.font-m;
+                color: Theme.on-surface-muted;
+            }
+            if Backend.suggestions-partial: AppButton {
+                text: Texts.change-selection;
+                clicked => {
+                    Backend.change-selection();
+                }
+            }
+            AppButton {
+                text: Texts.more-suggestions;
+                clicked => {
+                    Backend.more-suggestions();
+                }
+            }
+        }
+        if Backend.gallery-card-visible: Rectangle {
+            vertical-stretch: 0;
+            background: Theme.surface;
+            border-radius: Theme.radius-m;
+
+            VerticalLayout {
+                padding: Theme.spacing-m;
+                spacing: Theme.spacing-s;
+
+                Text {
+                    text: Texts.gallery-card-title;
+                    wrap: word-wrap;
+                    font-size: Theme.font-m;
+                    font-weight: 700;
+                    color: Theme.on-surface;
+                }
+                Text {
+                    text: Texts.gallery-card-privacy;
+                    wrap: word-wrap;
+                    font-size: Theme.font-s;
+                    color: Theme.on-surface-muted;
+                }
+                AppButton {
+                    text: Backend.gallery-card-permanent ? Texts.gallery-allow-in-settings : Texts.gallery-allow;
+                    primary: true;
+                    clicked => {
+                        Backend.gallery-allow();
+                    }
+                }
+                AppButton {
+                    text: Texts.gallery-not-now;
+                    clicked => {
+                        Backend.gallery-not-now();
+                    }
+                }
             }
         }
     }

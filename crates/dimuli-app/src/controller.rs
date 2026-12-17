@@ -132,6 +132,20 @@ impl Controller {
         }
 
         on!(on_pick_images, |c| c.pick_images());
+        on!(on_open_suggestion, |c, index| {
+            if let Ok(index) = usize::try_from(index) {
+                c.update_gallery(|s| s.open_suggestion(index));
+            }
+        });
+        on!(on_more_suggestions, |c| {
+            c.update(|s| {
+                s.open_catalog();
+            });
+        });
+        on!(on_gallery_allow, |c| c.open_photo_explainer());
+        on!(on_change_selection, |c| c.open_photo_explainer());
+        on!(on_gallery_not_now, |c| c
+            .update_gallery(|s| { s.dismiss_gallery_card() }));
         on!(on_settings_requested, |c| c.update(|s| {
             s.open_settings();
         }));
@@ -234,6 +248,13 @@ impl Controller {
         on!(on_settings_committed, |c| c.commit_settings());
         on!(on_settings_reset, |c| c
             .change_settings(AppState::reset_settings_to_factory));
+    }
+
+    /// "Erlauben" and "Auswahl ändern": always the in-app explainer first, never a system dialog.
+    fn open_photo_explainer(&self) {
+        self.update(|s| {
+            s.open_explainer(Permission::Photos);
+        });
     }
 
     /// Applies one state transition and refreshes the UI. A transition that changed the adjustments starts

@@ -1409,10 +1409,6 @@ impl AppState {
             && self.color_picker.is_none()
     }
 
-    #[allow(
-        dead_code,
-        reason = "Catalogue callbacks are wired in the gallery UI plan"
-    )]
     pub(crate) fn open_catalog(&mut self) -> bool {
         if self.screen != Screen::Start || !self.gallery_can_navigate() {
             return false;
@@ -1486,10 +1482,6 @@ impl AppState {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "Start-screen card callbacks are wired in the gallery UI plan"
-    )]
     pub(crate) fn dismiss_gallery_card(&mut self) -> Vec<GalleryCommand> {
         self.set_suggestions_enabled(false)
     }
@@ -1678,10 +1670,6 @@ impl AppState {
     /// runs [`AppState::begin_loading`] and [`AppState::finish_loading`] unchanged (never in append mode).
     /// A retained collage is only discarded after the "new collage?" confirmation. Returns no command
     /// (and changes nothing) while busy, behind a dialog, outside start/catalogue screens or for an unknown index.
-    #[allow(
-        dead_code,
-        reason = "The open-suggestion callback is wired in the gallery UI plans"
-    )]
     pub(crate) fn open_suggestion(&mut self, index: usize) -> Vec<GalleryCommand> {
         if !matches!(
             self.screen,
