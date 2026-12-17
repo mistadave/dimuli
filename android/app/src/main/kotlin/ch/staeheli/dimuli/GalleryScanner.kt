@@ -188,6 +188,38 @@ internal class GalleryScanner(context: Context, workers: Int) {
         stopWork(close = false)
     }
 
+    /**
+     * Cancels all work, then deletes the thumbnail cache `cacheDir/suggest` on the coordinator thread, so a
+     * scan started right afterwards runs after the cleanup. Returns at once.
+     */
+    fun cancelAndClear() {
+        stopWork(close = false)
+        try {
+            coordinator.execute { clearThumbnails() }
+        } catch (_: RejectedExecutionException) {
+            // Shut down: onDestroy already cancelled everything.
+        }
+    }
+
+    /**
+     * Deletes only `t-<id>.jpg` files (and their temp files) directly in `cacheDir/suggest`, then the
+     * directory. Does nothing unless the directory's canonical path is `cacheDir/suggest`. Blocking I/O.
+     */
+    fun clearThumbnails() {
+        try {
+            val dir = thumbnailDir.canonicalFile
+            if (dir.parentFile != app.cacheDir.canonicalFile || dir.name != "suggest") return
+            dir.listFiles()?.forEach { file ->
+                if (THUMBNAIL_NAME.matches(file.name) && file.canonicalFile == file) file.delete()
+            }
+            dir.delete()
+        } catch (_: IOException) {
+            Log.w(TAG, "cannot clear suggestion cache")
+        } catch (_: SecurityException) {
+            Log.w(TAG, "cannot clear suggestion cache")
+        }
+    }
+
     /** Cancels work and permanently releases this scanner's executors. */
     fun shutdown() {
         stopWork(close = true)
@@ -554,6 +586,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
         private const val THUMB_EDGE = 256
         // The framework parser recognizes this EXIF tag without exposing it as a constant.
         private const val TAG_LENS_MODEL = "LensModel"
+        private val THUMBNAIL_NAME = Regex("t-\\d+\\.jpg(?:\\.[A-Za-z0-9_-]+\\.tmp)?")
         private val OFFSET = Regex("([+-])([0-9]{2}):([0-9]{2})")
         private const val TAG = "dimuli"
         private const val ID = 0

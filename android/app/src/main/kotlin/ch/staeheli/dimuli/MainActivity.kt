@@ -1,10 +1,12 @@
 package ch.staeheli.dimuli
 
+import android.Manifest
 import android.app.NativeActivity
 import android.content.ClipData
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
-import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
@@ -13,13 +15,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.io.File
 import java.io.IOException
+import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import kotlin.math.floor
@@ -36,7 +38,21 @@ class MainActivity : NativeActivity() {
 
     /** Single worker for file copies; never block the UI thread with I/O. */
     private val io = Executors.newSingleThreadExecutor()
-    private var benchmarkScanner: GalleryScanner? = null
+
+    /** Created on first use (the cache dir needs an attached context); one per activity, shut down in [onDestroy]. */
+    private val scannerHolder = lazy { GalleryScanner(this, SCAN_WORKERS) }
+    private val scanner: GalleryScanner get() = scannerHolder.value
+
+    /** Forwards scanner output to Rust. Runs on scanner threads, never on the android_main thread. */
+    private val gallerySink = object : GalleryScanner.Sink {
+        override fun batch(kind: Int, data: LongArray, strings: Array<String>, dir: String) {
+            native { nativeGalleryBatch(kind, data, strings, dir) }
+        }
+
+        override fun done(complete: Boolean) {
+            native { nativeGalleryScanDone(complete) }
+        }
+    }
 
     /**
      * Picker URI string -> cache copy for every image the Rust side may still use. Touched only on [io].
@@ -57,50 +73,8 @@ class MainActivity : NativeActivity() {
         io.execute {
             File(cacheDir, "picked").deleteRecursively()
             File(cacheDir, "share").deleteRecursively()
-            clearSuggestionCache()
-            runOnUiThread {
-                if (!isDestroyed && !isFinishing) startScanBenchmark()
-            }
+            scanner.cancelAndClear()
         }
-    }
-
-    private fun clearSuggestionCache() {
-        try {
-            val dir = File(cacheDir.canonicalFile, "suggest")
-            if (dir.canonicalFile != dir) return
-            dir.listFiles()?.forEach { file ->
-                if (SUGGESTION_THUMBNAIL.matches(file.name) && file.canonicalFile == file) file.delete()
-            }
-            dir.delete()
-        } catch (_: IOException) {
-            Log.w(TAG, "cannot clear suggestion cache")
-        } catch (_: SecurityException) {
-            Log.w(TAG, "cannot clear suggestion cache")
-        }
-    }
-
-    /** Measurement only. Plan 10.1-20 replaces this sink with the gallery JNI wiring. */
-    private fun startScanBenchmark() {
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
-        val launch = intent ?: return
-        if (!launch.getBooleanExtra("dimuli.scanBenchmark", false)) return
-        val scanner = GalleryScanner(this, launch.getIntExtra("dimuli.scanWorkers", 4))
-        benchmarkScanner = scanner
-        val started = SystemClock.elapsedRealtime()
-        scanner.scan(
-            System.currentTimeMillis() - 730L * 24 * 60 * 60 * 1_000,
-            3_000,
-            launch.getBooleanExtra("dimuli.scanLocation", false),
-            object : GalleryScanner.Sink {
-                override fun batch(kind: Int, data: LongArray, strings: Array<String>, dir: String) {
-                    Log.i(TAG, "bench: batch kind=$kind rows=${data.size / GalleryScanner.STRIDE}")
-                }
-
-                override fun done(complete: Boolean) {
-                    Log.i(TAG, "bench: done complete=$complete total_ms=${SystemClock.elapsedRealtime() - started}")
-                }
-            },
-        )
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -111,11 +85,30 @@ class MainActivity : NativeActivity() {
     @Suppress("DEPRECATION")
     private fun enableEdgeToEdgeLegacy() = window.setDecorFitsSystemWindows(false)
 
+    override fun onResume() {
+        super.onResume()
+        // The user may have changed access in the system settings; report the raw facts every time.
+        reportGalleryAccess()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Nobody sees suggestions now; stop the scan (Rust restarts it on the next resume if needed).
+        if (scannerHolder.isInitialized()) scanner.cancel()
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_GALLERY || requestCode == REQUEST_LOCATION) reportGalleryAccess()
+    }
+
+    private fun reportGalleryAccess() = native { nativeGalleryAccess(galleryAccessFacts()) }
+
     override fun onDestroy() {
         backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         backCallback = null
-        benchmarkScanner?.shutdown()
-        benchmarkScanner = null
+        if (scannerHolder.isInitialized()) scanner.shutdown()
         io.shutdown()
         super.onDestroy()
     }
@@ -320,6 +313,112 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    /**
+     * Rust: `galleryAccessFacts() -> int` (`AndroidPlatform::gallery_access`), JNI signature `()I`.
+     * Bit 0 READ_MEDIA_IMAGES granted, bit 1 READ_MEDIA_VISUAL_USER_SELECTED granted (API 34+),
+     * bit 2 rationale should be shown, bit 3 ACCESS_MEDIA_LOCATION granted. Raw facts only.
+     */
+    fun galleryAccessFacts(): Int {
+        var bits = 0
+        if (granted(Manifest.permission.READ_MEDIA_IMAGES)) bits = bits or 1
+        if (Build.VERSION.SDK_INT >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)) bits = bits or 2
+        if (shouldShowRequestPermissionRationale(Manifest.permission.READ_MEDIA_IMAGES)) bits = bits or 4
+        if (granted(Manifest.permission.ACCESS_MEDIA_LOCATION)) bits = bits or 8
+        return bits
+    }
+
+    private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Rust: `requestGalleryAccess() -> void`, JNI signature `()V`. Opens the system photo permission
+     * dialog; the result arrives in [onRequestPermissionsResult].
+     */
+    fun requestGalleryAccess() = runOnUiThread {
+        try {
+            val permissions = if (Build.VERSION.SDK_INT >= 34) {
+                arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            } else {
+                arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+            }
+            requestPermissions(permissions, REQUEST_GALLERY)
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "cannot request photo access: ${e.javaClass.simpleName}")
+            reportGalleryAccess()
+        }
+    }
+
+    /**
+     * Rust: `requestLocationAccess() -> void`, JNI signature `()V`. Asks the system only when
+     * ACCESS_MEDIA_LOCATION is missing; otherwise reports the facts at once.
+     */
+    fun requestLocationAccess() = runOnUiThread {
+        try {
+            if (granted(Manifest.permission.ACCESS_MEDIA_LOCATION)) {
+                reportGalleryAccess()
+            } else {
+                requestPermissions(arrayOf(Manifest.permission.ACCESS_MEDIA_LOCATION), REQUEST_LOCATION)
+            }
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "cannot request location access: ${e.javaClass.simpleName}")
+            reportGalleryAccess()
+        }
+    }
+
+    /** Rust: `openAppSettings() -> void`, JNI signature `()V`. Opens this app's system settings page. */
+    fun openAppSettings() = runOnUiThread {
+        try {
+            val settings = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.fromParts("package", packageName, null))
+            startActivity(settings)
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "cannot open app settings: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Rust: `scanGallery(withLocation: Boolean, sinceMs: Long, maxPhotos: Int) -> void`, JNI signature
+     * `(ZJI)V`. Returns at once; the scan runs on the scanner's executors and reports through the natives.
+     * GPS is read only if Rust passes `withLocation` and the OS granted ACCESS_MEDIA_LOCATION.
+     */
+    fun scanGallery(withLocation: Boolean, sinceMs: Long, maxPhotos: Int) =
+        scanner.scan(sinceMs, maxPhotos, withLocation, gallerySink)
+
+    /** Rust: `readLocations(sinceMs: Long, maxPhotos: Int) -> void`, JNI signature `(JI)V`. Returns at once. */
+    fun readLocations(sinceMs: Long, maxPhotos: Int) = scanner.readLocations(sinceMs, maxPhotos, gallerySink)
+
+    /** Rust: `prepareThumbnails(ids: long[], withLocation: Boolean) -> void`, JNI signature `([JZ)V`. Returns at once. */
+    fun prepareThumbnails(ids: LongArray, withLocation: Boolean) =
+        scanner.prepareThumbnails(ids.copyOf(), withLocation, gallerySink)
+
+    /**
+     * Rust: `openPhotos(ids: long[]) -> void`, JNI signature `([J)V`. Builds content URIs from the numeric
+     * ids (at most [MAX_OPEN_PHOTOS]) and answers through the pick copy path: [nativePickCopying], then
+     * [nativeImagesPicked]. Returns at once; copying runs on [io].
+     */
+    fun openPhotos(ids: LongArray) {
+        val wanted = ids.asSequence().filter { it >= 0 }.take(MAX_OPEN_PHOTOS).toList()
+        runOnIo({ native { nativePickFailed() } }) {
+            try {
+                native { nativePickCopying() }
+                val uris = wanted.map { ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it) }
+                val copied = copyToCache(uris)
+                native { nativeImagesPicked(copied.paths.toTypedArray(), copied.failed) }
+            } catch (e: RuntimeException) {
+                Log.e(TAG, "cannot open gallery photos: ${e.javaClass.simpleName}")
+                native { nativePickFailed() }
+            }
+        }
+    }
+
+    /**
+     * Rust: `cancelGalleryScan() -> void`, JNI signature `()V`. Cancels all scanner work and deletes
+     * `cacheDir/suggest` on the scanner's coordinator thread (canonical-path checked there).
+     */
+    fun cancelGalleryScan() = scanner.cancelAndClear()
+
+    /** Rust: `localUtcOffsetMin() -> int`, JNI signature `()I`. Device offset from UTC in minutes now. */
+    fun localUtcOffsetMin(): Int = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+
     // Kotlin -> Rust (registered by Rust via RegisterNatives)
 
     /** Rust: `native_saved` in platform/android.rs, JNI signature `(Z)V`. `ok` = the gallery row is complete. */
@@ -343,13 +442,13 @@ class MainActivity : NativeActivity() {
     /** Rust: `native_back_pressed` in platform/android.rs, JNI signature `()V`. */
     private external fun nativeBackPressed()
 
-    /** Reports photo and location permissions to Rust's native_gallery_access (wired in 10.1-20). */
+    /** Rust: `native_gallery_access`, JNI signature `(I)V`. Reports the [galleryAccessFacts] bits. */
     private external fun nativeGalleryAccess(facts: Int)
 
-    /** Sends a GalleryScanner batch to Rust's native_gallery_batch (wired in 10.1-20). */
+    /** Rust: `native_gallery_batch`. Sends a GalleryScanner batch. */
     private external fun nativeGalleryBatch(kind: Int, data: LongArray, strings: Array<String>, dir: String)
 
-    /** Reports the terminal scan result to Rust's native_gallery_scan_done (wired in 10.1-20). */
+    /** Rust: `native_gallery_scan_done`, JNI signature `(Z)V`. Terminal result of a scan pass. */
     private external fun nativeGalleryScanDone(complete: Boolean)
 
     /**
@@ -513,8 +612,13 @@ class MainActivity : NativeActivity() {
 
     private companion object {
         const val TAG = "dimuli"
-        private val SUGGESTION_THUMBNAIL = Regex("t-\\d+\\.jpg(?:\\.[A-Za-z0-9_-]+\\.tmp)?")
         const val REQUEST_PICK = 1
+        const val REQUEST_GALLERY = 2
+        const val REQUEST_LOCATION = 3
+        /** D-25: four analysis workers. */
+        const val SCAN_WORKERS = 4
+        /** Matches the suggestion size; more ids from Rust are ignored. */
+        const val MAX_OPEN_PHOTOS = 36
         /** The only names [forgetPicked] may delete, like ShareProvider.isShareName for the share files. */
         val PICKED_NAME = Regex("img-\\d+")
         const val KEY_COLLAGE_OPEN = "dimuli.collage_open"
