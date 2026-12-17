@@ -166,7 +166,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 7. Developer Docs for the Android Build | 1/1 | Complete | 2026-11-15 |
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
 | 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
-| 10.1. Auto-Collage | 14/24 | In Progress | - |
+| 10.1. Auto-Collage | 15/24 | In Progress | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -270,7 +270,7 @@ Plans:
 6. Every criterion K1-K17 and the shared rules have host tests (positive, threshold just missed, missing data); `cargo test --workspace`, clippy and fmt are green; the owner accepted the feature on desktop and Android
 
 **Depends on:** Phase 10
-**Plans:** 14/24 plans executed
+**Plans:** 15/24 plans executed
 
 Plans:
 **Wave 1**
@@ -300,7 +300,7 @@ Plans:
 - [x] 10.1-14-PLAN.md — Core: K3 same place with "Zuhause", K5 trip, K6 revisits, K10 mountains, K11 golden hour
 
 **Wave 7** *(blocked on Wave 6 completion)*
-- [ ] 10.1-15-PLAN.md — Debounced background suggest with stale-result drop, colour analysis job, immediate removal of location suggestions
+- [x] 10.1-15-PLAN.md — Debounced background suggest with stale-result drop, colour analysis job, immediate removal of location suggestions
 - [ ] 10.1-16-PLAN.md — Core: K14 selfies, K15 colour theme/black-and-white, K17 group photos/landscapes
 
 **Wave 8** *(blocked on Wave 7 completion)*

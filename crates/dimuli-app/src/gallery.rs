@@ -1,11 +1,13 @@
 //! Pure gallery access and batch state for the suggestion engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use collage_core::decode_image;
 use collage_core::suggest::{
-    Date, PhotoInfo, SuggestParams, Suggestion, local_day, pick_for_start, suggest,
+    ColorStats, Date, PhotoInfo, SuggestParams, Suggestion, color_stats, local_day, pick_for_start,
+    suggest,
 };
 
 use crate::platform::{AccessFacts, BatchKind, GalleryBatch, ScanWindow};
@@ -16,6 +18,7 @@ pub(crate) const SUGGEST_DEBOUNCE_MS: u64 = 300;
 pub(crate) const PREVIEW_LONG_EDGE: u32 = 360;
 pub(crate) const MAX_PREVIEWS: usize = 60;
 pub(crate) const MAX_GALLERY_PHOTOS: usize = 100_000;
+pub(crate) const ANALYZE_BATCH: usize = 64;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GalleryAccess {
@@ -106,6 +109,34 @@ pub(crate) fn run_suggest(job: SuggestJob) -> SuggestResult {
     }
 }
 
+pub(crate) struct AnalyzeJob {
+    pub(crate) seq: u64,
+    pub(crate) items: Vec<(u64, PathBuf)>,
+}
+
+pub(crate) struct AnalyzeResult {
+    pub(crate) seq: u64,
+    pub(crate) colors: Vec<(u64, ColorStats)>,
+    pub(crate) failed: Vec<u64>,
+}
+
+/// Measures the colours of the thumbnails; decoding keeps the limits of `decode_image`.
+pub(crate) fn run_analyze(job: AnalyzeJob) -> AnalyzeResult {
+    let mut colors = Vec::with_capacity(job.items.len());
+    let mut failed = Vec::new();
+    for (id, path) in job.items {
+        match decode_image(&path) {
+            Ok(image) => colors.push((id, color_stats(&image.to_rgb8()))),
+            Err(_) => failed.push(id),
+        }
+    }
+    AnalyzeResult {
+        seq: job.seq,
+        colors,
+        failed,
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct GalleryState {
     pub(crate) access: GalleryAccess,
@@ -122,6 +153,9 @@ pub(crate) struct GalleryState {
     pub(crate) suggest_seq: u64,
     pub(crate) suggest_in_flight: bool,
     pub(crate) dirty: bool,
+    pub(crate) analyze_in_flight: bool,
+    pub(crate) analyze_seq: u64,
+    pub(crate) colors_failed: BTreeSet<u64>,
     location_allowed: bool,
 }
 
@@ -216,6 +250,8 @@ impl GalleryState {
             facts: self.facts,
             suggest_seq: self.suggest_seq.wrapping_add(1),
             suggest_in_flight: self.suggest_in_flight,
+            analyze_seq: self.analyze_seq.wrapping_add(1),
+            analyze_in_flight: self.analyze_in_flight,
             ..Self::default()
         };
     }
@@ -502,5 +538,27 @@ mod tests {
         );
         assert_eq!(gallery.access, GalleryAccess::Granted);
         assert_eq!(gallery.facts, facts);
+    }
+
+    #[test]
+    fn gallery_run_analyze_computes_colors_from_the_thumbnail() {
+        let dir = std::env::temp_dir().join(format!("dimuli-analyze-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let path = dir.join("blue.png");
+        let blue = image::RgbImage::from_pixel(16, 16, image::Rgb([0, 0, 255]));
+        assert!(blue.save(&path).is_ok());
+        let result = run_analyze(AnalyzeJob {
+            seq: 7,
+            items: vec![(1, path), (2, dir.join("missing.png"))],
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(result.seq, 7);
+        assert_eq!(result.failed, [2]);
+        let stats = result.colors.first().map(|(id, stats)| (*id, *stats));
+        assert!(stats.is_some_and(|(id, stats)| {
+            id == 1
+                && stats.hue_share.get(8).is_some_and(|share| *share > 0.99)
+                && stats.saturated_share > 0.99
+        }));
     }
 }

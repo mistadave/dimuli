@@ -13,8 +13,8 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::path::PathBuf;
 
 use crate::gallery::{
-    GalleryAccess, GalleryCommand, GalleryState, Permission, ScanKind, SuggestJob, SuggestResult,
-    classify_access,
+    ANALYZE_BATCH, AnalyzeJob, AnalyzeResult, GalleryAccess, GalleryCommand, GalleryState,
+    Permission, ScanKind, SuggestJob, SuggestResult, classify_access,
 };
 use crate::images::{ImageStore, LoadedImage, preview_max_edge, previews_over_budget};
 use crate::platform::{AccessFacts, GalleryBatch};
@@ -1121,10 +1121,6 @@ impl AppState {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "The controller timer is wired in the next step of Plan 10.1-15"
-    )]
     pub(crate) fn begin_suggest(&mut self, today: Date) -> Option<SuggestJob> {
         let gallery = &mut self.gallery;
         if !self.settings.gallery.suggestions
@@ -1144,10 +1140,6 @@ impl AppState {
         })
     }
 
-    #[allow(
-        dead_code,
-        reason = "The controller timer is wired in the next step of Plan 10.1-15"
-    )]
     pub(crate) fn finish_suggest(&mut self, result: SuggestResult) -> bool {
         let gallery = &mut self.gallery;
         gallery.suggest_in_flight = false;
@@ -1164,6 +1156,57 @@ impl AppState {
     pub(crate) fn suggest_spawn_failed(&mut self) {
         self.gallery.suggest_in_flight = false;
         self.gallery.dirty = true;
+    }
+
+    /// Picks up to [`ANALYZE_BATCH`] thumbnails that have no colours yet; failed ones are never retried.
+    pub(crate) fn begin_analyze(&mut self) -> Option<AnalyzeJob> {
+        let gallery = &mut self.gallery;
+        if !self.settings.gallery.suggestions
+            || !gallery.access.readable()
+            || gallery.analyze_in_flight
+        {
+            return None;
+        }
+        let items: Vec<_> = gallery
+            .photos
+            .values()
+            .filter(|photo| photo.colors.is_none() && !gallery.colors_failed.contains(&photo.id))
+            .filter_map(|photo| {
+                gallery
+                    .thumbnails
+                    .get(&photo.id)
+                    .map(|path| (photo.id, path.clone()))
+            })
+            .take(ANALYZE_BATCH)
+            .collect();
+        if items.is_empty() {
+            return None;
+        }
+        gallery.analyze_in_flight = true;
+        Some(AnalyzeJob {
+            seq: gallery.analyze_seq,
+            items,
+        })
+    }
+
+    /// Installs the colours and marks the data dirty; results of an outdated job are dropped.
+    pub(crate) fn finish_analyze(&mut self, result: AnalyzeResult) {
+        let gallery = &mut self.gallery;
+        gallery.analyze_in_flight = false;
+        if result.seq != gallery.analyze_seq {
+            return;
+        }
+        gallery.colors_failed.extend(result.failed);
+        for (id, stats) in result.colors {
+            if let Some(photo) = gallery.photos.get_mut(&id) {
+                photo.colors = Some(stats);
+            }
+        }
+        gallery.dirty = true;
+    }
+
+    pub(crate) fn analyze_spawn_failed(&mut self) {
+        self.gallery.analyze_in_flight = false;
     }
 
     pub(crate) fn gallery_scan_done(&mut self, complete: bool) -> Vec<GalleryCommand> {
@@ -2279,6 +2322,149 @@ mod tests {
         stale.start.push(0);
         assert!(!state.finish_suggest(stale));
         assert!(state.gallery.start.is_empty());
+    }
+
+    fn analyze_photo(id: u64) -> collage_core::suggest::PhotoInfo {
+        collage_core::suggest::PhotoInfo {
+            id,
+            taken_utc_ms: 1_700_000_000_000,
+            utc_offset_min: 0,
+            date_exact: true,
+            size: (640, 480),
+            favorite: false,
+            bucket: None,
+            gps: None,
+            altitude_m: None,
+            front_camera: None,
+            faces: None,
+            colors: None,
+        }
+    }
+
+    fn analyze_state(photos: u64, with_thumbnail: impl Fn(u64) -> bool) -> AppState {
+        let mut state = AppState::new();
+        state.gallery_access_changed(readable_gallery(false), true);
+        for id in 1..=photos {
+            state.gallery.photos.insert(id, analyze_photo(id));
+            if with_thumbnail(id) {
+                state.gallery.thumbnails.insert(id, PathBuf::from("t.jpg"));
+            }
+        }
+        state
+    }
+
+    fn some_colors() -> collage_core::suggest::ColorStats {
+        collage_core::suggest::ColorStats {
+            mean_saturation: 0.5,
+            saturated_share: 0.5,
+            hue_share: [0.0; 12],
+        }
+    }
+
+    #[test]
+    fn gallery_analyze_takes_photos_with_thumbnails_without_colors() {
+        let mut state = analyze_state(100, |id| id != 3);
+        if let Some(photo) = state.gallery.photos.get_mut(&1) {
+            photo.colors = Some(some_colors());
+        }
+        let Some(job) = state.begin_analyze() else {
+            unreachable!()
+        };
+        assert_eq!(job.items.len(), 64);
+        assert!(job.items.iter().all(|(id, _)| *id != 1 && *id != 3));
+        assert!(state.begin_analyze().is_none());
+        let mut small = analyze_state(2, |_| false);
+        assert!(small.begin_analyze().is_none());
+    }
+
+    #[test]
+    fn gallery_analyze_failures_are_not_retried() {
+        let mut state = analyze_state(2, |_| true);
+        let Some(job) = state.begin_analyze() else {
+            unreachable!()
+        };
+        state.finish_analyze(AnalyzeResult {
+            seq: job.seq,
+            colors: vec![(1, some_colors())],
+            failed: vec![2],
+        });
+        assert!(state.begin_analyze().is_none());
+        assert!(state.gallery.colors_failed.contains(&2));
+    }
+
+    #[test]
+    fn gallery_analyze_result_marks_the_data_dirty() {
+        let mut state = analyze_state(1, |_| true);
+        state.gallery.dirty = false;
+        let Some(job) = state.begin_analyze() else {
+            unreachable!()
+        };
+        state.finish_analyze(AnalyzeResult {
+            seq: job.seq,
+            colors: vec![(1, some_colors())],
+            failed: Vec::new(),
+        });
+        assert!(state.gallery.dirty && !state.gallery.analyze_in_flight);
+        assert!(
+            state
+                .gallery
+                .photos
+                .get(&1)
+                .is_some_and(|p| p.colors.is_some())
+        );
+        // A result of a cleared gallery is discarded.
+        let mut state = analyze_state(1, |_| true);
+        let Some(job) = state.begin_analyze() else {
+            unreachable!()
+        };
+        state.gallery.clear();
+        state.finish_analyze(AnalyzeResult {
+            seq: job.seq,
+            colors: vec![(1, some_colors())],
+            failed: Vec::new(),
+        });
+        assert!(!state.gallery.dirty && state.gallery.photos.is_empty());
+    }
+
+    #[test]
+    fn gallery_location_off_drops_location_suggestions_at_once() {
+        use collage_core::suggest::{Criterion, Suggestion};
+        let mut state = AppState::new();
+        state.gallery_access_changed(readable_gallery(true), true);
+        let day = collage_core::suggest::Date {
+            year: 2026,
+            month: 12,
+            day: 15,
+        };
+        let make = |criterion| Suggestion {
+            criterion,
+            title: collage_core::suggest::SuggestionTitle::Day(day),
+            photos: vec![1, 2, 3, 4, 5],
+            group_size: 5,
+            score: 1.0,
+            newest_utc_ms: 0,
+        };
+        state.gallery.suggestions = vec![make(Criterion::Trip), make(Criterion::SameDay)];
+        state.gallery.start = vec![0, 1];
+        state.gallery.photos.insert(1, analyze_photo(1));
+        state.gallery.dirty = true;
+        let Some(job) = state.begin_suggest(day) else {
+            unreachable!()
+        };
+        state.set_location_enabled(false);
+        assert!(
+            state
+                .gallery
+                .suggestions
+                .iter()
+                .all(|s| !s.criterion.needs_location())
+        );
+        assert_eq!(state.gallery.suggestions.len(), 1);
+        assert!(state.gallery.start.iter().all(|i| *i < 1));
+        let mut stale = crate::gallery::run_suggest(job);
+        stale.start.push(0);
+        state.finish_suggest(stale);
+        assert!(state.gallery.start.iter().all(|i| *i < 1));
     }
 
     fn readable_gallery(location: bool) -> AccessFacts {

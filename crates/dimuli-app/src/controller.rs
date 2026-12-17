@@ -14,8 +14,8 @@ use collage_core::{CoreError, render};
 use slint::ComponentHandle;
 
 use crate::gallery::{
-    GalleryCommand, Permission, SUGGEST_DEBOUNCE_MS, SuggestResult, analysis_window, run_suggest,
-    today_from,
+    AnalyzeResult, GalleryCommand, Permission, SUGGEST_DEBOUNCE_MS, SuggestResult, analysis_window,
+    run_analyze, run_suggest, today_from,
 };
 use crate::images;
 use crate::platform::{Platform, PlatformEvent};
@@ -464,6 +464,7 @@ impl Controller {
             }
             PlatformEvent::GalleryBatch(batch) => {
                 self.update(|state| state.gallery_batch(batch));
+                self.schedule_analyze();
                 self.schedule_suggest();
             }
             PlatformEvent::GalleryScanDone { complete } => {
@@ -585,6 +586,36 @@ impl Controller {
             log::error!("cannot start gallery suggestions: {error}");
             self.state.borrow_mut().suggest_spawn_failed();
         }
+    }
+
+    /// Starts the colour analysis of the next thumbnails: one short-lived thread, one job at a time.
+    fn schedule_analyze(&self) {
+        // The borrow ends with this statement; the spawn below runs without it.
+        let job = self.state.borrow_mut().begin_analyze();
+        let Some(job) = job else { return };
+        let count = job.items.len();
+        let spawned = std::thread::Builder::new()
+            .name("analyze".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let result = run_analyze(job);
+                log::debug!(
+                    "gallery: analyzed {count} thumbnails ({} failed) in {} ms",
+                    result.failed.len(),
+                    started.elapsed().as_millis()
+                );
+                post(move |controller| controller.finish_analyze(result));
+            });
+        if let Err(error) = spawned {
+            log::error!("cannot start gallery analysis: {error}");
+            self.state.borrow_mut().analyze_spawn_failed();
+        }
+    }
+
+    fn finish_analyze(&self, result: AnalyzeResult) {
+        self.state.borrow_mut().finish_analyze(result);
+        self.schedule_analyze();
+        self.schedule_suggest();
     }
 
     fn finish_suggest(&self, result: SuggestResult) {
