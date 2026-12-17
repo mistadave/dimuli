@@ -14,8 +14,8 @@ use collage_core::{CoreError, render};
 use slint::ComponentHandle;
 
 use crate::gallery::{
-    AnalyzeResult, GalleryCommand, Permission, SUGGEST_DEBOUNCE_MS, SuggestResult, analysis_window,
-    run_analyze, run_suggest, today_from,
+    AnalyzeResult, GalleryCommand, Permission, PreviewResult, SUGGEST_DEBOUNCE_MS, SuggestResult,
+    analysis_window, run_analyze, run_preview, run_suggest, today_from,
 };
 use crate::images;
 use crate::platform::{Platform, PlatformEvent};
@@ -75,6 +75,7 @@ pub(crate) struct Controller {
     collage_open_pushed: Cell<Option<bool>>,
     gallery_started: Cell<Option<Instant>>,
     first_suggestions_started: Cell<Option<Instant>>,
+    first_preview_started: Cell<Option<Instant>>,
     suggest_timer: slint::Timer,
 }
 
@@ -92,6 +93,7 @@ impl Controller {
             collage_open_pushed: Cell::new(None),
             gallery_started: Cell::new(None),
             first_suggestions_started: Cell::new(None),
+            first_preview_started: Cell::new(None),
             suggest_timer: slint::Timer::default(),
         });
         CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(&controller));
@@ -143,7 +145,7 @@ impl Controller {
         });
         on!(on_back_requested, |c| c.back(false));
         on!(on_new_collage_confirmed, |c| {
-            c.update(AppState::confirm_new_collage)
+            c.update_gallery(AppState::confirm_new_collage)
         });
         on!(on_new_collage_cancelled, |c| {
             c.update(AppState::cancel_new_collage)
@@ -241,6 +243,7 @@ impl Controller {
         self.refresh();
         self.schedule_filter();
         self.schedule_thumbnails();
+        self.schedule_preview();
     }
 
     /// Starts the next filter job, if there is one: one image per short-lived thread, one thread at a time.
@@ -296,6 +299,7 @@ impl Controller {
         change(&mut self.state.borrow_mut());
         self.save_pending_settings();
         self.refresh();
+        self.schedule_preview();
     }
 
     /// Applies a settings change from a slider drag without saving: the save happens once on release
@@ -309,6 +313,7 @@ impl Controller {
     fn commit_settings(&self) {
         self.save_pending_settings();
         self.refresh();
+        self.schedule_preview();
     }
 
     /// Saves the settings if they changed since the last save. Settings file IO runs in the UI thread on
@@ -506,6 +511,7 @@ impl Controller {
         } else {
             self.schedule_filter();
             self.schedule_thumbnails();
+            self.schedule_preview();
         }
     }
 
@@ -519,6 +525,7 @@ impl Controller {
         self.refresh();
         self.run_gallery_commands(commands);
         self.schedule_suggest();
+        self.schedule_preview();
     }
 
     fn run_gallery_commands(&self, commands: Vec<GalleryCommand>) {
@@ -531,6 +538,7 @@ impl Controller {
                     let started = Instant::now();
                     self.gallery_started.set(Some(started));
                     self.first_suggestions_started.set(Some(started));
+                    self.first_preview_started.set(Some(started));
                     self.platform
                         .scan_gallery(with_location, analysis_window(now_ms()));
                 }
@@ -545,6 +553,7 @@ impl Controller {
                 GalleryCommand::OpenPhotos { ids } => self.platform.open_photos(&ids),
                 GalleryCommand::CancelScan => {
                     self.first_suggestions_started.set(None);
+                    self.first_preview_started.set(None);
                     self.platform.cancel_gallery_scan();
                 }
             }
@@ -640,6 +649,50 @@ impl Controller {
         if again {
             self.schedule_suggest();
         }
+        self.schedule_preview();
+    }
+
+    /// Starts the next mini preview, if one is due: one short-lived "preview" thread at a time. Only on the
+    /// screens that show suggestions; thumbnails the next candidates lack are requested from the platform.
+    /// The result comes back through [`Controller::finish_preview`], which schedules the next one.
+    fn schedule_preview(&self) {
+        let shows_suggestions = matches!(
+            self.state.borrow().screen,
+            Screen::Start | Screen::Catalog | Screen::CatalogCriterion(_)
+        );
+        if !shows_suggestions {
+            return;
+        }
+        // The borrow ends with this statement; the commands and the spawn below run without it.
+        let (job, commands) = self.state.borrow_mut().begin_preview();
+        self.run_gallery_commands(commands);
+        let Some(job) = job else { return };
+        let spawned = std::thread::Builder::new()
+            .name("preview".into())
+            .spawn(move || {
+                let result = run_preview(job);
+                post(move |controller| controller.finish_preview(result));
+            });
+        if let Err(error) = spawned {
+            log::error!("cannot start preview thread: {error}");
+            self.state.borrow_mut().preview_spawn_failed();
+        }
+    }
+
+    fn finish_preview(&self, result: PreviewResult) {
+        let any = {
+            let mut state = self.state.borrow_mut();
+            state.finish_preview(result);
+            !state.gallery.previews.is_empty()
+        };
+        if any && let Some(started) = self.first_preview_started.take() {
+            log::info!(
+                "gallery: first preview after {} ms",
+                started.elapsed().as_millis()
+            );
+        }
+        self.refresh();
+        self.schedule_preview();
     }
 
     /// Decodes the picked images in the background, then builds the collage.

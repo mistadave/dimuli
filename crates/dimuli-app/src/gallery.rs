@@ -4,11 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use collage_core::decode_image;
 use collage_core::suggest::{
     ColorStats, Date, PhotoInfo, SuggestParams, Suggestion, color_stats, local_day, pick_for_start,
     suggest,
 };
+use collage_core::{
+    AspectRatio, Collage, CoreError, ImageId, ImageMeta, ImageSource, Style, decode_image,
+    render_preview, templates_for,
+};
+use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 use crate::platform::{AccessFacts, BatchKind, GalleryBatch, ScanWindow};
 
@@ -137,6 +141,77 @@ pub(crate) fn run_analyze(job: AnalyzeJob) -> AnalyzeResult {
     }
 }
 
+/// One mini preview to render: the suggestion's photos with their thumbnails and the editor's look.
+pub(crate) struct PreviewJob {
+    pub(crate) seq: u64,
+    /// The suggestion's photo ids; also the key of the finished preview.
+    pub(crate) ids: Vec<u64>,
+    pub(crate) sources: Vec<(u64, PathBuf)>,
+    pub(crate) aspect: AspectRatio,
+    pub(crate) style: Style,
+    pub(crate) long_edge: u32,
+}
+
+pub(crate) struct PreviewResult {
+    pub(crate) seq: u64,
+    pub(crate) ids: Vec<u64>,
+    pub(crate) pixels: Result<SharedPixelBuffer<Rgba8Pixel>, CoreError>,
+}
+
+/// Builds the collage of a mini preview exactly like `finish_loading` builds the editor's first collage:
+/// first template for the image count, then the user's aspect and style.
+pub(crate) fn preview_collage(
+    metas: &[ImageMeta],
+    aspect: AspectRatio,
+    style: Style,
+) -> Result<Collage, CoreError> {
+    let templates = templates_for(metas.len());
+    let template = templates.first().ok_or(CoreError::NoImages)?;
+    let mut collage = Collage::new(metas, template)?;
+    collage.set_aspect(aspect);
+    collage.set_style(style);
+    Ok(collage)
+}
+
+fn render_preview_pixels(job: &PreviewJob) -> Result<SharedPixelBuffer<Rgba8Pixel>, CoreError> {
+    let mut metas = Vec::with_capacity(job.sources.len());
+    let mut sources = Vec::with_capacity(job.sources.len());
+    for (index, (_, path)) in job.sources.iter().enumerate() {
+        let (width, height) =
+            image::image_dimensions(path).map_err(|error| CoreError::ImageDecode {
+                path: path.clone(),
+                reason: error.to_string(),
+            })?;
+        let id = ImageId(u32::try_from(index).map_err(|_| CoreError::TooManyImages(index))?);
+        metas.push(ImageMeta::new(id, width, height)?);
+        sources.push(ImageSource {
+            id,
+            path: path.clone(),
+        });
+    }
+    let collage = preview_collage(&metas, job.aspect, job.style)?;
+    let rendered = render_preview(&collage, &sources, job.long_edge)?;
+    let (width, height) = rendered.dimensions();
+    Ok(SharedPixelBuffer::clone_from_slice(
+        rendered.as_raw(),
+        width,
+        height,
+    ))
+}
+
+/// Renders one mini preview from the thumbnails with the export composition. A panic becomes an error, so
+/// the in-flight flag always ends. The pixel buffer is `Send`; the `slint::Image` is made in the UI thread.
+pub(crate) fn run_preview(job: PreviewJob) -> PreviewResult {
+    let pixels =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_preview_pixels(&job)))
+            .unwrap_or_else(|_| Err(CoreError::Encode("preview panicked".to_owned())));
+    PreviewResult {
+        seq: job.seq,
+        ids: job.ids,
+        pixels,
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct GalleryState {
     pub(crate) access: GalleryAccess,
@@ -156,6 +231,16 @@ pub(crate) struct GalleryState {
     pub(crate) analyze_in_flight: bool,
     pub(crate) analyze_seq: u64,
     pub(crate) colors_failed: BTreeSet<u64>,
+    /// Finished mini previews, keyed by the suggestion's photo ids; at most [`MAX_PREVIEWS`].
+    pub(crate) previews: BTreeMap<Vec<u64>, SharedPixelBuffer<Rgba8Pixel>>,
+    pub(crate) preview_seq: u64,
+    pub(crate) preview_in_flight: bool,
+    /// Aspect and style the previews were rendered with; a change discards them.
+    pub(crate) preview_stamp: Option<(AspectRatio, Style)>,
+    /// Thumbnails already requested from the platform for a preview (asked once).
+    pub(crate) requested_thumbs: BTreeSet<u64>,
+    /// Previews that failed; never retried until the gallery or the look changes.
+    pub(crate) preview_failed: BTreeSet<Vec<u64>>,
     location_allowed: bool,
 }
 
@@ -252,12 +337,23 @@ impl GalleryState {
             suggest_in_flight: self.suggest_in_flight,
             analyze_seq: self.analyze_seq.wrapping_add(1),
             analyze_in_flight: self.analyze_in_flight,
+            preview_seq: self.preview_seq.wrapping_add(1),
+            preview_in_flight: self.preview_in_flight,
             ..Self::default()
         };
     }
 
     pub(crate) fn snapshot(&self) -> Arc<[PhotoInfo]> {
         self.photos.values().cloned().collect()
+    }
+
+    /// The finished mini preview of the suggestion with these photo ids.
+    #[allow(
+        dead_code,
+        reason = "The preview models are bound in the gallery UI plans"
+    )]
+    pub(crate) fn preview(&self, ids: &[u64]) -> Option<&SharedPixelBuffer<Rgba8Pixel>> {
+        self.previews.get(ids)
     }
 
     pub(crate) fn thumbnail(&self, id: u64) -> Option<&Path> {
@@ -538,6 +634,71 @@ mod tests {
         );
         assert_eq!(gallery.access, GalleryAccess::Granted);
         assert_eq!(gallery.facts, facts);
+    }
+
+    #[test]
+    fn gallery_preview_collage_mirrors_the_editor() {
+        let metas: Vec<_> = (0..3)
+            .filter_map(|i| ImageMeta::new(ImageId(i), 30 + i * 10, 20).ok())
+            .collect();
+        let style = Style {
+            spacing: 0.02,
+            ..Style::default()
+        };
+        let preview = preview_collage(&metas, AspectRatio::Landscape16x9, style);
+        let expected = templates_for(3).first().and_then(|template| {
+            let mut collage = Collage::new(&metas, template).ok()?;
+            collage.set_aspect(AspectRatio::Landscape16x9);
+            collage.set_style(style);
+            Some(collage)
+        });
+        assert!(expected.is_some());
+        assert_eq!(preview.ok(), expected);
+        assert_eq!(
+            preview_collage(&[], AspectRatio::Square, Style::default()),
+            Err(CoreError::NoImages)
+        );
+    }
+
+    #[test]
+    fn gallery_run_preview_renders_from_thumbnails() {
+        let dir = std::env::temp_dir().join(format!("dimuli-preview-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let paths: Vec<_> = [[255, 0, 0], [0, 0, 255]]
+            .iter()
+            .enumerate()
+            .map(|(i, color)| {
+                let path = dir.join(format!("t{i}.png"));
+                assert!(
+                    image::RgbImage::from_pixel(32, 16, image::Rgb(*color))
+                        .save(&path)
+                        .is_ok()
+                );
+                path
+            })
+            .collect();
+        let job = |sources: Vec<(u64, PathBuf)>| PreviewJob {
+            seq: 3,
+            ids: sources.iter().map(|(id, _)| *id).collect(),
+            sources,
+            aspect: AspectRatio::Landscape16x9,
+            style: Style::default(),
+            long_edge: 48,
+        };
+        let ok = run_preview(job(vec![(1, paths[0].clone()), (2, paths[1].clone())]));
+        let missing = run_preview(job(vec![
+            (1, paths[0].clone()),
+            (2, dir.join("missing.png")),
+        ]));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((ok.seq, ok.ids.as_slice()), (3, [1, 2].as_slice()));
+        let buffer = ok.pixels.ok();
+        assert_eq!(
+            buffer.map(|b| b.width().max(b.height())),
+            Some(48),
+            "the longer side is the requested long edge"
+        );
+        assert!(missing.pixels.is_err());
     }
 
     #[test]

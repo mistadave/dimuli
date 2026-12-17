@@ -14,7 +14,8 @@ use std::path::PathBuf;
 
 use crate::gallery::{
     ANALYZE_BATCH, AnalyzeJob, AnalyzeResult, GalleryAccess, GalleryCommand, GalleryState,
-    Permission, ScanKind, SuggestJob, SuggestResult, classify_access,
+    MAX_PREVIEWS, PREVIEW_LONG_EDGE, Permission, PreviewJob, PreviewResult, ScanKind, SuggestJob,
+    SuggestResult, classify_access,
 };
 use crate::images::{ImageStore, LoadedImage, preview_max_edge, previews_over_budget};
 use crate::platform::{AccessFacts, GalleryBatch};
@@ -292,6 +293,8 @@ pub(crate) struct AppState {
     pub(crate) touch_target: f32,
     /// The "start a new collage?" dialog of the start screen is open.
     pub(crate) confirm_new_collage: bool,
+    /// The gallery photos of a suggestion that wait for the "new collage?" confirmation to open.
+    pub(crate) pending_open: Option<Vec<u64>>,
     /// The "also save to the gallery?" dialog of the share button is open.
     pub(crate) confirm_share: bool,
     /// The JPEG waiting for the gallery save of a "save and share" to answer; shared afterwards, then dropped.
@@ -349,6 +352,7 @@ impl AppState {
             share_supported: true,
             touch_target: 0.0,
             confirm_new_collage: false,
+            pending_open: None,
             confirm_share: false,
             pending_share: None,
             export_stamp: None,
@@ -1209,6 +1213,159 @@ impl AppState {
         self.gallery.analyze_in_flight = false;
     }
 
+    /// Suggestion indices whose previews are wanted, most visible first: the suggestions shown on the current
+    /// screen (start picks; a criterion's suggestions newest first; one per criterion in the catalogue), then
+    /// the start picks. Cut at [`MAX_PREVIEWS`].
+    fn wanted_suggestions(&self) -> Vec<usize> {
+        let gallery = &self.gallery;
+        let mut wanted: Vec<usize> = match self.screen {
+            Screen::CatalogCriterion(criterion) => {
+                let mut rows: Vec<usize> = gallery
+                    .suggestions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.criterion == criterion)
+                    .map(|(index, _)| index)
+                    .collect();
+                rows.sort_by_key(|index| {
+                    std::cmp::Reverse(gallery.suggestions.get(*index).map(|s| s.newest_utc_ms))
+                });
+                rows
+            }
+            Screen::Catalog => Criterion::ALL
+                .iter()
+                .filter_map(|criterion| {
+                    gallery
+                        .suggestions
+                        .iter()
+                        .position(|item| item.criterion == *criterion)
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for index in &gallery.start {
+            if !wanted.contains(index) {
+                wanted.push(*index);
+            }
+        }
+        wanted.truncate(MAX_PREVIEWS);
+        wanted
+    }
+
+    /// Picks the next mini preview to render: one job at a time, the most visible suggestion first.
+    /// Suggestions whose thumbnails are missing are asked for once ([`GalleryCommand::PrepareThumbnails`])
+    /// and skipped until they arrive. A changed aspect or style discards all previews, also the running one.
+    pub(crate) fn begin_preview(&mut self) -> (Option<PreviewJob>, Vec<GalleryCommand>) {
+        let stamp = (self.settings.aspect, self.settings.style());
+        if !self.settings.gallery.suggestions || !self.gallery.access.readable() {
+            return (None, Vec::new());
+        }
+        let gallery = &mut self.gallery;
+        if gallery.preview_stamp != Some(stamp) {
+            gallery.previews.clear();
+            gallery.preview_failed.clear();
+            gallery.preview_seq = gallery.preview_seq.wrapping_add(1);
+            gallery.preview_stamp = Some(stamp);
+        }
+        if gallery.preview_in_flight {
+            return (None, Vec::new());
+        }
+        let mut missing = Vec::new();
+        let mut job = None;
+        for index in self.wanted_suggestions() {
+            let Some(ids) = self
+                .gallery
+                .suggestions
+                .get(index)
+                .map(|s| s.photos.clone())
+            else {
+                continue;
+            };
+            if self.gallery.previews.contains_key(&ids)
+                || self.gallery.preview_failed.contains(&ids)
+            {
+                continue;
+            }
+            let sources: Vec<(u64, PathBuf)> = ids
+                .iter()
+                .filter_map(|id| {
+                    self.gallery
+                        .thumbnail(*id)
+                        .map(|path| (*id, path.to_path_buf()))
+                })
+                .collect();
+            if sources.len() == ids.len() {
+                job = Some(PreviewJob {
+                    seq: self.gallery.preview_seq,
+                    ids,
+                    sources,
+                    aspect: stamp.0,
+                    style: stamp.1,
+                    long_edge: PREVIEW_LONG_EDGE,
+                });
+                break;
+            }
+            for id in ids {
+                if self.gallery.thumbnail(id).is_none() && self.gallery.requested_thumbs.insert(id)
+                {
+                    missing.push(id);
+                }
+            }
+        }
+        if job.is_some() {
+            self.gallery.preview_in_flight = true;
+        }
+        let commands = if missing.is_empty() {
+            Vec::new()
+        } else {
+            vec![GalleryCommand::PrepareThumbnails { ids: missing }]
+        };
+        (job, commands)
+    }
+
+    /// Installs a finished preview, or records its failure (no retry). Results of an outdated job (cleared
+    /// gallery, changed look) are dropped. Keeps at most [`MAX_PREVIEWS`], never dropping a wanted one.
+    pub(crate) fn finish_preview(&mut self, result: PreviewResult) {
+        self.gallery.preview_in_flight = false;
+        if result.seq != self.gallery.preview_seq {
+            return;
+        }
+        match result.pixels {
+            Ok(pixels) => {
+                self.gallery.previews.insert(result.ids, pixels);
+            }
+            Err(error) => {
+                log::error!("gallery preview failed: {error}");
+                self.gallery.preview_failed.insert(result.ids);
+            }
+        }
+        self.trim_previews();
+    }
+
+    fn trim_previews(&mut self) {
+        let wanted: Vec<Vec<u64>> = self
+            .wanted_suggestions()
+            .into_iter()
+            .filter_map(|index| {
+                self.gallery
+                    .suggestions
+                    .get(index)
+                    .map(|s| s.photos.clone())
+            })
+            .collect();
+        let previews = &mut self.gallery.previews;
+        while previews.len() > MAX_PREVIEWS {
+            let Some(victim) = previews.keys().find(|ids| !wanted.contains(ids)).cloned() else {
+                break;
+            };
+            previews.remove(&victim);
+        }
+    }
+
+    pub(crate) fn preview_spawn_failed(&mut self) {
+        self.gallery.preview_in_flight = false;
+    }
+
     pub(crate) fn gallery_scan_done(&mut self, complete: bool) -> Vec<GalleryCommand> {
         let Some(kind) = self.gallery.pending.take() else {
             return Vec::new();
@@ -1431,7 +1588,7 @@ impl AppState {
             self.confirm_share = false;
             BackOutcome::Handled
         } else if self.confirm_new_collage {
-            self.confirm_new_collage = false;
+            self.cancel_new_collage();
             BackOutcome::Handled
         } else if self.color_picker.take().is_some() {
             // Back cancels the dialog instead of leaving the screen behind it.
@@ -1499,20 +1656,69 @@ impl AppState {
     /// The user declined to start a new collage; everything stays.
     pub(crate) fn cancel_new_collage(&mut self) {
         self.confirm_new_collage = false;
+        self.pending_open = None;
     }
 
     /// Discards the collage and every selected image and shows the empty start screen.
     /// Does nothing unless the confirm dialog is open, so a late tap cannot discard without asking.
-    pub(crate) fn confirm_new_collage(&mut self) {
+    /// If the dialog was opened by a suggestion, that suggestion opens now (see
+    /// [`AppState::open_suggestion`]) and the platform command is returned.
+    pub(crate) fn confirm_new_collage(&mut self) -> Vec<GalleryCommand> {
         if !self.confirm_new_collage {
-            return;
+            return Vec::new();
         }
+        let pending = self.pending_open.take();
         self.discard_collage();
+        pending.map_or_else(Vec::new, |ids| self.start_open(ids))
+    }
+
+    /// Opens the suggestion `index` (an index into `gallery.suggestions`, as the UI models carry it) as a new
+    /// collage. It goes through the same path as a pick: the start screen with the invisible picker lock
+    /// ([`Busy::Picking`]) and [`GalleryCommand::OpenPhotos`]; the platform answers with `ImagesPicked`, which
+    /// runs [`AppState::begin_loading`] and [`AppState::finish_loading`] unchanged (never in append mode).
+    /// A retained collage is only discarded after the "new collage?" confirmation. Returns no command
+    /// (and changes nothing) while busy, behind a dialog, outside start/catalogue screens or for an unknown index.
+    #[allow(
+        dead_code,
+        reason = "The open-suggestion callback is wired in the gallery UI plans"
+    )]
+    pub(crate) fn open_suggestion(&mut self, index: usize) -> Vec<GalleryCommand> {
+        if !matches!(
+            self.screen,
+            Screen::Start | Screen::Catalog | Screen::CatalogCriterion(_)
+        ) || !self.gallery_can_navigate()
+        {
+            return Vec::new();
+        }
+        let Some(ids) = self
+            .gallery
+            .suggestions
+            .get(index)
+            .map(|item| item.photos.clone())
+            .filter(|ids| !ids.is_empty())
+        else {
+            return Vec::new();
+        };
+        if self.collage.is_some() {
+            self.pending_open = Some(ids);
+            self.confirm_new_collage = true;
+            return Vec::new();
+        }
+        self.start_open(ids)
+    }
+
+    /// The start of a suggestion open: like a started pick, but the platform gets the gallery ids.
+    fn start_open(&mut self, ids: Vec<u64>) -> Vec<GalleryCommand> {
+        self.screen = Screen::Start;
+        self.busy = Some(Busy::Picking);
+        self.message = None;
+        vec![GalleryCommand::OpenPhotos { ids }]
     }
 
     /// The body of [`AppState::confirm_new_collage`]; also the end of removing the last image.
     fn discard_collage(&mut self) {
         self.confirm_new_collage = false;
+        self.pending_open = None;
         self.confirm_share = false;
         self.pending_share = None;
         self.export_stamp = None;
@@ -2626,6 +2832,298 @@ mod tests {
             assert_eq!(s.screen, screen);
         }
         assert_eq!(s.request_back(), BackOutcome::NotHandled);
+    }
+
+    fn suggestion(
+        criterion: Criterion,
+        photos: &[u64],
+        newest_utc_ms: i64,
+    ) -> collage_core::suggest::Suggestion {
+        collage_core::suggest::Suggestion {
+            criterion,
+            title: collage_core::suggest::SuggestionTitle::Day(Date {
+                year: 2026,
+                month: 12,
+                day: 15,
+            }),
+            photos: photos.to_vec(),
+            group_size: photos.len(),
+            score: 1.0,
+            newest_utc_ms,
+        }
+    }
+
+    /// A readable gallery with these suggestions; `start` holds the start picks.
+    fn suggestion_state(
+        suggestions: Vec<collage_core::suggest::Suggestion>,
+        start: Vec<usize>,
+    ) -> AppState {
+        let mut state = AppState::new();
+        state.gallery_access_changed(readable_gallery(false), true);
+        state.gallery.suggestions = suggestions;
+        state.gallery.start = start;
+        state
+    }
+
+    fn give_thumbnails(state: &mut AppState, ids: impl IntoIterator<Item = u64>) {
+        for id in ids {
+            state
+                .gallery
+                .thumbnails
+                .insert(id, PathBuf::from(format!("t{id}.jpg")));
+        }
+    }
+
+    fn preview_ok(state: &AppState, ids: &[u64]) -> PreviewResult {
+        PreviewResult {
+            seq: state.gallery.preview_seq,
+            ids: ids.to_vec(),
+            pixels: Ok(SharedPixelBuffer::<Rgba8Pixel>::new(1, 1)),
+        }
+    }
+
+    #[test]
+    fn gallery_open_suggestion_without_collage_starts_picking() {
+        let mut s = suggestion_state(vec![suggestion(Criterion::Event, &[4, 5, 6], 1)], vec![]);
+        s.screen = Screen::CatalogCriterion(Criterion::Event);
+        assert_eq!(
+            s.open_suggestion(0),
+            [GalleryCommand::OpenPhotos { ids: vec![4, 5, 6] }]
+        );
+        assert_eq!(s.screen, Screen::Start);
+        assert_eq!(s.busy, Some(Busy::Picking));
+        assert!(!s.confirm_new_collage && s.pending_open.is_none());
+    }
+
+    #[test]
+    fn gallery_open_suggestion_goes_through_images_picked_like_a_pick() {
+        let mut opened =
+            suggestion_state(vec![suggestion(Criterion::Event, &[1, 2, 3], 1)], vec![0]);
+        assert_eq!(opened.open_suggestion(0).len(), 1);
+        let mut picked = AppState::new();
+        assert!(picked.begin_picking());
+        // The platform answers an open exactly like a pick: with the copied paths.
+        let from_open = opened.begin_loading(paths(3));
+        let from_pick = picked.begin_loading(paths(3));
+        assert!(from_open.is_some());
+        assert_eq!(from_open, from_pick);
+        let Some(request) = from_open else {
+            return;
+        };
+        // Not append mode: no kept images are reloaded and nothing was skipped.
+        assert!(request.reload.is_empty() && !request.truncated);
+        assert_eq!(request.paths, paths(3));
+        let results = (0..3)
+            .map(|i| Ok(loaded_at(&format!("img-{i}"), 10, 10)))
+            .collect();
+        opened.finish_loading(request, results, 0);
+        assert_eq!(opened.screen, Screen::Editor);
+        assert_eq!(opened.images.len(), 3);
+        assert!(opened.busy.is_none());
+    }
+
+    #[test]
+    fn gallery_open_suggestion_with_retained_collage_asks_first() {
+        let retained = || {
+            let mut s = retained_editor();
+            s.request_back();
+            s.gallery_access_changed(readable_gallery(false), true);
+            s.gallery.suggestions = vec![suggestion(Criterion::Event, &[7, 8], 1)];
+            s.gallery.start = vec![0];
+            s
+        };
+
+        let mut s = retained();
+        assert!(s.open_suggestion(0).is_empty());
+        assert!(s.confirm_new_collage && s.collage.is_some() && s.busy.is_none());
+        assert_eq!(s.pending_open, Some(vec![7, 8]));
+        assert_eq!(
+            s.confirm_new_collage(),
+            [GalleryCommand::OpenPhotos { ids: vec![7, 8] }]
+        );
+        assert!(s.collage.is_none() && !s.confirm_new_collage && s.pending_open.is_none());
+        assert_eq!(s.screen, Screen::Start);
+        assert_eq!(s.busy, Some(Busy::Picking));
+
+        let mut s = retained();
+        s.open_suggestion(0);
+        s.cancel_new_collage();
+        assert!(s.collage.is_some() && s.pending_open.is_none() && s.busy.is_none());
+        assert!(s.confirm_new_collage().is_empty());
+
+        let mut s = retained();
+        s.open_suggestion(0);
+        assert_eq!(s.request_back(), BackOutcome::Handled);
+        assert!(s.collage.is_some() && s.pending_open.is_none() && !s.confirm_new_collage);
+        assert!(s.busy.is_none());
+    }
+
+    #[test]
+    fn gallery_open_suggestion_refused_while_busy_dialog_or_bad_index() {
+        let make = || suggestion_state(vec![suggestion(Criterion::Event, &[1, 2], 1)], vec![0]);
+        let mut s = make();
+        assert!(s.open_suggestion(1).is_empty() && s.open_suggestion(usize::MAX).is_empty());
+        assert!(s.busy.is_none() && s.screen == Screen::Start);
+
+        let mut s = make();
+        s.busy = Some(Busy::Loading);
+        assert!(s.open_suggestion(0).is_empty());
+        assert_eq!(s.busy, Some(Busy::Loading));
+
+        let mut s = make();
+        s.confirm_share = true;
+        assert!(s.open_suggestion(0).is_empty());
+        assert!(s.busy.is_none());
+
+        let mut s = make();
+        s.screen = Screen::Editor;
+        assert!(s.open_suggestion(0).is_empty());
+        assert_eq!(s.screen, Screen::Editor);
+
+        let mut s = make();
+        s.gallery.suggestions = vec![suggestion(Criterion::Event, &[], 1)];
+        assert!(s.open_suggestion(0).is_empty());
+    }
+
+    #[test]
+    fn gallery_begin_preview_takes_visible_first() {
+        let suggestions = vec![
+            suggestion(Criterion::Event, &[1, 2], 10),
+            suggestion(Criterion::Event, &[3, 4], 30),
+            suggestion(Criterion::SameDay, &[5, 6], 20),
+        ];
+        let mut s = suggestion_state(suggestions.clone(), vec![2]);
+        give_thumbnails(&mut s, 1..=6);
+        let (job, commands) = s.begin_preview();
+        assert!(commands.is_empty());
+        assert_eq!(job.map(|j| j.ids), Some(vec![5, 6]));
+
+        let mut s = suggestion_state(suggestions.clone(), vec![2]);
+        give_thumbnails(&mut s, 1..=6);
+        s.screen = Screen::CatalogCriterion(Criterion::Event);
+        let job = s.begin_preview().0;
+        assert_eq!(job.as_ref().map(|j| j.ids.clone()), Some(vec![3, 4]));
+        assert_eq!(job.map(|j| j.long_edge), Some(PREVIEW_LONG_EDGE));
+        s.finish_preview(preview_ok(&s, &[3, 4]));
+        assert_eq!(s.begin_preview().0.map(|j| j.ids), Some(vec![1, 2]));
+
+        let mut s = suggestion_state(suggestions, vec![]);
+        give_thumbnails(&mut s, 1..=6);
+        s.screen = Screen::Catalog;
+        // One suggestion per non-empty criterion in catalogue order; SameDay (K1) comes before Event (K2).
+        assert_eq!(s.begin_preview().0.map(|j| j.ids), Some(vec![5, 6]));
+    }
+
+    #[test]
+    fn gallery_begin_preview_requests_missing_thumbnails_once() {
+        let mut s = suggestion_state(
+            vec![
+                suggestion(Criterion::Event, &[1, 2], 30),
+                suggestion(Criterion::Event, &[3, 4], 10),
+            ],
+            vec![],
+        );
+        s.screen = Screen::CatalogCriterion(Criterion::Event);
+        give_thumbnails(&mut s, [2, 3, 4]);
+        let (job, commands) = s.begin_preview();
+        assert_eq!(job.map(|j| j.ids), Some(vec![3, 4]));
+        assert_eq!(
+            commands,
+            [GalleryCommand::PrepareThumbnails { ids: vec![1] }]
+        );
+        s.finish_preview(preview_ok(&s, &[3, 4]));
+        let (job, commands) = s.begin_preview();
+        assert!(job.is_none() && commands.is_empty());
+        give_thumbnails(&mut s, [1]);
+        let (job, commands) = s.begin_preview();
+        assert_eq!(job.map(|j| j.ids), Some(vec![1, 2]));
+        assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn gallery_only_one_preview_job_in_flight() {
+        let mut s = suggestion_state(
+            vec![
+                suggestion(Criterion::Event, &[1], 1),
+                suggestion(Criterion::SameDay, &[2], 1),
+            ],
+            vec![0, 1],
+        );
+        give_thumbnails(&mut s, [1, 2]);
+        assert!(s.begin_preview().0.is_some());
+        assert!(s.begin_preview().0.is_none());
+        s.preview_spawn_failed();
+        assert!(s.begin_preview().0.is_some());
+    }
+
+    #[test]
+    fn gallery_previews_are_capped_at_sixty_keeping_wanted_ones() {
+        let suggestions: Vec<_> = (0..5)
+            .map(|i| {
+                suggestion(
+                    Criterion::Event,
+                    &[i + 1],
+                    i64::try_from(i).unwrap_or_default(),
+                )
+            })
+            .collect();
+        let mut s = suggestion_state(suggestions, vec![]);
+        s.screen = Screen::CatalogCriterion(Criterion::Event);
+        give_thumbnails(&mut s, 1..=5);
+        assert!(s.begin_preview().0.is_some());
+        for i in 0..60_u64 {
+            s.gallery
+                .previews
+                .insert(vec![1000 + i], SharedPixelBuffer::<Rgba8Pixel>::new(1, 1));
+        }
+        for i in 1..=5_u64 {
+            s.finish_preview(preview_ok(&s, &[i]));
+            assert!(s.gallery.previews.len() <= MAX_PREVIEWS);
+        }
+        assert_eq!(s.gallery.previews.len(), MAX_PREVIEWS);
+        assert!((1..=5_u64).all(|i| s.gallery.preview(&[i]).is_some()));
+    }
+
+    #[test]
+    fn gallery_style_change_invalidates_previews() {
+        let mut s = suggestion_state(
+            vec![
+                suggestion(Criterion::Event, &[1], 1),
+                suggestion(Criterion::SameDay, &[2], 1),
+            ],
+            vec![0, 1],
+        );
+        give_thumbnails(&mut s, [1, 2]);
+        let first = s.begin_preview().0;
+        assert_eq!(first.as_ref().map(|j| j.aspect), Some(s.settings.aspect));
+        let old = preview_ok(&s, &[1]);
+        s.finish_preview(preview_ok(&s, &[1]));
+        assert!(s.gallery.preview(&[1]).is_some());
+        let second = s.begin_preview().0;
+        assert!(second.is_some());
+        s.settings.aspect = AspectRatio::Landscape16x9;
+        // The running job is outdated: nothing new starts, the old result is dropped.
+        assert!(s.begin_preview().0.is_none());
+        assert!(s.gallery.previews.is_empty());
+        s.finish_preview(old);
+        assert!(s.gallery.previews.is_empty());
+        let job = s.begin_preview().0;
+        assert_eq!(job.map(|j| j.aspect), Some(AspectRatio::Landscape16x9));
+    }
+
+    #[test]
+    fn gallery_failed_preview_is_not_retried() {
+        let mut s = suggestion_state(vec![suggestion(Criterion::Event, &[1], 1)], vec![0]);
+        give_thumbnails(&mut s, [1]);
+        assert!(s.begin_preview().0.is_some());
+        s.finish_preview(PreviewResult {
+            seq: s.gallery.preview_seq,
+            ids: vec![1],
+            pixels: Err(CoreError::NoImages),
+        });
+        assert!(s.gallery.previews.is_empty());
+        let (job, commands) = s.begin_preview();
+        assert!(job.is_none() && commands.is_empty());
     }
 
     #[test]
