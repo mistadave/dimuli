@@ -78,8 +78,8 @@ Was daraus folgt:
 ## Umsetzung in Meilensteinen
 
 **Reihenfolge der offenen Meilensteine (Besitzer, 15.12.2026):** 13 (Nachbesserungen; die Signier-Konfiguration in
-Gradle ist schon da) → 14 (Auto-Collage) → 10 (Play Store). Das **Signieren für den Store** (Upload-Schlüssel
-erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schritt**, erst nach Abschluss von 14.
+Gradle ist schon da) → 14 (Auto-Collage) → 15 (bessere Bilderkennung, ergänzt am 18.12.2026) → 10 (Play Store). Das **Signieren für den Store** (Upload-Schlüssel
+erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schritt**, erst nach Abschluss von 15.
 
 - [x] 0. **Plan festhalten:** Diesen Plan als `docs/PLAN.md` im Projekt ablegen und in `CLAUDE.md` darauf verweisen.
   Erledigte Meilensteine werden dort abgehakt.
@@ -116,6 +116,10 @@ erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schr
 - [x] 12. **Filter und Anpassungen:** Neuer Umschalter „Stil | Filter“ im Editor mit Filter-Panel: 8 Presets (Original, Lebendig, Warm, Kühl, Vintage, Schwarzweiß, Sepia, Dramatisch) mit Vorschaubildern und Stärke 0–100 %, dazu 9 Regler (Helligkeit, Kontrast, Lichter, Schatten, Sättigung, Wärme, Tönung, Verblassen, Klarheit; Doppeltipp setzt einen Regler zurück; manuelle Änderung ergibt „Benutzerdefiniert“) für die ganze Collage; nur Bildpixel, Hintergrund und Abstände bleiben. Eine gemeinsame Filterfunktion `apply_adjustments` in `collage-core` für Vorschau und Export, Klarheit mit bildrelativem Radius (`DETAIL_SIGMA_REL` 0.005). Vorschau live: ein Bild pro kurzlebigem Hintergrund-Thread, neuester Reglerstand gewinnt; „Vorher“ gedrückt halten zeigt das Original. Der Filter wird nicht gespeichert, jede neue Collage beginnt mit „Original“. Presetwerte und Reglerstärken vom Besitzer in 09-08 so bestätigt. Emulator-Messung (9 und 36 Fotos): Filter nach 2,4–3,4 s fertig, `VmHWM` unter 620 MB, kein ANR. Vom Besitzer am 2026-12-12 auf Desktop und Emulator abgenommen; Fingertest auf dem echten Handy nicht erfolgt (Gerät nicht angeschlossen).
 - [ ] 13. **Nachbesserungen und Release-Vorbereitung:** Signierter Release-Build (Schlüssel außerhalb des Repos über `android/keystore.properties` oder `DIMULI_*`-Umgebungsvariablen; ohne Signaturdaten bricht der Build mit klarer Meldung ab), R8 mit Ressourcen-Verkleinerung und Keep-Regeln für die JNI-Brücke, nicht debuggable; `buildRust` wird bei unveränderten Quellen übersprungen. Der Filter springt auf „Original“, wenn alle Regler von Hand wieder neutral sind. Kann die JNI-Brücke nicht registriert werden, schließt sich die App mit Log-Eintrag. „Zurück“ im Editor behält Auswahl und Collage; der Start zeigt dann die Auswahl mit Entfernen-Knöpfen, „Bilder hinzufügen“ (Photo Picker, hängt an, danach Editor), „Collage bearbeiten“ und „Neue Collage“ (mit Rückfrage). Teilen-Dialog: Innenabstand für „Speichern und teilen“, Knöpfe untereinander, wenn sie nicht nebeneinander passen. Bildschirmleser (TalkBack) zurückgestellt, bis Slint Android-Barrierefreiheit liefert.
 - [ ] 14. **Auto-Collage:** Vorschläge aus der Galerie (mit Erlaubnis) nach 17 Kriterien (Tag, Ereignis, Ort, An diesem Tag, Reise, Feiertage, Favoriten, Farbthema …) als Mini-Vorschau; 2–3 automatisch auf dem Start, weitere über einen Kriterienkatalog. Eigener Plan in [`AUTO_COLLAGE_PLAN.md`](AUTO_COLLAGE_PLAN.md).
+- [ ] 15. **Bessere Bilderkennung auf dem Gerät** (Besitzer, 18.12.2026; GSD-Phase 10.2): Ein modernes Modell ersetzt den alten `FaceDetector` von Android, der beim Test mit echten Fotos viele Gruppenfotos nicht erkannt hat.
+  - Ziel: Gruppenfotos und Selfies zuverlässig erkennen; echte Landschaften von anderen Motiven (z. B. einem Reifen) unterscheiden. Danach kann der neutrale Titel „Farbige Momente“ wieder durch „Landschaften“ ersetzt werden, wo er stimmt.
+  - Bedingungen: läuft vollständig auf dem Gerät, keine `INTERNET`-Berechtigung, keine Telemetrie, keine Personenerkennung.
+  - Vorab klären: Bibliothek und Modell (Lizenz, App-Größe, 16-KB-Alignment, Scan-Zeit). Neue Abhängigkeiten nur nach Freigabe durch den Besitzer. Abnahme mit eigenen Fotos auf dem Telefon.
 
 ## Wichtige Abhängigkeiten
 `slint` (+ `slint-build`), `image`, `tiny-skia`, `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.

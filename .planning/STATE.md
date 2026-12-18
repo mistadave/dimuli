@@ -77,6 +77,7 @@ Progress: [███████░░░] 67% of planned plans
 
 - Phase 9 added: Filters and Adjustments (filter presets + brightness, contrast, saturation, tint, fade, warmth, ...)
 - Phase 10.1 inserted after Phase 10: Auto-Collage: Galerie-Vorschläge nach docs/AUTO_COLLAGE_PLAN.md; vor Phase 11 (Upload-Schlüssel bleibt letzter Schritt)
+- Phase 10.2 inserted after Phase 10.1: On-Device Image Recognition (Meilenstein 15): modernes Modell statt FaceDetector für Gruppenfotos, Selfies und Landschaften; vor Phase 11
 
 ### Decisions
 

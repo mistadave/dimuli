@@ -25,6 +25,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 9: Filters and Adjustments** - Filter presets plus manual adjustments (brightness, contrast, saturation, tint, fade, warmth, ...) in preview and export (completed 2026-12-12)
 - [ ] **Phase 10: Review Follow-ups and Release Prep** - signed Gradle release build, filter back to "Original", quit on bridge failure, edit the picked selection, dialog button padding
 - [ ] **Phase 10.1: Auto-Collage**
+- [ ] **Phase 10.2: On-Device Image Recognition** - modern on-device model replaces the framework FaceDetector; reliable group photos, selfies and landscapes
 - [ ] **Phase 11: Owner Upload Key**
 
 ## Phase Details
@@ -167,6 +168,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
 | 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
 | 10.1. Auto-Collage | 21/24 | In Progress | - |
+| 10.2. On-Device Image Recognition | 0/0 | Not started | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -327,11 +329,21 @@ Plans:
 **Wave 15** *(blocked on Wave 14 completion)*
 - [ ] 10.1-24-PLAN.md — Owner check on desktop, phone or emulator; milestone 14 ticked
 
+### Phase 10.2: On-Device Image Recognition (INSERTED)
+
+**Goal:** A modern on-device model replaces the framework `FaceDetector`, so that group photos and selfies are recognised reliably and real landscapes are told apart from other subjects (owner decision of 2026-12-18 after testing Phase 10.1 on their own photos: group photos were titled as landscapes, and a tyre counted as a landscape). Where recognition holds, the neutral title "Farbige Momente" can become "Landschaften" again. Constraints: runs fully on the device, no INTERNET permission, no telemetry, no person recognition. Research first: library and model (licence, APK size, 16 KB alignment, scan time against D-19); new dependencies need the owner's approval. Corresponds to milestone 15 in `docs/PLAN.md`.
+**Requirements**: TBD
+**Depends on:** Phase 10.1
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 10.2 to break down)
+
 ### Phase 11: Owner Upload Key
 
 **Goal:** The owner creates the real Play upload key outside the repository (one-way once published, D-02) and a release APK signed with it passes check-apk, apksigner, not-debuggable and the emulator smoke test. Moved out of Phase 10 so the owner can do it whenever they choose; the release mechanism itself is done and proven with a test key in Phase 10.
 **Requirements**: REL-01, REL-02 (owner-key part)
-**Depends on:** Phase 10.1 (the store signing is the very last step, after Auto-Collage)
+**Depends on:** Phase 10.2 (the store signing is the very last step, after on-device image recognition)
 **Plans:** 1 plan
 
 Plans:

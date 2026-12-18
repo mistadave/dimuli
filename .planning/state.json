@@ -52,12 +52,17 @@
       "number": "10.1",
       "name": "Auto-Collage",
       "status": "in_progress"
+    },
+    {
+      "number": "10.2",
+      "name": "On-Device Image Recognition",
+      "status": "pending"
     }
   ],
   "next": {
     "command": "/gsd-progress --next",
     "label": "Advance to the next step",
-    "reason": "Phase 11 of 12 · 67% · executing"
+    "reason": "Phase 11 of 13 · 67% · executing"
   },
-  "updated_at": "2026-12-17T22:02:04.208Z"
+  "updated_at": "2026-12-18T07:46:33.723Z"
 }
