@@ -93,3 +93,34 @@ jobs:
           name: dimuli-${{ github.ref_name }}-debug
           path: dist/*.apk
           if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dimuli-${{ github.ref_name }}-debug
+          path: dist
+      - name: Publish APK in GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          apk="dist/dimuli-$version-debug.apk"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$(basename "$apk")"; then
+              echo "APK already attached to release $tag."
+            else
+              gh release upload "$tag" "$apk" --repo "$GITHUB_REPOSITORY"
+            fi
+          else
+            gh release create "$tag" "$apk" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "dimuli $version" --generate-notes \
+              --notes 'Android debug APK (ARM64 and x86-64) signed with the CI debug key.'
+          fi

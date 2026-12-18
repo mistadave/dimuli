@@ -1,0 +1,38 @@
+name: Publish existing dimuli 0.2.0 APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-v0.2.0.yml'
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify existing tag and successful build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.2.0" --jq .object.sha)" = e544bdb2ac53d4eee5b0d55817fc924ea336f125
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50266163956" --jq .head_sha)" = 39912c420004fb96783600224b788c83c6245c9d
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50266163956" --jq .conclusion)" = success
+      - uses: actions/download-artifact@v8
+        with:
+          name: dimuli-v0.2.0-debug
+          run-id: 50266163956
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Attach existing APK to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -s dist/dimuli-0.2.0-debug.apk
+          gh release create v0.2.0 dist/dimuli-0.2.0-debug.apk --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title 'dimuli 0.2.0' --generate-notes \
+            --notes 'Android debug APK (ARM64 and x86-64) from the verified version-tag build.'

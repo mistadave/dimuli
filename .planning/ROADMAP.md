@@ -336,12 +336,12 @@ Plans:
 
 ### Phase 10.1.1: GitHub Actions CI and APK Builds (INSERTED)
 
-**Goal:** GitHub Actions runs workspace checks on pushes to `main` and builds a verified Android APK for both ABIs on version tags (`vX.Y.Z` or `X.Y.Z`). The tag must match the declared app version. The debug APK is available as a workflow artifact.
+**Goal:** GitHub Actions runs workspace checks on pushes to `main` and builds a verified Android APK for both ABIs on version tags (`vX.Y.Z` or `X.Y.Z`). The tag must match the declared app version. The debug APK is available as a workflow artifact and a downloadable GitHub Release asset.
 **Requirements:** CI-01, CI-02
 **Depends on:** Phase 10.1
-**Success Criteria:**
+**Success Criteria** (what must be TRUE):
 1. A push to `main` runs formatting, Clippy and all workspace tests.
-2. A version tag runs the tests and builds a two-ABI debug APK, checks its version, signature, alignment and permissions, then uploads it as an artifact.
+2. A version tag runs the tests and builds a two-ABI debug APK, checks its version, signature, alignment and permissions, then uploads it as an artifact and attaches it to the GitHub Release.
 **Plans:** 1 plan
 
 Plans:

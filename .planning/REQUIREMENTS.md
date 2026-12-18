@@ -145,7 +145,7 @@ Auto-collage from the device gallery follows `docs/AUTO_COLLAGE_PLAN.md` and `10
 ## Post-v1 Requirements (committed, Phase 10.1.1)
 
 - [ ] **CI-01**: GitHub Actions runs formatting, Clippy and the Rust workspace tests on pushes to `main`.
-- [ ] **CI-02**: Version tags matching `vX.Y.Z` or `X.Y.Z` trigger a two-ABI Android debug APK build after tests, validate the version, signature, permissions and alignment, and upload the APK as a workflow artifact.
+- [ ] **CI-02**: Version tags matching `vX.Y.Z` or `X.Y.Z` trigger a two-ABI Android debug APK build after tests, validate the version, signature, permissions and alignment, upload the APK as a workflow artifact and attach it to the GitHub Release for that tag.
 
 ## v2 Requirements
 
