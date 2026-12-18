@@ -168,7 +168,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 7. Developer Docs for the Android Build | 1/1 | Complete | 2026-11-15 |
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
 | 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
-| 10.1. Auto-Collage | 22/24 | In Progress | - |
+| 10.1. Auto-Collage | 23/24 | In Progress | - |
 | 10.2. On-Device Image Recognition | 0/0 | Not started | - |
 | 10.3. Trip and Scene Suggestions | 0/0 | Not started | - |
 
@@ -274,7 +274,7 @@ Plans:
 6. Every criterion K1-K17 and the shared rules have host tests (positive, threshold just missed, missing data); `cargo test --workspace`, clippy and fmt are green; the owner accepted the feature on desktop and Android
 
 **Depends on:** Phase 10
-**Plans:** 22/24 plans executed
+**Plans:** 23/24 plans executed
 
 Plans:
 **Wave 1**
@@ -326,7 +326,7 @@ Plans:
 - [x] 10.1-22-PLAN.md — Owner calibrates K14/K15/K17 on own photos (checkpoint:decision); defaults or hidden list applied
 
 **Wave 14** *(blocked on Wave 13 completion)*
-- [ ] 10.1-23-PLAN.md — Code review + critical fixes, full gates, docs (ARCHITECTURE, STORE_PLAN, PLAN, AUTO_COLLAGE_PLAN, CLAUDE.md commands)
+- [x] 10.1-23-PLAN.md — Code review + critical fixes, full gates, docs (ARCHITECTURE, STORE_PLAN, PLAN, AUTO_COLLAGE_PLAN, CLAUDE.md commands)
 
 **Wave 15** *(blocked on Wave 14 completion)*
 - [ ] 10.1-24-PLAN.md — Owner check on desktop, phone or emulator; milestone 14 ticked

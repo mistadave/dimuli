@@ -1,6 +1,6 @@
 # Plan: Auto-Collage (Vorschläge aus der Galerie)
 
-Stand: 15.12.2026. Entwurf, noch nichts umgesetzt. Gehört zu Meilenstein 14 in [`PLAN.md`](PLAN.md).
+Stand: 18.12.2026. Umgesetzt in Phase 10.1, Abnahme durch den Besitzer ausstehend. Gehört zu Meilenstein 14 in [`PLAN.md`](PLAN.md).
 Reihenfolge: nach Meilenstein 13, **vor** dem Play Store (Meilenstein 10). Das Signieren für den Store ist der
 allerletzte Schritt.
 
@@ -27,7 +27,17 @@ normale Auswahl.
 3. **Alle Kriterien unten** kommen in den Umfang (K1–K17).
 4. **Darstellung:** 2–3 automatische Vorschläge auf dem Start, die übrigen über den Kriterienkatalog.
 
-### Offen (vor der Umsetzung klären)
+### Während der Umsetzung (Phase 10.1)
+
+- **D-25 Analysefenster:** Die teure Analyse läuft mit vier Workern über die letzten 24 Monate, höchstens 3000 Bilder, neueste zuerst.
+- **D-26 Schnittstelle:** `Platform` liefert nur Systemtatsachen (`AccessFacts`) und Pakete; Zugriff bewerten und Fenster berechnen macht Rust.
+- **D-27 Feiertage (Ortszeit):** Neujahr 1.1. 6 Uhr bis 2.1., Ostern Karfreitag bis Ostermontag, Auffahrt Donnerstag bis Sonntag, Pfingsten Samstag bis
+  Montag, 1. August, Weihnachten 24.–26.12., Silvester 31.12. 18 Uhr bis 1.1. 6 Uhr.
+- **D-28 Datum:** `DATE_TAKEN`, sonst `DATE_MODIFIED`, sonst `DATE_ADDED`. Fotos mit Ersatzdatum zählen nicht für K4.
+- **Kalibrierung (Besitzer, 18.12.2026):** Selfies ab 12 % Gesichtsfläche und in mehreren Vorschlägen, Farbthema ab 30 % des ganzen Bildes, 3–9 Fotos je
+  Vorschlag, neutraler Titel „Farbige Momente“. Kein Kriterium ist ausgeblendet.
+
+### Geklärt (vor der Umsetzung offen)
 
 | # | Frage | Vorschlag |
 |---|---|---|
@@ -257,27 +267,29 @@ GPS-Werte.
 
 ## Umsetzung (Subtasks für `rust-coder`, einzeln)
 
-- [ ] **A1** `collage-core::suggest`: Datenmodell, Hilfsfunktionen (Haversine, Gitter-Cluster, `easter_sunday`,
+- [x] **A1** `collage-core::suggest`: Datenmodell, Hilfsfunktionen (Haversine, Gitter-Cluster, `easter_sunday`,
   `sun_elevation_deg`, `color_stats`), Serien zusammenfassen, Auswahl, Doppelte entfernen, Score.
   Tests mit synthetischen Daten.
-- [ ] **A2** Kriterien K1–K4, K7–K9, K12, K13 und K16 (ohne GPS und Bildanalyse) samt Tests.
-- [ ] **A3** Kriterien K3, K5, K6, K10 und K11 (GPS) sowie K14, K15 und K17 (Bildanalyse) samt Tests
+- [x] **A2** Kriterien K1–K4, K7–K9, K12, K13 und K16 (ohne GPS und Bildanalyse) samt Tests.
+- [x] **A3** Kriterien K3, K5, K6, K10 und K11 (GPS) sowie K14, K15 und K17 (Bildanalyse) samt Tests
   (Grenzfälle: kein GPS, Datumsgrenze, Zeitzonenwechsel auf Reisen, Südhalbkugel).
-- [ ] **A4** `render_preview` in collage-core samt Pixeltest.
-- [ ] **A5** Plattform-Trait, Events und Desktop-Implementierung (`--gallery`).
-- [ ] **A6** `AppState`/Controller: Galeriezustand, beide Zustimmungen (Ortsdaten-Dialog, Einstellung, Widerruf
+- [x] **A4** `render_preview` in collage-core samt Pixeltest.
+- [x] **A5** Plattform-Trait, Events und Desktop-Implementierung (`--gallery`).
+- [x] **A6** `AppState`/Controller: Galeriezustand, beide Zustimmungen (Ortsdaten-Dialog, Einstellung, Widerruf
   verwirft GPS), Hintergrund-Jobs (`suggest`, Vorschauen) und Öffnen inkl.
   Rückfrage. Zustandstests.
-- [ ] **A7** UI: Abschnitt auf dem Start, Erlaubnis-Karte, Erklärbildschirm `PermissionExplainer` (beide Varianten,
+- [x] **A7** UI: Abschnitt auf dem Start, Erlaubnis-Karte, Erklärbildschirm `PermissionExplainer` (beide Varianten,
   inkl. „dauerhaft abgelehnt“), Katalog, Kriterien-Raster, Einstellungsschalter
   (Desktop zuerst).
-- [ ] **A8** Android: Manifest, Erlaubnis-Ablauf inkl. Teilzugriff und `onResume`-Prüfung, GPS nur mit
+- [x] **A8** Android: Manifest, Erlaubnis-Ablauf inkl. Teilzugriff und `onResume`-Prüfung, GPS nur mit
   Ortsdaten-Zustimmung (`setRequireOriginal` nur dann), MediaStore-Scan, EXIF,
   Vorschaubilder, `FaceDetector`, JNI-Pakete (`native_events.rs` testbar halten) und `openPhotos`.
-- [ ] **A9** `check-apk.sh` (genau drei erlaubte Berechtigungen), Doku (ARCHITECTURE, PLAN,
+- [x] **A9** `check-apk.sh` (genau drei erlaubte Berechtigungen), Doku (ARCHITECTURE, PLAN,
   STORE_PLAN).
 - [ ] **A10** Messung im Emulator mit 3000 Testbildern (per `adb push` + Media-Scan, mit EXIF-GPS). Ziele: erste
   Vorschläge < 2 s, voller Scan < 30 s, `VmHWM` < 400 MB, kein ANR. Danach Gerätetest; `code-reviewer` ausführen.
+  **Stand:** Messung erledigt (voller Scan 29–35 s, knapp über dem Ziel, vom Besitzer akzeptiert; alle anderen Ziele erfüllt), Review erledigt,
+  Gerätetest beim Besitzer.
 
 ## Verifikation
 

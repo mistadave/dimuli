@@ -49,8 +49,8 @@ class MainActivity : NativeActivity() {
             native { nativeGalleryBatch(kind, data, strings, dir) }
         }
 
-        override fun done(complete: Boolean) {
-            native { nativeGalleryScanDone(complete) }
+        override fun done(token: Long, complete: Boolean) {
+            native { nativeGalleryScanDone(token, complete) }
         }
     }
 
@@ -73,7 +73,10 @@ class MainActivity : NativeActivity() {
         io.execute {
             File(cacheDir, "picked").deleteRecursively()
             File(cacheDir, "share").deleteRecursively()
-            scanner.cancelAndClear()
+            // Creating the scanner queues its start-up thumbnail cleanup on its own FIFO executor, before any
+            // scan. Done here so the cleanup runs at every start, also with suggestions off, and off the
+            // main thread. It does not touch the scan generation.
+            scannerHolder.value
         }
     }
 
@@ -376,15 +379,20 @@ class MainActivity : NativeActivity() {
     }
 
     /**
-     * Rust: `scanGallery(withLocation: Boolean, sinceMs: Long, maxPhotos: Int) -> void`, JNI signature
-     * `(ZJI)V`. Returns at once; the scan runs on the scanner's executors and reports through the natives.
+     * Rust: `scanGallery(token: Long, withLocation: Boolean, sinceMs: Long, maxPhotos: Int) -> void`, JNI
+     * signature `(JZJI)V`. The token comes back with the terminal result ([nativeGalleryScanDone]).
+     * Returns at once; the scan runs on the scanner's executors and reports through the natives.
      * GPS is read only if Rust passes `withLocation` and the OS granted ACCESS_MEDIA_LOCATION.
      */
-    fun scanGallery(withLocation: Boolean, sinceMs: Long, maxPhotos: Int) =
-        scanner.scan(sinceMs, maxPhotos, withLocation, gallerySink)
+    fun scanGallery(token: Long, withLocation: Boolean, sinceMs: Long, maxPhotos: Int) =
+        scanner.scan(token, sinceMs, maxPhotos, withLocation, gallerySink)
 
-    /** Rust: `readLocations(sinceMs: Long, maxPhotos: Int) -> void`, JNI signature `(JI)V`. Returns at once. */
-    fun readLocations(sinceMs: Long, maxPhotos: Int) = scanner.readLocations(sinceMs, maxPhotos, gallerySink)
+    /**
+     * Rust: `readLocations(token: Long, sinceMs: Long, maxPhotos: Int) -> void`, JNI signature `(JJI)V`.
+     * Returns at once.
+     */
+    fun readLocations(token: Long, sinceMs: Long, maxPhotos: Int) =
+        scanner.readLocations(token, sinceMs, maxPhotos, gallerySink)
 
     /** Rust: `prepareThumbnails(ids: long[], withLocation: Boolean) -> void`, JNI signature `([JZ)V`. Returns at once. */
     fun prepareThumbnails(ids: LongArray, withLocation: Boolean) =
@@ -448,8 +456,8 @@ class MainActivity : NativeActivity() {
     /** Rust: `native_gallery_batch`. Sends a GalleryScanner batch. */
     private external fun nativeGalleryBatch(kind: Int, data: LongArray, strings: Array<String>, dir: String)
 
-    /** Rust: `native_gallery_scan_done`, JNI signature `(Z)V`. Terminal result of a scan pass. */
-    private external fun nativeGalleryScanDone(complete: Boolean)
+    /** Rust: `native_gallery_scan_done`, JNI signature `(JZ)V`. Terminal result of the scan pass `token`. */
+    private external fun nativeGalleryScanDone(token: Long, complete: Boolean)
 
     /**
      * Runs [task] on [io]. After [onDestroy] the executor rejects work; [onRejected] then reports the

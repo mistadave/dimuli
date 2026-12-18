@@ -60,8 +60,8 @@ pub(crate) enum GalleryCommand {
     RequestPhotos,
     RequestLocation,
     OpenAppSettings,
-    Scan { with_location: bool },
-    ReadLocations,
+    Scan { token: u64, with_location: bool },
+    ReadLocations { token: u64 },
     PrepareThumbnails { ids: Vec<u64> },
     OpenPhotos { ids: Vec<u64> },
     CancelScan,
@@ -103,7 +103,22 @@ pub(crate) struct SuggestResult {
     pub(crate) start: Vec<usize>,
 }
 
+/// Computes the suggestions. A panic becomes an empty result with the same seq, so the in-flight flag always
+/// ends; the data is not marked dirty again, so the panic cannot cause a reschedule loop.
 pub(crate) fn run_suggest(job: SuggestJob) -> SuggestResult {
+    let seq = job.seq;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute_suggestions(&job)))
+        .unwrap_or_else(|_| {
+            log::error!("gallery suggestions panicked");
+            SuggestResult {
+                seq,
+                suggestions: Vec::new(),
+                start: Vec::new(),
+            }
+        })
+}
+
+fn compute_suggestions(job: &SuggestJob) -> SuggestResult {
     let suggestions = suggest(&job.photos, job.today, &job.params);
     let start = pick_for_start(&suggestions, &job.params);
     SuggestResult {
@@ -124,8 +139,24 @@ pub(crate) struct AnalyzeResult {
     pub(crate) failed: Vec<u64>,
 }
 
-/// Measures the colours of the thumbnails; decoding keeps the limits of `decode_image`.
+/// Measures the colours of the thumbnails; decoding keeps the limits of `decode_image`. A panic marks all
+/// thumbnails of the job as failed (never retried), so the in-flight flag always ends.
 pub(crate) fn run_analyze(job: AnalyzeJob) -> AnalyzeResult {
+    let seq = job.seq;
+    let ids: Vec<u64> = job.items.iter().map(|(id, _)| *id).collect();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| measure_colors(job))).unwrap_or_else(
+        |_| {
+            log::error!("gallery analysis panicked");
+            AnalyzeResult {
+                seq,
+                colors: Vec::new(),
+                failed: ids,
+            }
+        },
+    )
+}
+
+fn measure_colors(job: AnalyzeJob) -> AnalyzeResult {
     let mut colors = Vec::with_capacity(job.items.len());
     let mut failed = Vec::new();
     for (id, path) in job.items {
@@ -222,6 +253,11 @@ pub(crate) struct GalleryState {
     pub(crate) scan_complete: bool,
     pub(crate) locations_read: bool,
     pub(crate) pending: Option<ScanKind>,
+    /// Token of the scan pass the app waits for; a done event with another token is stale.
+    pub(crate) scan_token: u64,
+    /// A readable access report arrived while the current scan ran (the platform may have cancelled it
+    /// meanwhile). If that scan then ends incomplete it is started once more.
+    pub(crate) resume_seen: bool,
     pub(crate) awaiting_photo_answer: bool,
     pub(crate) suggestions: Vec<Suggestion>,
     pub(crate) start: Vec<usize>,
@@ -337,6 +373,8 @@ impl GalleryState {
             suggest_in_flight: self.suggest_in_flight,
             analyze_seq: self.analyze_seq.wrapping_add(1),
             analyze_in_flight: self.analyze_in_flight,
+            // Never reused, so a late done event of the dropped scan stays stale (pending is None anyway).
+            scan_token: self.scan_token,
             preview_seq: self.preview_seq.wrapping_add(1),
             preview_in_flight: self.preview_in_flight,
             ..Self::default()
@@ -378,6 +416,29 @@ mod tests {
 
     fn batch(kind: BatchKind, photos: Vec<PhotoRecord>) -> GalleryBatch {
         GalleryBatch { kind, photos }
+    }
+
+    #[test]
+    fn run_analyze_reports_unreadable_thumbnails_as_failed_with_the_same_seq() {
+        let result = run_analyze(AnalyzeJob {
+            seq: 9,
+            items: vec![(1, PathBuf::from("/nonexistent/t-1.jpg"))],
+        });
+        assert_eq!(result.seq, 9);
+        assert!(result.colors.is_empty());
+        assert_eq!(result.failed, [1]);
+    }
+
+    #[test]
+    fn run_suggest_keeps_the_seq_and_handles_no_photos() {
+        let result = run_suggest(SuggestJob {
+            seq: 4,
+            photos: Arc::from(Vec::new()),
+            today: today_from(1_700_000_000_000, 0),
+            params: SuggestParams::default(),
+        });
+        assert_eq!(result.seq, 4);
+        assert!(result.suggestions.is_empty() && result.start.is_empty());
     }
 
     #[test]

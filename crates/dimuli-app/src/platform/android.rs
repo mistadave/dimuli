@@ -283,14 +283,23 @@ impl Platform for AndroidPlatform {
     }
 
     /// Starts the background Kotlin `scanGallery` operation.
-    fn scan_gallery(&self, with_location: bool, window: ScanWindow) {
+    fn scan_gallery(&self, token: u64, with_location: bool, window: ScanWindow) {
         let max = i32::try_from(window.max_photos).unwrap_or(i32::MAX);
+        let Ok(jni_token) = i64::try_from(token) else {
+            log::error!("gallery scan token out of range");
+            post_event(PlatformEvent::GalleryScanDone {
+                token,
+                complete: false,
+            });
+            return;
+        };
         let result = self.with_activity(|env, activity| {
             env.call_method(
                 activity,
                 jni_str!("scanGallery"),
-                jni_sig!((location: jboolean, since: jlong, max: jint) -> void),
+                jni_sig!((token: jlong, location: jboolean, since: jlong, max: jint) -> void),
                 &[
+                    JValue::Long(jni_token),
                     JValue::Bool(with_location),
                     JValue::Long(window.since_utc_ms),
                     JValue::Int(max),
@@ -300,25 +309,43 @@ impl Platform for AndroidPlatform {
         });
         if let Err(error) = result {
             log::error!("cannot start the gallery scan: {error}");
-            post_event(PlatformEvent::GalleryScanDone { complete: false });
+            post_event(PlatformEvent::GalleryScanDone {
+                token,
+                complete: false,
+            });
         }
     }
 
     /// Starts the background Kotlin `readLocations` operation.
-    fn read_locations(&self, window: ScanWindow) {
+    fn read_locations(&self, token: u64, window: ScanWindow) {
         let max = i32::try_from(window.max_photos).unwrap_or(i32::MAX);
+        let Ok(jni_token) = i64::try_from(token) else {
+            log::error!("gallery scan token out of range");
+            post_event(PlatformEvent::GalleryScanDone {
+                token,
+                complete: false,
+            });
+            return;
+        };
         let result = self.with_activity(|env, activity| {
             env.call_method(
                 activity,
                 jni_str!("readLocations"),
-                jni_sig!((since: jlong, max: jint) -> void),
-                &[JValue::Long(window.since_utc_ms), JValue::Int(max)],
+                jni_sig!((token: jlong, since: jlong, max: jint) -> void),
+                &[
+                    JValue::Long(jni_token),
+                    JValue::Long(window.since_utc_ms),
+                    JValue::Int(max),
+                ],
             )?;
             Ok(())
         });
         if let Err(error) = result {
             log::error!("cannot start reading photo locations: {error}");
-            post_event(PlatformEvent::GalleryScanDone { complete: false });
+            post_event(PlatformEvent::GalleryScanDone {
+                token,
+                complete: false,
+            });
         }
     }
 
@@ -446,7 +473,7 @@ const NATIVES: [jni::NativeMethod<'static>; 9] = [
         error_policy = LogErrorAndDefault
     },
     native_method! {
-        fn native_gallery_scan_done(complete: jboolean),
+        fn native_gallery_scan_done(token: jlong, complete: jboolean),
         fn = native_gallery_scan_done,
         error_policy = LogErrorAndDefault
     },
@@ -571,8 +598,12 @@ fn native_gallery_batch<'local>(
 fn native_gallery_scan_done<'local>(
     _env: &mut Env<'local>,
     _this: JObject<'local>,
+    token: i64,
     complete: bool,
 ) -> jni::errors::Result<()> {
-    post_event(PlatformEvent::GalleryScanDone { complete });
+    match u64::try_from(token) {
+        Ok(token) => post_event(PlatformEvent::GalleryScanDone { token, complete }),
+        Err(_) => log::warn!("discarding a scan result with an invalid token"),
+    }
     Ok(())
 }

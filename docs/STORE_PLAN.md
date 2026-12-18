@@ -9,7 +9,7 @@ die offizielle Play-Console-Hilfe prüfen.
 |---|---|---|
 | `applicationId` | `ch.staeheli.dimuli` | bleibt für immer die Store-Identität |
 | `targetSdk` / `minSdk` | 37 / 33 | Play verlangt seit 31.08.2026 mindestens API 36 → erfüllt |
-| Berechtigungen | keine (von `check-apk.sh` geprüft) | sehr einfache Datenschutzangaben |
+| Berechtigungen | genau drei, nur auf Wunsch: `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION` (Menge von `check-apk.sh` geprüft); keine `INTERNET`-Berechtigung | Erklärung zur Foto-Berechtigung in der Play Console nötig; Datensicherheit weiterhin „keine Daten erhoben“, siehe S4 und Risiken |
 | 16-KB-Seiten | erfüllt (`check-apk.sh`) | Pflicht für native Bibliotheken |
 | Build | nur Debug-APK, Debug-Schlüssel | Release-**AAB**, eigener Upload-Schlüssel |
 | Version | `versionCode 1`, `versionName 0.1.0` | jede Store-Version braucht einen höheren `versionCode` |
@@ -39,7 +39,7 @@ die offizielle Play-Console-Hilfe prüfen.
 ### S2. Release-Build
 
 > **Reihenfolge:** Upload-Schlüssel erzeugen und das signierte Release bauen ist der allerletzte Schritt des
-> Projekts, erst nach Meilenstein 14 (Auto-Collage, [`AUTO_COLLAGE_PLAN.md`](AUTO_COLLAGE_PLAN.md)). Die
+> Projekts, erst nach den Meilensteinen 14 (Auto-Collage, [`AUTO_COLLAGE_PLAN.md`](AUTO_COLLAGE_PLAN.md)), 15 und 16. Die
 > Signier-Konfiguration in Gradle (unten „Erledigt“) bleibt davon unberührt.
 - Upload-Schlüssel erzeugen (einmalig, Passwörter werden interaktiv abgefragt), **außerhalb des Repos**:
   ```sh
@@ -89,6 +89,15 @@ die offizielle Play-Console-Hilfe prüfen.
 - **Datenschutzerklärung** (öffentliche URL, Pflicht für alle Apps): dimuli sammelt und sendet nichts,
   hat keine Internet-Berechtigung, Bilder bleiben auf dem Gerät. Schweizer DSG und DSGVO kurz abdecken.
 - **Datensicherheit** (Data safety): „Es werden keine Daten erhoben oder geteilt.“
+- **Fakten zur Auto-Collage** für Datenschutzerklärung und Formular:
+  - Alles wird auf dem Gerät verarbeitet; ohne `INTERNET`-Berechtigung kann die App nichts senden.
+  - Zugriff nur auf Wunsch, nach einem eigenen Erklärbildschirm; die App funktioniert auch ohne.
+  - Gelesen werden Aufnahmezeit, Größe, Favoriten-Markierung, Albumname, Objektivname und kleine Vorschaubilder für Farben und die Anzahl Gesichter
+    (keine Personenerkennung). GPS wird nur nach einer zweiten, getrennten Zustimmung gelesen.
+  - Analyse-Ergebnisse und GPS bleiben im Arbeitsspeicher. Vorschaubilder liegen vorübergehend im App-Cache; sie werden beim nächsten App-Start und beim
+    Ausschalten der Vorschläge gelöscht. Dauerhaft gespeichert werden nur die Einstellungen und die Zustimmungen.
+- **Foto- und Video-Berechtigungen:** Erklärung in der Play Console ausfüllen, warum `READ_MEDIA_IMAGES` nötig ist (Vorschläge brauchen die ganze
+  Galerie, der Photo Picker reicht dafür nicht). Aktuelle Regel vorher prüfen.
 - **Inhaltseinstufung** (IARC-Fragebogen): ohne problematische Inhalte → niedrigste Stufe.
 - **Zielgruppe:** ab 13 bzw. 18 Jahren, nicht für Kinder (sonst gilt die strengere Familienrichtlinie).
 - **Werbung:** nein. **App-Zugriff:** keine Anmeldung nötig.
@@ -127,6 +136,9 @@ die offizielle Play-Console-Hilfe prüfen.
 
 - **12 Tester über 14 Tage** zu finden ist für Einzelentwickler die größte Hürde; Tester müssen ein Google-Konto
   haben und eingeschrieben bleiben.
+- **Ablehnung wegen `READ_MEDIA_IMAGES`** (D-20): Google erlaubt die Berechtigung nur Apps, deren Kernfunktion breiten Zugriff auf die Galerie braucht. Der
+  Besitzer hat sich am 15.12.2026 trotzdem für eine einzige Variante mit Auto-Collage entschieden. Bei einer Ablehnung bleibt als Ausweg eine Store-Variante
+  ohne Auto-Collage.
 - **Upload-Schlüssel verlieren** → Updates blockiert, bis der Support ihn zurücksetzt.
 - **Speicher auf schwachen Geräten:** Play verteilt an viele Geräte; Absturzrate in Android vitals beobachten
   (Dekodiergrenzen 64 MP / 256 MiB gelten bereits).

@@ -19,6 +19,7 @@ import android.util.Size
 import java.io.File
 import java.io.IOException
 import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorCompletionService
@@ -56,10 +57,10 @@ import kotlin.math.roundToLong
  * [KIND_LOCATIONS] supplies 0 and 11–13.
  */
 internal class GalleryScanner(context: Context, workers: Int) {
-    /** Receives batches and a terminal result on the scan executor. */
+    /** Receives batches and a terminal result (tagged with the token of its scan) on the scan executor. */
     interface Sink {
         fun batch(kind: Int, data: LongArray, strings: Array<String>, dir: String)
-        fun done(complete: Boolean)
+        fun done(token: Long, complete: Boolean)
     }
 
     private val app = context.applicationContext
@@ -76,6 +77,26 @@ internal class GalleryScanner(context: Context, workers: Int) {
     private var latestRows: List<PhotoRow>? = null
     private val analysed = mutableSetOf<Long>()
 
+    /** Counted down when the start-up cleanup of old thumbnails is over. */
+    private val cleanupDone = CountDownLatch(1)
+
+    init {
+        // Stale thumbnails of an earlier process must go before anything new is written. The coordinator is
+        // FIFO, so every scan runs after this task; priority requests wait for [cleanupDone]. The task does
+        // not touch the generation, so it cannot cancel a scan that Rust starts at the same time.
+        try {
+            coordinator.execute {
+                try {
+                    clearThumbnails()
+                } finally {
+                    cleanupDone.countDown()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            cleanupDone.countDown()
+        }
+    }
+
     private data class PhotoRow(val id: Long, val timeMs: Long)
     private class Analysis(id: Long) {
         val words = emptyWords(id)
@@ -85,18 +106,21 @@ internal class GalleryScanner(context: Context, workers: Int) {
         var facesNs = 0L
     }
 
-    /** Starts a gallery metadata pass and analyses its newest photos, replacing any existing scan. */
-    fun scan(sinceMs: Long, maxPhotos: Int, withLocation: Boolean, sink: Sink) {
+    /**
+     * Starts a gallery metadata pass and analyses its newest photos, replacing any existing scan. Reports
+     * exactly one `sink.done(token, ...)`.
+     */
+    fun scan(token: Long, sinceMs: Long, maxPhotos: Int, withLocation: Boolean, sink: Sink) {
         val next = synchronized(lock) {
             if (closed) null else ++generation to invalidateWork()
         }
         if (next == null) {
-            sink.done(false)
+            sink.done(token, false)
             return
         }
         val (scanGeneration, oldSignals) = next
         oldSignals.forEach { it.cancel() }
-        run(coordinator, scanGeneration, sink) {
+        run(coordinator, scanGeneration, token, sink) {
             val rows = queryRows(scanGeneration, sink)
             synchronized(lock) {
                 if (isCurrent(scanGeneration)) latestRows = rows
@@ -109,7 +133,9 @@ internal class GalleryScanner(context: Context, workers: Int) {
     fun prepareThumbnails(ids: LongArray, withLocation: Boolean, sink: Sink) {
         val scanGeneration = synchronized(lock) { generation }
         val requested = ids.asSequence().filter { it > 0 }.distinct().take(MAX_PHOTOS).toList()
-        run(priorityExecutor, scanGeneration, sink, reportDone = false) {
+        run(priorityExecutor, scanGeneration, NO_TOKEN, sink, reportDone = false) {
+            // Never write a thumbnail before the start-up cleanup has finished.
+            cleanupDone.await()
             val results = mutableListOf<Analysis>()
             for (id in requested) {
                 if (!isCurrent(scanGeneration)) break
@@ -120,9 +146,10 @@ internal class GalleryScanner(context: Context, workers: Int) {
     }
 
     /** Reads location fields for the analysis window after a separate consent request. */
-    fun readLocations(sinceMs: Long, maxPhotos: Int, sink: Sink) {
+    fun readLocations(token: Long, sinceMs: Long, maxPhotos: Int, sink: Sink) {
         val scanGeneration = synchronized(lock) { generation }
-        run(priorityExecutor, scanGeneration, sink) {
+        run(priorityExecutor, scanGeneration, token, sink) {
+            cleanupDone.await()
             if (!mayReadLocation(true)) throw SecurityException()
             val rows = synchronized(lock) { latestRows } ?: queryRows(scanGeneration, null)
             val batch = mutableListOf<Analysis>()
@@ -158,12 +185,13 @@ internal class GalleryScanner(context: Context, workers: Int) {
 
     /**
      * Runs [operation] on [executor]. Scan passes ([scan], [readLocations]) report exactly one terminal
-     * `sink.done` (also when cancelled or rejected); priority requests pass [reportDone] = false, because
-     * the app treats the first `done` as the end of the running scan and would otherwise stop it early.
+     * `sink.done` tagged with [token] (also when cancelled or rejected); the app ignores a done whose token
+     * is not the one of the scan it waits for. Priority requests pass [reportDone] = false.
      */
     private fun run(
         executor: Executor,
         scanGeneration: Long,
+        token: Long,
         sink: Sink,
         reportDone: Boolean = true,
         operation: () -> Unit,
@@ -186,11 +214,11 @@ internal class GalleryScanner(context: Context, workers: Int) {
                     // Provider exceptions can carry image names or paths. Log only the failure.
                     Log.w(TAG, "scan: operation failed")
                 } finally {
-                    if (reportDone) sink.done(complete)
+                    if (reportDone) sink.done(token, complete)
                 }
             }
         } catch (_: RejectedExecutionException) {
-            if (reportDone) sink.done(false)
+            if (reportDone) sink.done(token, false)
         }
     }
 
@@ -598,6 +626,9 @@ internal class GalleryScanner(context: Context, workers: Int) {
 
     companion object {
         const val STRIDE = 18
+
+        /** Token of requests that never report `done`. */
+        private const val NO_TOKEN = 0L
         const val ABSENT = Long.MIN_VALUE
         const val KIND_BASE = 0
         const val KIND_EXTRA = 1

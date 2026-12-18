@@ -1089,6 +1089,9 @@ impl AppState {
         if readable_scope_changed {
             self.gallery.clear();
         } else if self.gallery.scanning {
+            // The platform stops a scan when the app leaves the foreground without telling us; remember
+            // that the app is back, so an incomplete end of this scan restarts it once.
+            self.gallery.resume_seen = true;
             // Existing photo-only work can finish while a location request is outstanding.
             if allowed_before
                 && !allowed
@@ -1322,8 +1325,9 @@ impl AppState {
             Ok(pixels) => {
                 self.gallery.previews.insert(result.ids, pixels);
             }
-            Err(error) => {
-                log::error!("gallery preview failed: {error}");
+            Err(_) => {
+                // The error names the thumbnail path (with the MediaStore id), so it is not logged.
+                log::error!("gallery preview failed");
                 self.gallery.preview_failed.insert(result.ids);
             }
         }
@@ -1354,16 +1358,31 @@ impl AppState {
         self.gallery.preview_in_flight = false;
     }
 
-    pub(crate) fn gallery_scan_done(&mut self, complete: bool) -> Vec<GalleryCommand> {
+    /// Ends the scan pass identified by `token`. A done event of an older, cancelled or replaced pass is
+    /// ignored. An incomplete pass that saw the app resume meanwhile is started once more (the platform may
+    /// have cancelled it on stop); the marker is cleared first, so a failing pass cannot loop.
+    pub(crate) fn gallery_scan_done(&mut self, token: u64, complete: bool) -> Vec<GalleryCommand> {
+        if token != self.gallery.scan_token {
+            return Vec::new();
+        }
         let Some(kind) = self.gallery.pending.take() else {
             return Vec::new();
         };
         self.gallery.scanning = false;
+        let resumed = std::mem::take(&mut self.gallery.resume_seen);
         let allowed = self.location_allowed();
+        let can_scan = self.settings.gallery.suggestions && self.gallery.access.readable();
         match kind {
             ScanKind::Scan { with_location } => {
                 self.gallery.scan_complete = complete;
-                if complete && allowed {
+                if !complete {
+                    return if resumed && can_scan {
+                        self.start_gallery_scan()
+                    } else {
+                        Vec::new()
+                    };
+                }
+                if allowed {
                     if with_location {
                         self.gallery.locations_read = true;
                     } else if !self.gallery.locations_read {
@@ -1371,23 +1390,39 @@ impl AppState {
                     }
                 }
             }
-            ScanKind::Locations => self.gallery.locations_read = complete && allowed,
+            ScanKind::Locations => {
+                self.gallery.locations_read = complete && allowed;
+                if !complete && resumed && can_scan && allowed {
+                    return self.start_location_read();
+                }
+            }
         }
         Vec::new()
     }
 
+    fn next_scan_token(&mut self) -> u64 {
+        self.gallery.scan_token = self.gallery.scan_token.wrapping_add(1);
+        self.gallery.resume_seen = false;
+        self.gallery.scan_token
+    }
+
     fn start_gallery_scan(&mut self) -> Vec<GalleryCommand> {
         let with_location = self.location_allowed();
+        let token = self.next_scan_token();
         self.gallery.scanning = true;
         self.gallery.scan_complete = false;
         self.gallery.pending = Some(ScanKind::Scan { with_location });
-        vec![GalleryCommand::Scan { with_location }]
+        vec![GalleryCommand::Scan {
+            token,
+            with_location,
+        }]
     }
 
     fn start_location_read(&mut self) -> Vec<GalleryCommand> {
+        let token = self.next_scan_token();
         self.gallery.scanning = true;
         self.gallery.pending = Some(ScanKind::Locations);
-        vec![GalleryCommand::ReadLocations]
+        vec![GalleryCommand::ReadLocations { token }]
     }
 
     fn gallery_can_navigate(&self) -> bool {
@@ -2555,6 +2590,44 @@ mod tests {
     }
 
     #[test]
+    fn analyze_panic_result_ends_the_flight_and_is_not_retried() {
+        let mut state = analyze_state(3, |_| true);
+        let Some(job) = state.begin_analyze() else {
+            unreachable!()
+        };
+        // The shape `run_analyze` returns after a panic: no colours, every id of the job failed.
+        state.finish_analyze(AnalyzeResult {
+            seq: job.seq,
+            colors: Vec::new(),
+            failed: job.items.iter().map(|(id, _)| *id).collect(),
+        });
+        assert!(!state.gallery.analyze_in_flight);
+        assert!(state.begin_analyze().is_none());
+    }
+
+    #[test]
+    fn suggest_panic_result_ends_the_flight_without_a_reschedule_loop() {
+        let mut state = analyze_state(1, |_| true);
+        state.gallery.dirty = true;
+        let day = collage_core::suggest::Date {
+            year: 2026,
+            month: 12,
+            day: 15,
+        };
+        let Some(job) = state.begin_suggest(day) else {
+            unreachable!()
+        };
+        // The shape `run_suggest` returns after a panic: empty, same seq.
+        let again = state.finish_suggest(SuggestResult {
+            seq: job.seq,
+            suggestions: Vec::new(),
+            start: Vec::new(),
+        });
+        assert!(!again && !state.gallery.suggest_in_flight && !state.gallery.dirty);
+        assert!(state.begin_suggest(day).is_none());
+    }
+
+    #[test]
     fn gallery_analyze_result_marks_the_data_dirty() {
         let mut state = analyze_state(1, |_| true);
         state.gallery.dirty = false;
@@ -2643,6 +2716,7 @@ mod tests {
         assert_eq!(
             s.gallery_access_changed(readable_gallery(false), true),
             [GalleryCommand::Scan {
+                token: 1,
                 with_location: false
             }]
         );
@@ -2665,6 +2739,7 @@ mod tests {
             assert_eq!(
                 s.gallery_access_changed(readable_gallery(location), true),
                 [GalleryCommand::Scan {
+                    token: 1,
                     with_location: expected
                 }]
             );
@@ -2681,16 +2756,133 @@ mod tests {
                 s.gallery_access_changed(readable_gallery(true), false)
                     .is_empty()
             );
-            let commands = s.gallery_scan_done(complete);
+            let commands = s.gallery_scan_done(1, complete);
+            // The location report during the scan counts as a resume: an incomplete scan runs again once.
             assert_eq!(
                 commands,
                 if complete {
-                    vec![GalleryCommand::ReadLocations]
+                    vec![GalleryCommand::ReadLocations { token: 2 }]
                 } else {
-                    vec![]
+                    vec![GalleryCommand::Scan {
+                        token: 2,
+                        with_location: true,
+                    }]
                 }
             );
         }
+    }
+
+    fn scan_command(token: u64, with_location: bool) -> Vec<GalleryCommand> {
+        vec![GalleryCommand::Scan {
+            token,
+            with_location,
+        }]
+    }
+
+    #[test]
+    fn superseded_scan_done_does_not_end_the_replacing_scan() {
+        let mut s = AppState::new();
+        s.settings.gallery.location = LocationConsent::Granted;
+        assert_eq!(
+            s.gallery_access_changed(readable_gallery(true), true),
+            scan_command(1, true)
+        );
+        // Location is turned off: scan B replaces scan A.
+        assert_eq!(s.set_location_enabled(false), scan_command(2, false));
+        assert!(s.gallery_scan_done(1, false).is_empty());
+        assert!(s.gallery.scanning && !s.gallery.scan_complete);
+        assert!(s.gallery_scan_done(2, true).is_empty());
+        assert!(!s.gallery.scanning && s.gallery.scan_complete);
+    }
+
+    #[test]
+    fn scan_replacing_a_location_read_ignores_the_old_done() {
+        let mut s = AppState::new();
+        s.settings.gallery.location = LocationConsent::Granted;
+        s.gallery_access_changed(readable_gallery(false), true);
+        assert_eq!(
+            s.gallery_scan_done(1, true),
+            [] as [GalleryCommand; 0],
+            "no location yet, nothing follows"
+        );
+        // The location grant arrives later and starts a location-only run (token 2).
+        assert_eq!(
+            s.gallery_access_changed(readable_gallery(true), false),
+            [GalleryCommand::ReadLocations { token: 2 }]
+        );
+        // The user turns location off: a new scan (token 3) supersedes the read.
+        assert_eq!(s.set_location_enabled(false), scan_command(3, false));
+        assert!(s.gallery_scan_done(2, false).is_empty());
+        assert!(s.gallery.scanning && s.gallery.pending.is_some());
+        assert!(s.gallery_scan_done(3, true).is_empty());
+        assert!(s.gallery.scan_complete && !s.gallery.scanning);
+    }
+
+    #[test]
+    fn resume_during_a_cancelled_scan_restarts_it_exactly_once() {
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        // onStop cancelled the scan in the platform; the quick resume finds `scanning` still set.
+        assert!(
+            s.gallery_access_changed(readable_gallery(false), false)
+                .is_empty()
+        );
+        assert_eq!(s.gallery_scan_done(1, false), scan_command(2, false));
+        // The restarted scan fails for real: it is not started a third time.
+        assert!(s.gallery_scan_done(2, false).is_empty());
+        assert!(!s.gallery.scanning && !s.gallery.scan_complete);
+    }
+
+    #[test]
+    fn resume_marker_is_cleared_when_a_scan_starts() {
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        s.gallery_access_changed(readable_gallery(false), false);
+        assert_eq!(s.gallery_scan_done(1, false), scan_command(2, false));
+        assert!(!s.gallery.resume_seen);
+        assert!(s.gallery_scan_done(2, false).is_empty());
+        // A failure without a resume in between leaves the scan stopped, as before.
+        assert!(!s.gallery.scanning);
+    }
+
+    #[test]
+    fn healthy_scan_with_a_resume_in_between_is_not_restarted() {
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        // E.g. a permission dialog closes while the scan runs.
+        assert!(
+            s.gallery_access_changed(readable_gallery(false), false)
+                .is_empty()
+        );
+        assert!(s.gallery_scan_done(1, true).is_empty());
+        assert!(s.gallery.scan_complete && !s.gallery.scanning && !s.gallery.resume_seen);
+    }
+
+    #[test]
+    fn done_after_clear_or_revoke_changes_nothing() {
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        assert_eq!(
+            s.gallery_access_changed(AccessFacts::default(), false),
+            [GalleryCommand::CancelScan]
+        );
+        assert!(s.gallery_scan_done(1, true).is_empty());
+        assert!(!s.gallery.scan_complete && !s.gallery.scanning);
+
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        assert_eq!(s.dismiss_gallery_card(), [GalleryCommand::CancelScan]);
+        s.gallery_access_changed(readable_gallery(false), false);
+        assert!(s.gallery_scan_done(1, true).is_empty());
+        assert!(!s.gallery.scan_complete && !s.gallery.scanning);
+    }
+
+    #[test]
+    fn done_with_an_unknown_token_is_ignored() {
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        assert!(s.gallery_scan_done(99, true).is_empty());
+        assert!(s.gallery.scanning && s.gallery.pending.is_some());
     }
 
     #[test]
@@ -2726,14 +2918,16 @@ mod tests {
         assert_eq!(
             s.gallery_access_changed(partial, true),
             [GalleryCommand::Scan {
+                token: 1,
                 with_location: false
             }]
         );
         assert!(s.gallery_access_changed(partial, false).is_empty());
-        assert!(s.gallery_scan_done(true).is_empty());
+        assert!(s.gallery_scan_done(1, true).is_empty());
         assert_eq!(
             s.gallery_access_changed(partial, false),
             [GalleryCommand::Scan {
+                token: 2,
                 with_location: false
             }]
         );
@@ -3165,10 +3359,11 @@ mod tests {
         assert_eq!(
             s.gallery_access_changed(readable_gallery(true), true),
             [GalleryCommand::Scan {
+                token: 1,
                 with_location: false
             }]
         );
-        assert!(s.gallery_scan_done(true).is_empty());
+        assert!(s.gallery_scan_done(1, true).is_empty());
     }
 
     #[test]
@@ -3182,6 +3377,7 @@ mod tests {
         assert_eq!(
             s.set_suggestions_enabled(true),
             [GalleryCommand::Scan {
+                token: 2,
                 with_location: false
             }]
         );

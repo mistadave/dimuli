@@ -38,6 +38,8 @@ docs/                  # PLAN.md, ARCHITECTURE.md, CODING_GUIDELINES.md
 ```sh
 cargo check                       # schnelle Prüfung (Host)
 cargo run -p dimuli-app -- a.jpg b.png   # Desktop-Vorschau; Bilder als Argumente (kein Dateidialog)
+cargo run -p dimuli-app -- --gallery <ordner>   # Desktop-Vorschau der Auto-Collage mit Bildern aus einem Ordner
+scripts/gen-test-gallery.py --out <ordner> --count 300   # Testgalerie mit EXIF/GPS erzeugen
 cargo test --workspace            # alle Tests (Host)
 cargo clippy --all-targets -- -D warnings
 cargo fmt
@@ -49,9 +51,11 @@ ANDROID_JAR=$ANDROID_HOME/platforms/android-37.0/android.jar cargo ndk -t x86_64
 
 emulator -avd dimuli_api36                  # Emulator im eigenen Terminal; Seriennummer emulator-5554
 android/gradlew -p android assembleDebug    # Debug-APK für arm64-v8a und x86_64; buildRust ruft cargo ndk
-android/scripts/check-apk.sh                # 16-KB-Alignment, keine Berechtigungen, SDK-Stufen; braucht beide ABIs
+android/scripts/check-apk.sh                # 16-KB-Alignment, genau die drei Medien-Berechtigungen, SDK-Stufen; braucht beide ABIs
 android/gradlew -p android assembleDebug -PrustAbis=x86_64   # schneller: nur Emulator-ABI (Gerät: arm64-v8a)
 android/scripts/smoke.sh -s emulator-5554   # installieren, starten, Start-Log prüfen, Zurück schließt die App
+android/scripts/push-test-gallery.sh -s emulator-5554 <ordner>   # Testgalerie in den Emulator laden (nie aufs Telefon)
+android/scripts/measure-gallery.sh -s emulator-5554   # Zeiten und Speicher des Galerie-Scans messen; löscht die App-Daten
 adb -s emulator-5554 install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb -s emulator-5554 shell am start -n ch.staeheli.dimuli/.MainActivity
 adb -s emulator-5554 logcat -s dimuli       # App-Logs

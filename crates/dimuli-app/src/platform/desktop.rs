@@ -75,6 +75,8 @@ pub fn parse_cli(args: Vec<OsString>) -> DesktopArgs {
 struct GalleryState {
     generation: u64,
     scanning: bool,
+    /// Token of the running scan, for the done event of a cancelled one.
+    token: u64,
     cache_owned: bool,
     next_id: u64,
     files: BTreeMap<u64, PathBuf>,
@@ -264,6 +266,7 @@ fn run_scan(
     thumbs: &Path,
     state: &Mutex<GalleryState>,
     generation: u64,
+    token: u64,
     post: &mut dyn FnMut(PlatformEvent),
 ) -> io::Result<()> {
     let paths = list_gallery(dir)?;
@@ -271,7 +274,10 @@ fn run_scan(
         let mut current = state_lock(state);
         if current.generation != generation {
             drop(current);
-            post(PlatformEvent::GalleryScanDone { complete: false });
+            post(PlatformEvent::GalleryScanDone {
+                token,
+                complete: false,
+            });
             return Ok(());
         }
         current.update_files(paths);
@@ -313,7 +319,7 @@ fn run_scan(
         }
     }
     let complete = state_lock(state).generation == generation;
-    post(PlatformEvent::GalleryScanDone { complete });
+    post(PlatformEvent::GalleryScanDone { token, complete });
     Ok(())
 }
 
@@ -394,9 +400,12 @@ impl Platform for DesktopPlatform {
         log::info!("the desktop gallery has no system permission settings");
     }
 
-    fn scan_gallery(&self, _with_location: bool, _window: ScanWindow) {
+    fn scan_gallery(&self, token: u64, _with_location: bool, _window: ScanWindow) {
         let Some(dir) = self.gallery.clone() else {
-            post_event(PlatformEvent::GalleryScanDone { complete: false });
+            post_event(PlatformEvent::GalleryScanDone {
+                token,
+                complete: false,
+            });
             return;
         };
         let thumbs = self.thumbs.clone();
@@ -405,6 +414,7 @@ impl Platform for DesktopPlatform {
             let mut current = state_lock(&state);
             current.generation += 1;
             current.scanning = true;
+            current.token = token;
             current.generation
         };
         let spawn = std::thread::Builder::new()
@@ -419,20 +429,29 @@ impl Platform for DesktopPlatform {
                         post_event(event);
                     }
                 };
-                if let Err(error) = run_scan(&dir, &thumbs, &state, generation, &mut post) {
+                if let Err(error) = run_scan(&dir, &thumbs, &state, generation, token, &mut post) {
                     log::error!("cannot scan the desktop gallery: {error}");
-                    post(PlatformEvent::GalleryScanDone { complete: false });
+                    post(PlatformEvent::GalleryScanDone {
+                        token,
+                        complete: false,
+                    });
                 }
             });
         if let Err(error) = spawn {
             state_lock(&self.gallery_state).scanning = false;
             log::error!("cannot start the desktop gallery scan: {error}");
-            post_event(PlatformEvent::GalleryScanDone { complete: false });
+            post_event(PlatformEvent::GalleryScanDone {
+                token,
+                complete: false,
+            });
         }
     }
 
-    fn read_locations(&self, _window: ScanWindow) {
-        post_event(PlatformEvent::GalleryScanDone { complete: true });
+    fn read_locations(&self, token: u64, _window: ScanWindow) {
+        post_event(PlatformEvent::GalleryScanDone {
+            token,
+            complete: true,
+        });
     }
 
     fn prepare_thumbnails(&self, ids: &[u64], _with_location: bool) {
@@ -480,7 +499,10 @@ impl Platform for DesktopPlatform {
         let mut current = state_lock(&self.gallery_state);
         current.generation += 1;
         if std::mem::take(&mut current.scanning) {
-            post_event(PlatformEvent::GalleryScanDone { complete: false });
+            post_event(PlatformEvent::GalleryScanDone {
+                token: current.token,
+                complete: false,
+            });
         }
         if current.cache_owned {
             match remove_thumbnail_dir(&self.thumbs) {
@@ -632,11 +654,14 @@ mod tests {
         let cache = root.join("cache");
         let state = Mutex::new(GalleryState::default());
         let mut events = Vec::new();
-        run_scan(&root, &cache, &state, 0, &mut |event| events.push(event))?;
+        run_scan(&root, &cache, &state, 0, 7, &mut |event| events.push(event))?;
         let [
             PlatformEvent::GalleryBatch(base),
             PlatformEvent::GalleryBatch(extra),
-            PlatformEvent::GalleryScanDone { complete: true },
+            PlatformEvent::GalleryScanDone {
+                token: 7,
+                complete: true,
+            },
         ] = events.as_slice()
         else {
             return Err("expected base, extra and done".into());
@@ -663,7 +688,7 @@ mod tests {
         let cache = root.join("cache");
         let state = Mutex::new(GalleryState::default());
         let mut events = Vec::new();
-        run_scan(&root, &cache, &state, 0, &mut |event| {
+        run_scan(&root, &cache, &state, 0, 7, &mut |event| {
             if matches!(event, PlatformEvent::GalleryBatch(_)) {
                 state.lock().unwrap_or_else(|e| e.into_inner()).generation += 1;
             }
@@ -673,7 +698,10 @@ mod tests {
             events.as_slice(),
             [
                 PlatformEvent::GalleryBatch(_),
-                PlatformEvent::GalleryScanDone { complete: false }
+                PlatformEvent::GalleryScanDone {
+                    token: 7,
+                    complete: false
+                }
             ]
         ));
         assert!(!cache.exists());

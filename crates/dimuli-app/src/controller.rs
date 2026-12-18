@@ -522,7 +522,16 @@ impl Controller {
                 self.schedule_analyze();
                 self.schedule_suggest();
             }
-            PlatformEvent::GalleryScanDone { complete } => {
+            PlatformEvent::GalleryScanDone { token, complete } => {
+                let current = {
+                    let gallery = &self.state.borrow().gallery;
+                    gallery.pending.is_some() && gallery.scan_token == token
+                };
+                if !current {
+                    // Done event of a cancelled or replaced pass: nothing to log or change.
+                    log::debug!("gallery: ignoring done of an outdated scan");
+                    return;
+                }
                 let elapsed = self
                     .gallery_started
                     .take()
@@ -538,7 +547,7 @@ impl Controller {
                 log::info!(
                     "gallery: scan done complete={complete} photos={photos} gps={gps} after {elapsed} ms"
                 );
-                self.update_gallery(|state| state.gallery_scan_done(complete));
+                self.update_gallery(|state| state.gallery_scan_done(token, complete));
             }
             PlatformEvent::BackPressed => self.back(true),
         }
@@ -584,17 +593,21 @@ impl Controller {
                 GalleryCommand::RequestPhotos => self.platform.request_gallery_access(),
                 GalleryCommand::RequestLocation => self.platform.request_location_access(),
                 GalleryCommand::OpenAppSettings => self.platform.open_app_settings(),
-                GalleryCommand::Scan { with_location } => {
+                GalleryCommand::Scan {
+                    token,
+                    with_location,
+                } => {
                     let started = Instant::now();
                     self.gallery_started.set(Some(started));
                     self.first_suggestions_started.set(Some(started));
                     self.first_preview_started.set(Some(started));
                     self.platform
-                        .scan_gallery(with_location, analysis_window(now_ms()));
+                        .scan_gallery(token, with_location, analysis_window(now_ms()));
                 }
-                GalleryCommand::ReadLocations => {
+                GalleryCommand::ReadLocations { token } => {
                     self.gallery_started.set(Some(Instant::now()));
-                    self.platform.read_locations(analysis_window(now_ms()));
+                    self.platform
+                        .read_locations(token, analysis_window(now_ms()));
                 }
                 GalleryCommand::PrepareThumbnails { ids } => {
                     let with_location = self.state.borrow().location_allowed();

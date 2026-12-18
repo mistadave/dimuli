@@ -33,6 +33,7 @@ Problem sie verlangt.
 | 6 | Hintergrundarbeit nur in **kurzlebigen Threads** mit eigenen Daten | Kein Shared State, kein Async-Runtime nötig |
 | 7 | Plattform hinter **einem Trait** + Ergebnis als `PlatformEvent` | Desktop zum Entwickeln, Android nur als dünne Hülle |
 | 8 | Keine Persistenz in v1 | Collage lebt nur während der Sitzung; spart Speicherformat und Migration |
+| 9 | **Genau drei Medien-Berechtigungen, nur auf Wunsch** (D-20): `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION`. Das Systemfenster kommt erst nach dem eigenen Erklärbildschirm, GPS wird erst nach einer zweiten Zustimmung gelesen. Keine `INTERNET`-Berechtigung | Auto-Collage braucht die Galerie; ohne Erlaubnis funktioniert alles andere weiter (Photo Picker, MediaStore). `check-apk.sh` prüft die genaue Menge |
 
 ## collage-core
 
@@ -48,7 +49,31 @@ Reine Rust-Logik ohne UI- oder Plattformabhängigkeit. Module:
 | `decode` | `decode_unoriented(path)` (Dekodieren mit Limits `DECODE_MAX_*`, liefert Bild + EXIF-Orientierung) und `decode_image(path)` (zusätzlich orientiert); geteilt von Export und App-Vorschau |
 | `render` | Export: `compose` (Bilder einzeln über `decode_unoriented` dekodieren, den `placements()`-Crop in gespeicherte Pixel zurückrechnen, ohne Kopie als View direkt auf Zellgröße verkleinern und erst die kleine Zelle orientieren – Spitzenspeicher ≈ dekodiertes Bild + Zelle; 16-Bit/Float/Graustufen+Alpha brauchen zusätzlich eine 8-Bit-RGBA-Kopie des sichtbaren Ausschnitts; Quellen mit Alpha werden premultipliziert skaliert, damit keine Farbsäume entstehen; Eckenradius per antialiasierter Abdeckungsmaske, Kantenrundung der Pixelrechtecke ohne Lücken) und `render` (JPEG-Kodierung); `ExportOptions { long_edge, jpeg_quality }` wird geklemmt (`1..=MAX_EXPORT_LONG_EDGE` = 6000, Qualität 1–100); Hintergrund mit Alpha wird über Weiß gemischt; jede Zelle wird vor dem Einblenden mit `apply_adjustments` gefiltert (Filterfunktion der Vorschau, `detail_px_for_crop` für den Klarheitsradius), der Hintergrund nie |
 | `filter` | `Adjustments` (9 Regler als `i8`, 0 = neutral; Verblassen 0–100, sonst −100–100), `FilterSlider` (Reihenfolge der Regler im Panel), 8 `Preset`s als reine Reglerwerte (`Preset::adjustments`, `Adjustments::scaled` für die Stärke), `FilterLuts` (aus den Reglern einmal berechnet), `apply_adjustments` (Ton-LUT für Helligkeit/Kontrast/Lichter/Schatten, Sättigung, Weißabgleich und Verblassen als LUT, Klarheit als Luma-Unschärfemaske mit bildrelativem Radius; neutrale Regler lassen alle Pixel unberührt), `detail_px_for_crop` |
+| `suggest` | Auto-Collage: aus Foto-Metadaten (`PhotoInfo`) Vorschläge bilden, siehe unten |
 | `error` | `CoreError` (`thiserror`) |
+
+### Auto-Collage (`suggest`)
+
+`suggest(photos, today, params) -> Vec<Suggestion>` ist reine Logik ohne Uhr und ohne Zufall: gleiche Galerie und gleicher Tag ergeben
+dieselben Vorschläge. Eingabe ist je Foto ein `PhotoInfo` (Zeit in UTC samt Zeitzonen-Abstand, Größe, Favorit, Album, optional GPS, Höhe, Frontkamera,
+Gesichter, Farbwerte), Ausgabe je Vorschlag `Suggestion { criterion, title, photos, group_size, score, newest_utc_ms }`. `title` ist ein
+`SuggestionTitle` ohne Text; die deutschen Titel entstehen in `texts.rs`. Alle Schwellen stehen in `SuggestParams`, `hidden` blendet Kriterien aus.
+
+| Untermodul | Kriterien bzw. Aufgabe |
+|---|---|
+| `date`, `geo`, `color` | Datum ohne Crate, Haversine, Gitter-Cluster, Sonnenhöhe, `color_stats` |
+| `time` | K1 Gleicher Tag, K2 Ereignis, K4 An diesem Tag, K7 Wochenende, K8 Monat/Jahreszeit/Jahr, K16 Ausrichtung |
+| `place` | K3 Gleicher Ort, K5 Reise, K6 Immer wieder hier, K10 In den Bergen, K11 Abendstimmung (alle brauchen GPS) |
+| `holiday`, `library` | K9 Schweizer Feiertage (D-27); K12 Favoriten, K13 Alben |
+| `analysis` | K14 Selfies, K15 Farbthema/Schwarzweiss, K17 Gruppenfotos und farbige Momente |
+| `select` | gemeinsame Regeln: Serien zusammenfassen, 3–9 Fotos wählen, Score, Doppelte entfernen, `pick_for_start` |
+
+- **Anzahl:** 3–9 Fotos, stabil aus Kriterium und neuestem Foto abgeleitet (`target_size`). Selfies werden stattdessen in mehrere
+  überschneidungsfreie Vorschläge geteilt, die unverändert übernommen werden (`Group.whole`).
+- **Doppelte:** verglichen wird die volle Auswahl (9), nicht die gekürzte.
+- **„Farbige Momente“** (K17) ist bewusst neutral: Der `FaceDetector` übersieht auf vielen Gruppenfotos die Gesichter, „Landschaft“ wäre oft
+  falsch. Bessere Erkennung: Meilenstein 15.
+- `render_preview(collage, sources, long_edge)` (Modul `render`) rendert die Mini-Vorschau mit derselben `compose`-Funktion wie der Export.
 
 ### Datenmodell
 
@@ -121,12 +146,14 @@ pub fn apply_adjustments(rgba: &mut [u8], width: u32, height: u32, luts: &Filter
 | `view.rs` | Reine Umrechnung Collage-Einheiten ↔ Pixel (1.0 = Canvas-Breite in px), `source-clip-*`, Trennlinien-Touchflächen (≥ 48 px), Wheel-Zoom; `fit_canvas` (größte Canvas mit Collage-Format in der verfügbaren Fläche, ungültige Werte ergeben 0); Gesten-Schnellpfad (bei geänderter Meldung oder anderem Bildschirm voller Refresh); `Models::snapshot/apply` schreibt `CellView`/`DividerView`/`TemplateView` und die Filter-Models (`FilterSliderView` der 9 Regler, Preset-Namen und -Vorschaubilder) in die Slint-Models (nur geänderte Zeilen); `selection_images` liefert die ungefilterten Vorschauen der erhaltenen Auswahl (Modell der Übersicht auf dem Start, ein Eintrag je Zelle) und `can_add_images` sperrt „Bilder hinzufügen“ bei 36 Bildern; `cell_views` nimmt je Feld das gefilterte Vorschaubild, bei gehaltenem „Vorher“ (`comparing`) oder ohne aktiven Filter das ungefilterte |
 | `licenses.rs` | Lizenzhinweise der Info-Seite: bettet `licenses/rust-crates.txt` (generiert) und `licenses/other-components.txt` (von Hand) per `include_str!` ein und parst sie (`parse`, panikfrei) zu `LicenseEntry { name, packages, text }`; `Models::ensure_licenses` (view.rs) setzt sie lazy als Modell an `Backend.licenses`, sobald der Info-Bildschirm geöffnet wird (`on_about_requested` in controller.rs); `Models::attach` setzt nur Version (`CARGO_PKG_VERSION`) und Lizenz-ID |
 | `settings.rs` | `AppSettings` (Standardwerte des Benutzers, `Default` = Werkseinstellung): Format, Abstand, Rand, Ecken, Hintergrund (Preset-Index oder eigene Farbe), Export-Langkante (`EXPORT_SIZE_PRESETS` 2000/3000/4000/6000 px) und JPEG-Qualität (`JPEG_QUALITY_PRESETS` 75/85/95 plus „Eigene“ 25–100 in 1er-Schritten, `set_jpeg_quality`); Setter liefern „geändert“ (= Speichern nötig); `to_text`/`parse` (tolerant, nie Fehler); `load`/`save` (atomar: Temp-Datei + `rename`); Details siehe „Einstellungen“ unten |
+| `gallery.rs` | Auto-Collage-Zustand `GalleryState` (Zugriff, Fotos, Vorschläge, Start-Auswahl, Vorschauen, Scan- und Job-Merker), Einwilligungsmodell (`GalleryConsent`, `classify_access`), `GalleryCommand`s für die Plattform und die reinen Job-Funktionen `run_suggest`, `run_analyze`, `run_preview`. Die Übergänge stehen in `state.rs` (`gallery_*`, `begin_*`/`finish_*`), die Threads startet `controller.rs` |
 | `texts.rs` | Vom Rust-Code erzeugte deutsche Meldungen (Texte der `.slint`-Dateien: `ui/texts.slint`) |
 | `ui/` | `app.slint` (Einstieg), `backend.slint` (`global Backend`: alle Properties/Callbacks zwischen UI und Rust), `theme.slint`, `texts.slint`, `types.slint` (Structs), je eine Komponente pro Datei |
 | `platform/mod.rs` | `trait Platform`, `enum PlatformEvent`, `post_event()` |
 | `platform/desktop.rs` | `DesktopPlatform` |
 | `platform/android.rs` | `android_main` (`#[unsafe(no_mangle)]`, ruft `run` mit `AndroidPlatform`), `AndroidPlatform` (JNI-Aufrufe in `MainActivity`), JNI-Natives per `native_method!` + `RegisterNatives`; einzige Datei mit `unsafe` |
-| `platform/native_events.rs` | Reine Abbildung der Kotlin-Ergebnisse auf `PlatformEvent`s, auf dem Host getestet |
+| `platform/native_events.rs` | Reine Abbildung der Kotlin-Ergebnisse auf `PlatformEvent`s, auf dem Host getestet; dekodiert auch die Galerie-Pakete (Form, Grenzen und Wertebereiche geprüft, ungültige Zeilen werden übersprungen) |
+| `GalleryScanner.kt` (Android) | Liest die Galerie: zuerst alle MediaStore-Zeilen, dann EXIF, Vorschaubild und Gesichter; siehe „Auto-Collage“ unter Abläufe |
 
 ### Plattform-Schnittstelle
 
@@ -142,6 +169,18 @@ pub trait Platform {
     fn data_dir(&self) -> Option<PathBuf>;             // beschreibbares Verzeichnis für die Einstellungen
     fn forget_images(&self, paths: Vec<PathBuf>);      // vergisst nicht mehr genutzte Bildkopien (Android: Cache-Kopien löschen, Desktop: nichts)
     fn close_app(&self);                               // Zurück auf dem Startbildschirm beendet die App
+
+    // Auto-Collage
+    fn gallery_access(&self) -> AccessFacts;           // Systemtatsachen, synchron
+    fn request_gallery_access(&self);                  // Systemfenster → GalleryAccessChanged
+    fn request_location_access(&self);                 // ACCESS_MEDIA_LOCATION → GalleryAccessChanged
+    fn open_app_settings(&self);
+    fn scan_gallery(&self, token: u64, with_location: bool, window: ScanWindow); // → GalleryBatch …, GalleryScanDone
+    fn read_locations(&self, token: u64, window: ScanWindow);  // nur GPS nachlesen → GalleryBatch …, GalleryScanDone
+    fn prepare_thumbnails(&self, ids: &[u64], with_location: bool); // einzelne Fotos vorziehen → GalleryBatch
+    fn open_photos(&self, ids: &[u64]);                // Vorschlag öffnen → ImagesPicked
+    fn cancel_gallery_scan(&self);                     // stoppt und löscht die Vorschaubilder im Cache
+    fn local_utc_offset_min(&self) -> i16;
 }
 
 pub enum PlatformEvent {
@@ -149,9 +188,17 @@ pub enum PlatformEvent {
     PickFailed(String),                                // Meldung für den Benutzer (z. B. Desktop ohne Argumente)
     Saved(Result<(), String>),
     Shared(Result<(), String>),
+    GalleryAccessChanged(AccessFacts),
+    GalleryBatch(GalleryBatch),                        // Grunddaten, Analyse oder Orte
+    GalleryScanDone { token: u64, complete: bool },    // genau eines je Lauf, auch bei Abbruch
     BackPressed,
 }
 ```
+
+`AccessFacts` sind reine Systemtatsachen (Bilder erlaubt, Teilzugriff, Begründung nötig, Ort erlaubt); ob das „erlaubt“, „teilweise“, „abgelehnt“ oder
+„dauerhaft abgelehnt“ bedeutet, entscheidet Rust (`classify_access`). Kotlin speichert dazu nichts. `open_photos` beantwortet die Plattform mit demselben
+`ImagesPicked` wie der Photo Picker; `prepare_thumbnails` meldet nie ein `GalleryScanDone`. Auf dem Desktop liest `--gallery <ordner>` JPEG/PNG aus
+einem Ordner (Zeit = Dateidatum, kein GPS, keine Gesichter).
 
 Safe-Area-Insets (Systemleisten, Display-Ausschnitt) liefert Slint selbst als `Window.safe-area-insets`; `ui/app.slint` rückt den Inhalt
 damit ein (Desktop: 0), die Plattform meldet keine Insets.
@@ -198,6 +245,14 @@ bewusst hingenommen, D-07): dort funktionieren Pinch-Zoom und das Ablegen beim T
 
 ### Bildschirme
 
+0. **Auto-Collage** (eigene Bildschirme und Teile):
+   - **Start-Abschnitt „Vorschläge“:** bis zu 3 Karten (`suggestion-card.slint`, höchstens eine je Kriterium) und „Mehr Vorschläge“; Platzhalter während der
+     Analyse, bei Teilzugriff „Auswahl ändern“, ohne Erlaubnis die Einwilligungskarte. Alle Karten sind gleich groß (`Theme.suggestion-card-width`).
+   - **Erklärbildschirm (`Screen::Explain`):** für Fotozugriff (normal, mit Begründung, dauerhaft abgelehnt) und für Ortsdaten; Zurück = „Nicht jetzt“.
+   - **Katalog (`Screen::Catalog`)** mit allen Kriterien, leere ausgegraut mit Grund, und **Kriterien-Raster (`Screen::CatalogCriterion`)**, neueste zuerst.
+     Zurück: Raster → Katalog → Start.
+   - **Einstellungen:** „Vorschläge anzeigen“, „Ortsdaten nutzen“, „App-Berechtigungen öffnen“. Die Einwilligungen stehen in `settings.txt`
+     (`suggestions`, `gallery_location`, `gallery_asked`); „Zurücksetzen“ behält sie.
 1. **Start:** Button „Bilder wählen“ und oben rechts ein Zahnrad (aus Formen gezeichnet, `gear-button.slint`; 48 px Touch-Ziel). Bei erhaltener Auswahl zeigt der Start stattdessen die Übersicht (`selection-grid.slint`, D-11): Vorschaubilder mit Entfernen-Knopf (48 px), „Bilder hinzufügen“ (Picker für die freien Plätze, danach Editor), „Collage bearbeiten“ und „Neue Collage“ (Rückfrage, verwirft alles). Die Rückfrage-Dialoge stapeln sich ohne Bindungsschleife; Zurück schließt zuerst den obersten.
 2. **Einstellungen (`Screen::Settings`):** feste Leiste (`back-bar.slint`: „‹ Zurück“, Titel), darunter eine `ScrollView`:
    „Standard für neue Collagen“ (Format, Abstand/Rand/Ecken, Hintergrund), „Export“ (Größe, Qualität), Zurücksetzen
@@ -242,6 +297,22 @@ Die Signatur kommt aus `android/keystore.properties` (git-ignoriert, Vorlage `ke
 **Bilder wählen:** Start → `AppState::begin_picking` zeigt sofort den Ladezustand (eine zweite Auswahl ist gesperrt; Abbrechen
 oder ein Fehler beenden ihn, D-08) → `platform.pick_images(remaining_slots)` → `ImagesPicked { paths, failed }` → Hintergrund-Thread liest
 Bildgröße + erzeugt Vorschaubild → Controller erstellt `Collage` mit erster passender Vorlage → Editor.
+
+**Auto-Collage:**
+
+1. **Einwilligung:** „Erlauben“ → Erklärbildschirm → nur „Weiter“ ruft `request_gallery_access` → `GalleryAccessChanged`. Danach erscheint einmal der
+   Erklärbildschirm für Ortsdaten. `ACCESS_MEDIA_LOCATION` zeigt auf API 33, 36 und 37 kein eigenes Systemfenster, der Erklärbildschirm ist also die
+   einzige Frage. Kotlin liest GPS (`setRequireOriginal`) nur mit Zustimmung **und** Systemrecht; Rust verwirft GPS beim Übernehmen zusätzlich ohne Zustimmung.
+2. **Scan:** `scan_gallery` → Stufe 1 liefert alle MediaStore-Zeilen in Paketen, Stufe 2 mit 4 Workern EXIF, 256-px-Vorschaubild (`cacheDir/suggest`)
+   und Gesichter (auf 512 px) für die neuesten Fotos → `GalleryBatch` … → `GalleryScanDone`. Jeder Lauf trägt ein Token; ein `GalleryScanDone` mit altem
+   Token wird ignoriert. `onStop` bricht den Scan ab. Entzug der Erlaubnis oder „Vorschläge anzeigen“ aus leert Zustand und Cache.
+3. **Vorschlagen:** Jedes Paket markiert die Daten; höchstens alle 300 ms läuft `suggest()` im Thread `suggest` auf einer Momentaufnahme. Der Thread `analyze`
+   berechnet Farbwerte aus den Vorschaubildern (64 je Job).
+4. **Vorschau:** Thread `preview` rendert je einen Vorschlag, sichtbare zuerst. Je Art läuft höchstens ein Job; Sequenznummern verwerfen veraltete Ergebnisse
+   (z. B. nach „Ortsdaten“ aus).
+5. **Öffnen:** `open_suggestion` → bei vorhandener Collage zuerst „Neue Collage“ → `open_photos(ids)` → `ImagesPicked` → weiter wie „Bilder wählen“.
+
+Logs enthalten nur Anzahlen und Zeiten, nie Orte, IDs, Datei- oder Albumnamen.
 
 **Bearbeiten (synchron, UI-Thread):** Geste in Slint → Callback → `collage.drag_divider/pan/zoom/swap` →
 `view::update(...)` → Slint zeichnet neu. Keine Threads, keine Kopien der Bilder.
@@ -354,6 +425,12 @@ nie durch geänderte Einstellungen; Änderungen sind während `busy` gesperrt.
 | `MIN_CELL_SIZE` | 0.05 | Feld wird beim Ziehen nicht schmaler als 5 % der Collage-Breite; in 16:9 mit vielen Bildern und maximalem Stil können Felder schon darunter starten, ihre Trennlinien bleiben dann stehen |
 | `MAX_SPACING` / `MAX_PADDING` / `MAX_CORNER_RADIUS` | 0.05 / 0.1 / 0.1 | Grenzen des gespeicherten Stils (Schieberegler); wirksam wird der Stil über `effective_style` |
 | `MAX_ZOOM` | 5.0 | Sinnvolle Obergrenze für Pinch-Zoom |
+| `ANALYSIS_DAYS` / `ANALYSIS_MAX_PHOTOS` | 730 Tage / 3000 | Fenster der teuren Analyse (EXIF, GPS, Gesichter, Farben; D-25); ältere Fotos haben nur MediaStore-Daten |
+| `MAX_GALLERY_PHOTOS` | 100 000 | Obergrenze der Fotos im Zustand |
+| `SUGGEST_DEBOUNCE_MS` | 300 ms | Vorschläge höchstens so oft neu berechnen |
+| `PREVIEW_LONG_EDGE` / `MAX_PREVIEWS` | 360 px / 60 | Mini-Vorschauen im Speicher; sichtbare werden nie verdrängt |
+| `ANALYZE_BATCH` | 64 | Vorschaubilder je Farb-Job |
+| `MAX_BATCH_ROWS` | 1000 | Größte Zeilenzahl eines JNI-Pakets |
 | Export-Format | JPEG, Qualität 95 (einstellbar: Niedrig 75, Normal 85, Hoch 95 oder eigener Wert 25–100), Langkante 3000 px (einstellbar 2000–6000) | Galerie- und Teilen-kompatibel |
 
 Überschreitet ein Bild eine der `DECODE_*`-Grenzen, sieht der Benutzer die Meldung „zu groß“ (nicht „unlesbar“).
@@ -362,6 +439,10 @@ Speicher mit Filter: Mit aktivem Filter hält jedes Bild die ungefilterte Quelle
 Im Emulator (09-09, echte 12-MP-Fotos) lag `VmHWM` mit 9 Fotos und „Dramatisch“ bei 615 MB, mit 36 Fotos und „Lebendig“ samt Ziehen bei 587 MB (Phase 8 ohne Filter: 486 MB bei 25 Fotos), also etwa +100 bis +115 MB.
 Beim Hinzufügen schrumpft das Vorschaubudget mit: `LoadRequest.reload` dekodiert zu große behaltene Vorschauen neu auf `preview_max_edge(neu)` (`replace_preview`; schlägt das fehl, bleibt die alte). Im Emulator (10-10, 9 + 27 Fotos mit „Warm“) lag `VmHWM` bei 649 296 kB.
 Der Filter konvergierte in 2,4 s (9 Fotos) bzw. 3,4 s (36 Fotos); der Export von 36 Fotos dauerte etwa 40 s.
+
+Auto-Collage im Emulator (API 36, 3000 Fotos, 10.1-22/23): erste Vorschläge nach 1,2–1,4 s (Ziel < 2 s), `VmHWM` etwa 270 MB (Ziel < 400 MB), kein ANR.
+Der volle Scan dauert 29–35 s und verfehlt das Ziel von 30 s knapp; der Besitzer hat das am 18.12.2026 akzeptiert (Gesichtserkennung auf 512 px statt 256 px).
+Auf dem OnePlus mit 9347 Fotos (959 analysiert) sind es 9,7 s. Messung: `android/scripts/measure-gallery.sh`.
 
 ## Bewusst nicht in v1
 

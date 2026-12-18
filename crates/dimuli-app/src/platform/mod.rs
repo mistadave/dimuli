@@ -122,10 +122,12 @@ pub trait Platform {
     fn request_location_access(&self);
     /// Opens the OS app settings and returns at once.
     fn open_app_settings(&self);
-    /// Starts a gallery scan. Answers with gallery batches and [`PlatformEvent::GalleryScanDone`].
-    fn scan_gallery(&self, with_location: bool, window: ScanWindow);
-    /// Starts a location-only pass. Answers with location batches and [`PlatformEvent::GalleryScanDone`].
-    fn read_locations(&self, window: ScanWindow);
+    /// Starts a gallery scan. Answers with gallery batches and one [`PlatformEvent::GalleryScanDone`]
+    /// carrying `token`, also when the scan is cancelled or replaced.
+    fn scan_gallery(&self, token: u64, with_location: bool, window: ScanWindow);
+    /// Starts a location-only pass. Answers with location batches and one [`PlatformEvent::GalleryScanDone`]
+    /// carrying `token`.
+    fn read_locations(&self, token: u64, window: ScanWindow);
     /// Requests priority analysis. Answers with an extra gallery batch when available and never with
     /// [`PlatformEvent::GalleryScanDone`]: that event ends the running scan pass, not this request.
     fn prepare_thumbnails(&self, ids: &[u64], with_location: bool);
@@ -156,8 +158,9 @@ pub enum PlatformEvent {
     GalleryAccessChanged(AccessFacts),
     /// New gallery metadata is available.
     GalleryBatch(GalleryBatch),
-    /// The gallery pass finished. An interrupted or failed pass reports false.
-    GalleryScanDone { complete: bool },
+    /// The gallery pass started with `token` finished. An interrupted or failed pass reports false. The
+    /// app ignores the event unless `token` belongs to the pass it is waiting for.
+    GalleryScanDone { token: u64, complete: bool },
 }
 
 /// Delivers `event` to the controller in the UI thread. May be called from any thread.
