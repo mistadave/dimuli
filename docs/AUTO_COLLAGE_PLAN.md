@@ -110,10 +110,10 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
    `LensModel`/`LensMake`. GPS-Breite/-Länge und `GPSAltitude` nur mit Ortsdaten-Zustimmung (siehe oben), dann über
    `MediaStore.setRequireOriginal(uri)`. Wird die Zustimmung nachträglich erteilt, liest ein zweiter Durchlauf nur
    die GPS-Tags nach.
-4. Vorschaubild mit `ContentResolver.loadThumbnail(uri, 256×256)` → `cacheDir/suggest/t-<id>.jpg`. Das Verzeichnis
+4. Vorschaubild mit `ContentResolver.loadThumbnail(uri, 512×512)` einmal dekodiert, daraus das 256er-Vorschaubild → `cacheDir/suggest/t-<id>.jpg`. Das Verzeichnis
    wird beim Start geleert, so wie `picked/`.
-5. Gesichter zählen mit `android.media.FaceDetector` auf dem Vorschaubild (RGB_565, gerade Breite, höchstens 10
-   Gesichter); dazu die Fläche des größten Gesichts relativ zur Bildfläche.
+5. Gesichter zählen mit `android.media.FaceDetector` auf dem 512er-Bild (kleine Gesichter gehen bei 256 px verloren; RGB_565, gerade Breite, höchstens 10
+   Gesichter); dazu die Fläche des größten Gesichts relativ zur Bildfläche (Augenabstand in Pixeln des 256er-Vorschaubilds umgerechnet, damit die Fläche gleich bleibt).
 6. Ergebnisse gehen **in Paketen** (z. B. je 200 Bilder) per JNI an Rust: zuerst alle MediaStore-Daten, dann EXIF und
    Gesichter. So erscheinen zeitbasierte Vorschläge sofort und GPS- bzw. bildbasierte danach.
 
@@ -140,7 +140,7 @@ pub struct PhotoInfo {
 pub struct Suggestion {
     pub criterion: Criterion,       // K1..K17
     pub title: SuggestionTitle,     // Daten für den Titel; Text baut dimuli-app (texts.rs)
-    pub photos: Vec<u64>,           // ausgewählte Bilder, 4..=9 (Standard), höchstens MAX_IMAGES
+    pub photos: Vec<u64>,           // ausgewählte Bilder, 3..=9 (Standard, je Vorschlag stabil variiert), höchstens MAX_IMAGES
     pub group_size: usize,          // wie viele Bilder die Gruppe insgesamt hat
     pub score: f32,
 }
@@ -173,10 +173,10 @@ und Feinschliff sie ändern können.
 | K11 | **Abendstimmung** | Sonnenhöhe zwischen −4° und +6° (goldene/blaue Stunde), über alle Zeiten gesammelt, ≥ 4 Bilder | GPS + Zeit | „Abendstimmung“ |
 | K12 | **Favoriten** | `IS_FAVORITE`, die neuesten zuerst, ≥ 4 Bilder | MediaStore | „Deine Favoriten“ |
 | K13 | **Album/Ordner** | Je Bucket außer Kamera/DCIM und Screenshots, die neuesten Bilder, ≥ 4 Bilder | MediaStore | „WhatsApp Images“ (Bucket-Name) |
-| K14 | **Selfies** | Frontkamera laut `LensModel` **oder** genau 1 Gesicht mit > 8 % der Bildfläche; ≥ 4 Bilder | EXIF / Gesichter | „Selfies“ |
-| K15 | **Farbthema / Schwarzweiss** | `color_stats` auf dem Vorschaubild. Schwarzweiss bei mittlerer Sättigung < 0,05. Farbthema, wenn ein Farbton-Bereich (12 Bereiche, HSV) > 40 % der gesättigten Pixel hat (Sättigung > 0,25). Gruppe je Bereich, ≥ 6 Bilder | Vorschaubild | „Blautöne“, „Schwarzweiss“ |
+| K14 | **Selfies** | Frontkamera laut `LensModel` **oder** genau 1 Gesicht mit > 12 % der Bildfläche; ≥ 4 Selfies insgesamt. Die Selfies werden nach Zeit sortiert, vom ältesten Bild an in aufeinanderfolgende, überschneidungsfreie Gruppen zu 3–9 Bildern geteilt (Grösse stabil variiert wie bei der Auswahl); ein Rest unter 3 wird durch eine kleinere vorletzte Gruppe aufgefangen. Jede Gruppe wird ganz gezeigt (keine Kürzung, keine Ausrichtungsvorgabe); mehrere Vorschläge je Kriterium, auf dem Start nur einer | EXIF / Gesichter | „Selfies · Juli 2026“, „Selfies · Mai–Juli 2026“, „Selfies · Dezember 2025 – Januar 2026“ |
+| K15 | **Farbthema / Schwarzweiss** | `color_stats` auf dem Vorschaubild. Schwarzweiss bei mittlerer Sättigung < 0,05. Farbthema, wenn ein Farbton-Bereich (12 Bereiche, HSV) > 40 % der gesättigten Pixel hat (Sättigung > 0,25) **und** er mindestens 30 % des ganzen Bildes abdeckt (Anteil an den gesättigten Pixeln × Anteil gesättigter Pixel; sonst zählt eine weisse Zeichnung mit blauen Strichen als „blau“). Gruppe je Bereich, ≥ 6 Bilder | Vorschaubild | „Blautöne“, „Schwarzweiss“ |
 | K16 | **Gleiche Ausrichtung** | (a) Regel bei der Auswahl: Innerhalb jeder Gruppe wird eine einheitliche Ausrichtung bevorzugt. (b) Eigener Vorschlag: Hat eine K1/K2-Gruppe mit ≥ 8 Bildern ≥ 4 Hoch- bzw. Querformate, gibt es eine Variante nur damit (Seitenverhältnis-Toleranz ±10 % für quadratisch) | Größe | „Hochformat · 12. Juli“ |
-| K17 | **Gruppenfotos / Landschaften** | Gruppenfoto bei ≥ 3 Gesichtern; Landschaft bei 0 Gesichtern, Querformat und Farbsättigung > 0,15 (schwach, wird getestet). Je ≥ 4 Bilder, nach Zeitraum gruppiert | Gesichter | „Gruppenfotos“, „Landschaften“ |
+| K17 | **Gruppenfotos / Farbige Momente** | Gruppenfoto bei ≥ 3 Gesichtern; „Farbiger Moment“ bei 0 gefundenen Gesichtern, Querformat und Farbsättigung > 0,15 (schwach, wird getestet). Der Titel ist bewusst neutral, weil die Gesichtserkennung unzuverlässig ist: Gruppenfotos ohne erkanntes Gesicht und Reifen o. ä. landen sonst unter „Landschaften“. Je ≥ 4 Bilder, nach Zeitraum gruppiert | Gesichter | „Gruppenfotos“, „Farbige Momente“ |
 
 **„Zuhause“** ist der K3-Ort mit den meisten verschiedenen Tagen im Analysefenster, wenn er an ≥ 20 % der Tage mit
 Bildern vorkommt. Ohne GPS-Daten gibt es kein Zuhause, und K5 entfällt.
@@ -187,10 +187,14 @@ Bildern vorkommt. Ohne GPS-Daten gibt es kein Zuhause, und K5 entfällt.
 
 - **Serien zusammenfassen:** Bilder < 3 s auseinander bilden eine Serie. Daraus wird ein Bild gewählt: Favorit
   vor mittlerem Bild.
-- **Auswahl:** Aus der Gruppe werden 4–9 Bilder gewählt (bei Monat und Jahr bis 12): Favoriten zuerst, dann über
-  die Zeit verteilt (gleich lange Abschnitte, je einer pro Bild), einheitliche Ausrichtung bevorzugt (K16a).
-  „Bilder hinzufügen“ im Editor bleibt für mehr.
-- **Doppelte entfernen:** Überschneiden sich die Bilder zweier Vorschläge zu > 60 % (Jaccard), bleibt der mit dem
+- **Auswahl:** Aus der Gruppe werden 3–9 Bilder gewählt (auch bei Monat, Jahreszeit und Jahr höchstens 9). Die Anzahl
+  ist je Vorschlag verschieden und stabil: Sie ergibt sich aus einer kleinen ganzzahligen Mischung von Kriterium und
+  ID des neuesten Bildes der Gruppe (kein Zufall, unabhängig von „heute“), nie mehr als die Gruppe hat. Die
+  Mindestgrössen der Gruppen (K1: 4, K2: 5, …) bleiben. Favoriten zuerst, dann über die Zeit verteilt (gleich lange
+  Abschnitte, je einer pro Bild), einheitliche Ausrichtung bevorzugt (K16a), aber nur, wenn sie die gewählte Anzahl
+  füllt (mindestens 4 Bilder). „Bilder hinzufügen“ im Editor bleibt für mehr.
+- **Doppelte entfernen:** Überschneiden sich die Bilder zweier Vorschläge zu > 60 % (Jaccard, verglichen wird die
+  volle Auswahl von 9 Bildern, nicht die gekürzte Anzahl), bleibt der mit dem
   höheren Score.
 - **Score:** Aktualität (exponentieller Abfall, Halbwertszeit 30 Tage), Bonus für „heute“ (K4, Feiertag gerade
   vorbei), Favoritenanteil, Gruppengröße (gedeckelt). Auf dem Start erscheinen die **2–3 besten**, aus höchstens

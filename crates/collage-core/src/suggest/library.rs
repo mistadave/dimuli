@@ -19,8 +19,8 @@ pub(crate) fn groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Ve
             criterion: Criterion::Favorites,
             title: SuggestionTitle::Favorites,
             photos: favourites,
-            long: false,
             bonus: false,
+            whole: false,
         });
     }
 
@@ -41,8 +41,8 @@ pub(crate) fn groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Ve
                 criterion: Criterion::Album,
                 title: SuggestionTitle::Album { name },
                 photos,
-                long: false,
                 bonus: false,
+                whole: false,
             });
         }
     }
@@ -84,10 +84,14 @@ mod tests {
             })
             .collect();
         let suggestions = only(&photos, Criterion::Favorites);
-        assert_eq!(
-            suggestions.first().map(|s| s.photos.clone()),
-            Some((3..12).collect())
-        );
+        // Only the nine newest are candidates; the endpoints are always kept, the size varies.
+        let selected = suggestions
+            .first()
+            .map(|s| s.photos.clone())
+            .unwrap_or_default();
+        assert!((3..=9).contains(&selected.len()));
+        assert_eq!(selected.first(), Some(&3));
+        assert_eq!(selected.last(), Some(&11));
     }
 
     #[test]

@@ -17,39 +17,88 @@ pub(crate) fn collapse_bursts<'a>(photos: &[&'a PhotoInfo], gap_ms: i64) -> Vec<
         .collect()
 }
 
-pub(crate) fn finish(group: &Group<'_>, today: Date, params: &SuggestParams) -> Option<Suggestion> {
+/// A finished suggestion plus the largest selection of its group, which only duplicate detection uses.
+pub(crate) struct Finished {
+    pub(crate) suggestion: Suggestion,
+    /// Ids of the full-size selection (`max_select`), so that varied suggestion sizes do not
+    /// hide that two suggestions show the same photos.
+    pub(crate) full: Vec<u64>,
+}
+
+/// Smallest majority orientation that is worth restricting a selection to, whatever the size.
+const MIN_UNIFORM_ORIENTATION: usize = 4;
+
+pub(crate) fn finish(group: &Group<'_>, today: Date, params: &SuggestParams) -> Option<Finished> {
     let newest = group.photos.last()?;
-    let max = if group.long {
-        params.max_select_long
-    } else {
-        params.max_select
-    };
-    let max = max.min(crate::MAX_IMAGES);
+    let max = params.max_select.min(crate::MAX_IMAGES);
     // Anniversary suggestions have their own, lower minimum.
     let min = match group.criterion {
         super::Criterion::OnThisDay => params.min_select.min(params.on_this_day_min),
         _ => params.min_select,
     }
     .max(1);
-    if group.photos.len().min(max) < min {
+    if group.photos.len().min(max) < min || (group.whole && group.photos.len() > max) {
         return None;
     }
 
-    let candidates = orientation_candidates(&group.photos, params.square_tolerance, min);
+    let (selected, full) = if group.whole {
+        // The group already is the selection (a chunk of selfies): nothing is trimmed or reordered.
+        (group.photos.clone(), group.photos.clone())
+    } else {
+        let target = target_size(group.criterion, newest.id, min.min(max), max);
+        (
+            select(&group.photos, target, params),
+            select(&group.photos, max, params),
+        )
+    };
+
+    Some(Finished {
+        suggestion: Suggestion {
+            criterion: group.criterion,
+            title: group.title.clone(),
+            photos: selected.into_iter().map(|photo| photo.id).collect(),
+            group_size: group.photos.len(),
+            score: score(group, newest, today, params),
+            newest_utc_ms: newest.taken_utc_ms,
+        },
+        full: full.into_iter().map(|photo| photo.id).collect(),
+    })
+}
+
+/// Picks the suggestion size in `min..=max` from stable group data only (no clock, no randomness),
+/// so that the same gallery always yields the same sizes, evenly spread over the range.
+pub(crate) fn target_size(
+    criterion: super::Criterion,
+    newest_id: u64,
+    min: usize,
+    max: usize,
+) -> usize {
+    // SplitMix64 finaliser: a small integer mix with good avalanche behaviour.
+    let mut mix =
+        newest_id.wrapping_add(u64::from(criterion.number()).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    mix = (mix ^ (mix >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mix = (mix ^ (mix >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    mix ^= mix >> 31;
+    let span = (max.saturating_sub(min) as u64).saturating_add(1);
+    min.saturating_add((mix % span) as usize).min(max)
+}
+
+/// Selects up to `count` photos: favourites first, the rest spread over time, preferring one orientation.
+fn select<'a>(
+    photos: &[&'a PhotoInfo],
+    count: usize,
+    params: &SuggestParams,
+) -> Vec<&'a PhotoInfo> {
+    let count = count.min(photos.len());
+    // A one-orientation selection must be able to fill `count`, so the preference never shrinks it.
+    let uniform_min = count.max(MIN_UNIFORM_ORIENTATION);
+    let candidates = orientation_candidates(photos, params.square_tolerance, uniform_min);
     let (favourites, remaining): (Vec<_>, Vec<_>) =
         candidates.iter().copied().partition(|photo| photo.favorite);
-    let mut selected = spread(&favourites, max);
-    selected.extend(spread(&remaining, max - selected.len()));
+    let mut selected = spread(&favourites, count);
+    selected.extend(spread(&remaining, count.saturating_sub(selected.len())));
     selected.sort_unstable_by_key(|photo| (photo.taken_utc_ms, photo.id));
-
-    Some(Suggestion {
-        criterion: group.criterion,
-        title: group.title.clone(),
-        photos: selected.into_iter().map(|photo| photo.id).collect(),
-        group_size: group.photos.len(),
-        score: score(group, newest, today, params),
-        newest_utc_ms: newest.taken_utc_ms,
-    })
+    selected
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -189,18 +238,20 @@ pub(crate) fn jaccard(a: &[u64], b: &[u64]) -> f32 {
     intersection as f32 / union.max(1) as f32
 }
 
-pub(crate) fn dedupe(sorted: Vec<Suggestion>, max_overlap: f32) -> Vec<Suggestion> {
-    let mut kept: Vec<Suggestion> = Vec::with_capacity(sorted.len());
+/// Drops lower-ranked suggestions whose full-size selection overlaps a kept one by more than
+/// `max_overlap`. Compares the full selections, not the varied-size `photos`.
+pub(crate) fn dedupe(sorted: Vec<Finished>, max_overlap: f32) -> Vec<Suggestion> {
+    let mut kept: Vec<Finished> = Vec::with_capacity(sorted.len());
     for item in sorted {
         if kept.iter().all(|prior| {
-            !jaccard(&item.photos, &prior.photos)
+            !jaccard(&item.full, &prior.full)
                 .total_cmp(&max_overlap)
                 .is_gt()
         }) {
             kept.push(item);
         }
     }
-    kept
+    kept.into_iter().map(|item| item.suggestion).collect()
 }
 
 /// Returns indices of the highest-ranked start-screen suggestions, at most one per criterion.
@@ -226,6 +277,7 @@ mod tests {
 
     use super::super::fixtures::{PhotoBuilder, fixed_today};
     use super::super::{Criterion, SuggestionTitle};
+    use super::Finished;
     use super::*;
 
     fn burst(count: u64) -> Vec<PhotoInfo> {
@@ -275,25 +327,103 @@ mod tests {
             criterion: Criterion::SameDay,
             title: SuggestionTitle::Day(fixed_today()),
             photos: photos.iter().collect(),
-            long: false,
             bonus: false,
+            whole: false,
+        }
+    }
+
+    fn finish_suggestion(group: &Group<'_>, params: &SuggestParams) -> Option<Suggestion> {
+        finish(group, fixed_today(), params).map(|finished| finished.suggestion)
+    }
+
+    #[test]
+    fn finish_selects_between_three_and_nine_photos() {
+        let params = SuggestParams::default();
+        for count in [3, 4, 5, 9, 10, 30, 100] {
+            let photos = burst(count);
+            let size = finish_suggestion(&group(&photos), &params).map(|s| s.photos.len());
+            let allowed = 3..=usize::try_from(count).map_or(9, |c| c.min(9));
+            assert!(
+                size.is_some_and(|size| allowed.contains(&size)),
+                "{count} photos gave {size:?}"
+            );
+        }
+        assert!(finish_suggestion(&group(&burst(2)), &params).is_none());
+        assert!(finish_suggestion(&group(&[]), &params).is_none());
+    }
+
+    #[test]
+    fn finish_never_selects_more_than_the_group_has() {
+        let photos = burst(3);
+        let size =
+            finish_suggestion(&group(&photos), &SuggestParams::default()).map(|s| s.photos.len());
+        assert_eq!(size, Some(3));
+    }
+
+    #[test]
+    fn finish_is_deterministic_and_ignores_today() {
+        let photos = burst(30);
+        let params = SuggestParams::default();
+        let first = finish_suggestion(&group(&photos), &params).map(|s| s.photos);
+        assert!(first.is_some());
+        let later = Date::from_days(fixed_today().days() + 400);
+        let again = finish(&group(&photos), later, &params).map(|f| f.suggestion.photos);
+        assert_eq!(first, again);
+    }
+
+    #[test]
+    fn target_size_reaches_every_size_roughly_evenly() {
+        let mut counts = [0_usize; 7];
+        for id in 0..7000_u64 {
+            let size = target_size(Criterion::SameDay, id, 3, 9);
+            assert!((3..=9).contains(&size));
+            if let Some(slot) = counts.get_mut(size - 3) {
+                *slot += 1;
+            }
+        }
+        // 1000 per size expected; allow a wide margin so the test does not depend on the mix.
+        assert!(
+            counts.iter().all(|&n| (700..=1300).contains(&n)),
+            "{counts:?}"
+        );
+        for criterion in Criterion::ALL {
+            assert_eq!(
+                target_size(criterion, 42, 3, 9),
+                target_size(criterion, 42, 3, 9)
+            );
         }
     }
 
     #[test]
-    fn finish_selects_twelve_for_long_groups() {
-        let photos = burst(30);
-        let mut group = group(&photos);
+    fn target_size_handles_degenerate_ranges() {
+        assert_eq!(target_size(Criterion::SameDay, 7, 5, 5), 5);
+        assert_eq!(target_size(Criterion::SameDay, u64::MAX, 3, 3), 3);
+        // An inverted range collapses to its upper bound instead of exceeding it.
+        assert_eq!(target_size(Criterion::SameDay, 7, 9, 3), 3);
+        assert_eq!(target_size(Criterion::SameDay, 7, 0, 0), 0);
+    }
+
+    #[test]
+    fn orientation_preference_never_shrinks_the_selection() {
+        // 13 photos, 5 landscape and 8 square-ish portrait: whatever the target size, the
+        // selection has exactly that many photos instead of collapsing to the majority.
+        let mut photos = burst(13);
+        for photo in photos.iter_mut().take(5) {
+            photo.size = (800, 600);
+        }
+        for photo in photos.iter_mut().skip(5) {
+            photo.size = (600, 800);
+        }
         let params = SuggestParams::default();
-        assert_eq!(
-            finish(&group, fixed_today(), &params).map(|s| s.photos.len()),
-            Some(9)
-        );
-        group.long = true;
-        assert_eq!(
-            finish(&group, fixed_today(), &params).map(|s| s.photos.len()),
-            Some(12)
-        );
+        for max_select in 3..=9 {
+            let params = SuggestParams {
+                min_select: max_select,
+                max_select,
+                ..params.clone()
+            };
+            let size = finish_suggestion(&group(&photos), &params).map(|s| s.photos.len());
+            assert_eq!(size, Some(max_select));
+        }
     }
 
     #[test]
@@ -302,7 +432,12 @@ mod tests {
         for photo in photos.iter_mut().filter(|photo| photo.id % 2 == 0) {
             photo.favorite = true;
         }
-        let result = finish(&group(&photos), fixed_today(), &SuggestParams::default());
+        // Fixed size: this test is about favourites, not about the varied size.
+        let params = SuggestParams {
+            min_select: 9,
+            ..SuggestParams::default()
+        };
+        let result = finish_suggestion(&group(&photos), &params);
         assert!(result.is_some_and(|s| {
             s.photos.len() == 9
                 && s.photos.first() == Some(&0)
@@ -324,6 +459,7 @@ mod tests {
         }
         assert_eq!(collapsed(&photos), [0, 1, 2, 3, 4, 5]);
         let params = SuggestParams {
+            min_select: 4,
             max_select: 4,
             score_today_bonus: f32::MAX,
             score_favorite_weight: f32::MAX,
@@ -333,7 +469,7 @@ mod tests {
         };
         let mut group = group(&photos);
         group.bonus = true;
-        assert!(finish(&group, fixed_today(), &params).is_some_and(|s| {
+        assert!(finish_suggestion(&group, &params).is_some_and(|s| {
             s.score.is_finite()
                 && s.photos.len() == 4
                 && s.photos.first() == Some(&0)
@@ -354,7 +490,7 @@ mod tests {
             score_size_cap: 8,
             ..SuggestParams::default()
         };
-        let score = |group| finish(group, fixed_today(), &params).map(|s| s.score);
+        let score = |group| finish_suggestion(group, &params).map(|s| s.score);
         let mut bonus = group(&plain);
         bonus.bonus = true;
         let (Some(base), Some(with_bonus), Some(with_favourites), Some(at_cap), Some(below_cap)) = (
@@ -377,12 +513,7 @@ mod tests {
         assert_eq!(base.total_cmp(&below_cap), Ordering::Greater);
     }
 
-    fn candidate(
-        criterion: Criterion,
-        ids: impl IntoIterator<Item = u64>,
-        score: f32,
-    ) -> Suggestion {
-        let photos: Vec<_> = ids.into_iter().collect();
+    fn suggestion(criterion: Criterion, photos: Vec<u64>, score: f32) -> Suggestion {
         Suggestion {
             criterion,
             title: SuggestionTitle::Day(fixed_today()),
@@ -393,11 +524,50 @@ mod tests {
         }
     }
 
+    fn candidate(
+        criterion: Criterion,
+        ids: impl IntoIterator<Item = u64>,
+        score: f32,
+    ) -> Suggestion {
+        suggestion(criterion, ids.into_iter().collect(), score)
+    }
+
+    /// Wraps suggestions whose shown photos are also their full selection.
+    fn finished(items: impl IntoIterator<Item = Suggestion>) -> Vec<Finished> {
+        items
+            .into_iter()
+            .map(|suggestion| Finished {
+                full: suggestion.photos.clone(),
+                suggestion,
+            })
+            .collect()
+    }
+
     #[test]
     fn dedupe_drops_the_lower_score_above_sixty_percent() {
         let best = candidate(Criterion::SameDay, 0..9, 1.0);
         let duplicate = candidate(Criterion::Event, 2..11, 0.5);
-        assert_eq!(dedupe(vec![best.clone(), duplicate], 0.6), [best]);
+        assert_eq!(dedupe(finished([best.clone(), duplicate]), 0.6), [best]);
+    }
+
+    #[test]
+    fn dedupe_compares_full_selections_not_the_varied_sizes() {
+        // Shown photos are disjoint (3 vs 4 of 9), yet both come from the same nine photos.
+        let best = Finished {
+            suggestion: suggestion(Criterion::SameDay, vec![0, 4, 8], 1.0),
+            full: (0..9).collect(),
+        };
+        let same_photos = Finished {
+            suggestion: suggestion(Criterion::Event, vec![1, 3, 5, 7], 0.5),
+            full: (0..9).collect(),
+        };
+        let other = Finished {
+            suggestion: suggestion(Criterion::Weekend, vec![20, 24, 28], 0.4),
+            full: (20..29).collect(),
+        };
+        let kept = dedupe(vec![best, same_photos, other], 0.6);
+        let criteria: Vec<_> = kept.iter().map(|s| s.criterion).collect();
+        assert_eq!(criteria, [Criterion::SameDay, Criterion::Weekend]);
     }
 
     #[test]
@@ -405,7 +575,7 @@ mod tests {
         let best = candidate(Criterion::SameDay, 0..9, 1.0);
         let different = candidate(Criterion::Event, 3..12, 0.5);
         assert_eq!(
-            dedupe(vec![best.clone(), different.clone()], 0.6),
+            dedupe(finished([best.clone(), different.clone()]), 0.6),
             [best, different]
         );
         let best = candidate(Criterion::SameDay, [1, 2, 3, 4], 1.0);
@@ -415,7 +585,7 @@ mod tests {
             Ordering::Equal
         );
         assert_eq!(
-            dedupe(vec![best.clone(), boundary.clone()], 0.6),
+            dedupe(finished([best.clone(), boundary.clone()]), 0.6),
             [best, boundary]
         );
         assert_eq!(jaccard(&[], &[]).total_cmp(&0.0), Ordering::Equal);

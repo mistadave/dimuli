@@ -4,7 +4,9 @@
 # Prerequisites: debuggable debug APK installed, test gallery pushed (push-test-gallery.sh).
 # Each run: force-stop, pm clear, preset the consent in the private settings file (run-as), grant the
 # gallery permissions, start the app, wait for the scan to finish, read the numbers.
-# The first "scan done" line counts; later ones come from resume rescans.
+# The scan ends with the first "gallery: scan done complete=true" line (only scan passes report one, not
+# thumbnail requests); later ones come from resume rescans. It only counts together with the
+# "scan: stage2 analysed=N" line (N > 0) of the same run, otherwise the run fails.
 # Output: one `RUN ...` line per run, then `D19 OK` or `D19 FAIL <reason>` (exit 1).
 # Never sends scroll/mouse-wheel input (Slint's Android backend panics on it).
 set -euo pipefail
@@ -54,15 +56,20 @@ for run in $(seq 1 "$RUNS"); do
 
     logs=""
     done_line=""
+    stage2_line=""
     for _ in $(seq 1 "$WAIT_SECONDS"); do
         logs="$("${ADB[@]}" logcat -d -s dimuli 2>/dev/null || true)"
         done_line="$(grep 'gallery: scan done complete=true' <<<"$logs" | head -n 1 || true)"
-        [ -z "$done_line" ] || break
+        stage2_line="$(grep 'scan: stage2 analysed=' <<<"$logs" | head -n 1 || true)"
+        [ -z "$done_line" ] || [ -z "$stage2_line" ] || break
         sleep 1
     done
     [ -n "$done_line" ] || fail "run $run: no 'scan done complete=true' within ${WAIT_SECONDS} s"
+    [ -n "$stage2_line" ] || fail "run $run: no 'scan: stage2' line within ${WAIT_SECONDS} s"
+    analysed="$(sed -n 's/.*scan: stage2 analysed=\([0-9]*\).*/\1/p' <<<"$stage2_line")"
+    [[ "$analysed" =~ ^[0-9]+$ ]] && ((analysed > 0)) || fail "run $run: stage 2 analysed no photos"
 
-    # VmHWM right after the scan; a preview may still be rendering, which is part of the peak.
+    # VmHWM after the real end of the scan (stage 2 included); a preview may still be rendering, which is part of the peak.
     pid="$("${ADB[@]}" shell pidof "$PKG" | tr -d '\r' | awk '{print $1}')"
     [ -n "$pid" ] || fail "run $run: app process is gone (crash?)"
     vmhwm="$("${ADB[@]}" shell "grep VmHWM /proc/$pid/status" | tr -d '\r' | awk '{print $2}')"

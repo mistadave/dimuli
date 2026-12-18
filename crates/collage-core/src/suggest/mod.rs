@@ -122,7 +122,7 @@ pub enum Criterion {
     Colors,
     /// Shared image orientation.
     Orientation,
-    /// Group photos or landscapes.
+    /// Group photos or colourful moments (the old "landscapes"; neutral because face detection is unreliable).
     GroupsAndLandscapes,
 }
 
@@ -277,8 +277,13 @@ pub enum SuggestionTitle {
         /// Album display name.
         name: Arc<str>,
     },
-    /// Selfies.
-    Selfies,
+    /// Selfies of one time span.
+    Selfies {
+        /// Local day of the oldest selfie in the suggestion.
+        first: Date,
+        /// Local day of the newest selfie in the suggestion.
+        last: Date,
+    },
     /// Photos sharing a hue.
     HueTheme {
         /// Hue bin from 0 to 11.
@@ -302,8 +307,8 @@ pub enum SuggestionTitle {
         /// Calendar month from 1 to 12.
         month: u8,
     },
-    /// Landscape photos in a calendar month.
-    Landscapes {
+    /// Colourful landscape-format photos without detected faces in a calendar month (neutral title).
+    ColourfulMoments {
         /// Calendar year.
         year: i32,
         /// Calendar month from 1 to 12.
@@ -318,7 +323,7 @@ pub struct Suggestion {
     pub criterion: Criterion,
     /// Data used by the app to format the title.
     pub title: SuggestionTitle,
-    /// Selected gallery IDs in capture order.
+    /// Selected gallery IDs in capture order, `min_select..=max_select` of them.
     pub photos: Vec<u64>,
     /// Number of photos in the group before selection.
     pub group_size: usize,
@@ -333,12 +338,10 @@ pub struct Suggestion {
 pub struct SuggestParams {
     /// Maximum gap in milliseconds for photos from one burst.
     pub burst_gap_ms: i64,
-    /// Minimum number of photos to select.
+    /// Smallest number of photos a suggestion may select.
     pub min_select: usize,
-    /// Maximum selected photos in a normal suggestion.
+    /// Largest number of photos a suggestion may select.
     pub max_select: usize,
-    /// Maximum selected photos in a long review.
-    pub max_select_long: usize,
     /// Overlap above which two suggestions are duplicates.
     pub dedupe_jaccard: f32,
     /// Age in days at which the recency score is halved.
@@ -419,6 +422,8 @@ pub struct SuggestParams {
     pub bw_saturation: f32,
     /// Minimum share of saturated pixels in a hue bin.
     pub theme_share: f32,
+    /// Minimum share of the whole image covered by the dominant hue bin.
+    pub theme_image_share: f32,
     /// Minimum photos in a colour or black and white suggestion.
     pub color_min: usize,
     /// Minimum group size to consider orientation variants.
@@ -441,9 +446,8 @@ impl Default for SuggestParams {
     fn default() -> Self {
         Self {
             burst_gap_ms: 3000,
-            min_select: 4,
+            min_select: 3,
             max_select: 9,
-            max_select_long: 12,
             dedupe_jaccard: 0.6,
             recency_half_life_days: 30.0,
             score_today_bonus: 0.5,
@@ -480,10 +484,11 @@ impl Default for SuggestParams {
             golden_min: 4,
             favorites_min: 4,
             album_min: 4,
-            selfie_face_area: 0.08,
+            selfie_face_area: 0.12,
             selfie_min: 4,
             bw_saturation: 0.05,
             theme_share: 0.40,
+            theme_image_share: 0.30,
             color_min: 6,
             orientation_group_min: 8,
             orientation_min: 4,
@@ -500,8 +505,10 @@ pub(crate) struct Group<'a> {
     criterion: Criterion,
     title: SuggestionTitle,
     photos: Vec<&'a PhotoInfo>,
-    long: bool,
     pub(crate) bonus: bool,
+    /// The group is already the exact selection: `finish` keeps every photo and applies no size or
+    /// orientation preference.
+    pub(crate) whole: bool,
 }
 
 /// Finds suggestions using local dates and returns them in descending score order.
@@ -524,6 +531,7 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
         .filter_map(|group| select::finish(group, today_local, params))
         .collect();
     suggestions.sort_by(|a, b| {
+        let (a, b) = (&a.suggestion, &b.suggestion);
         b.score
             .total_cmp(&a.score)
             .then_with(|| a.criterion.number().cmp(&b.criterion.number()))
@@ -629,12 +637,12 @@ mod tests {
     }
 
     #[test]
-    fn suggest_selects_at_most_max_select_photos_spread_over_the_day() {
+    fn suggest_selects_three_to_nine_photos_spread_over_the_day() {
         let result = suggest(&day(12, 20), fixed_today(), &SuggestParams::default());
         let Some(item) = result.first() else {
             unreachable!()
         };
-        assert_eq!(item.photos.len(), 9);
+        assert!((3..=9).contains(&item.photos.len()));
         assert_eq!(item.photos.first(), Some(&0));
         assert_eq!(item.photos.last(), Some(&19));
         assert!(
@@ -643,6 +651,44 @@ mod tests {
                 .zip(item.photos.iter().skip(1))
                 .all(|(a, b)| a < b)
         );
+    }
+
+    #[test]
+    fn suggest_varies_the_size_between_galleries_but_not_between_runs() {
+        let params = SuggestParams::default();
+        let mut sizes = std::collections::BTreeSet::new();
+        for offset in 0..40_u64 {
+            let photos: Vec<_> = day(12, 20)
+                .into_iter()
+                .map(|mut photo| {
+                    photo.id += offset * 100;
+                    photo
+                })
+                .collect();
+            let first = suggest(&photos, fixed_today(), &params);
+            assert_eq!(first, suggest(&photos, fixed_today(), &params));
+            sizes.extend(first.iter().map(|s| s.photos.len()));
+        }
+        assert_eq!(
+            sizes.into_iter().collect::<Vec<_>>(),
+            (3..=9).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn suggest_still_dedupes_groups_of_the_same_photos_at_varied_sizes() {
+        // SameDay, Event, Weekend and orientation variants all see the same twenty photos.
+        for offset in 0..40_u64 {
+            let photos: Vec<_> = day(12, 20)
+                .into_iter()
+                .map(|mut photo| {
+                    photo.id += offset * 100;
+                    photo
+                })
+                .collect();
+            let result = suggest(&photos, fixed_today(), &SuggestParams::default());
+            assert_eq!(result.len(), 1, "offset {offset}: {result:?}");
+        }
     }
 
     #[test]
@@ -679,7 +725,12 @@ mod tests {
         for photo in photos.iter_mut().filter(|photo| matches!(photo.id, 2 | 3)) {
             photo.favorite = true;
         }
-        let result = suggest(&photos, fixed_today(), &SuggestParams::default());
+        // Fixed size: this test is about favourites, not about the varied size.
+        let params = SuggestParams {
+            min_select: 9,
+            ..SuggestParams::default()
+        };
+        let result = suggest(&photos, fixed_today(), &params);
         assert!(result.first().is_some_and(|s| {
             s.photos.len() == 9
                 && s.photos.contains(&2)
@@ -696,7 +747,11 @@ mod tests {
         for photo in photos.iter_mut().skip(10) {
             photo.size = (600, 800);
         }
-        let result = suggest(&photos, fixed_today(), &SuggestParams::default());
+        let params = SuggestParams {
+            min_select: 9,
+            ..SuggestParams::default()
+        };
+        let result = suggest(&photos, fixed_today(), &params);
         assert!(
             result
                 .first()
@@ -710,7 +765,11 @@ mod tests {
         for photo in photos.iter_mut().skip(3) {
             photo.size = (600, 800);
         }
-        let result = suggest(&photos, fixed_today(), &SuggestParams::default());
+        let params = SuggestParams {
+            min_select: 6,
+            ..SuggestParams::default()
+        };
+        let result = suggest(&photos, fixed_today(), &params);
         assert_eq!(
             result.first().map(|s| s.photos.as_slice()),
             Some([0, 1, 2, 3, 4, 5].as_slice())

@@ -105,8 +105,8 @@ pub(crate) fn groups<'a>(
                 criterion: Criterion::Holiday,
                 title: SuggestionTitle::Holiday { holiday, year },
                 photos,
-                long: false,
                 bonus: (0..=HOLIDAY_BONUS_DAYS).contains(&(today.days() - last_day)),
+                whole: false,
             }
         })
         .collect()

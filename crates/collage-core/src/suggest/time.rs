@@ -39,8 +39,8 @@ fn same_day_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<
             criterion: Criterion::SameDay,
             title: SuggestionTitle::Day(Date::from_days(day)),
             photos,
-            long: false,
             bonus: false,
+            whole: false,
         })
         .collect()
 }
@@ -115,8 +115,8 @@ fn event_groups<'a>(events: &[Vec<&'a PhotoInfo>], params: &SuggestParams) -> Ve
                     last: Date::from_days(last),
                 },
                 photos: photos.clone(),
-                long: false,
                 bonus: false,
+                whole: false,
             })
         })
         .collect()
@@ -162,8 +162,8 @@ fn anniversary_groups<'a>(
                 criterion: Criterion::OnThisDay,
                 title: SuggestionTitle::YearsAgo { years, day },
                 photos,
-                long: false,
                 bonus: true,
+                whole: false,
             })
         })
         .collect()
@@ -197,8 +197,8 @@ fn weekend_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<G
             criterion: Criterion::Weekend,
             title: SuggestionTitle::Weekend { saturday },
             photos,
-            long: false,
             bonus: false,
+            whole: false,
         })
         .collect()
 }
@@ -243,11 +243,7 @@ fn review_groups<'a>(
     }
     let mut reviews = Vec::new();
     if month_photos.len() >= params.month_min {
-        reviews.push(review(
-            SuggestionTitle::Month { year, month },
-            month_photos,
-            true,
-        ));
+        reviews.push(review(SuggestionTitle::Month { year, month }, month_photos));
     }
     if season_photos.len() >= params.season_min {
         // Only the sign of the mean matters, so a sum is enough.
@@ -271,28 +267,23 @@ fn review_groups<'a>(
         reviews.push(review(
             SuggestionTitle::Season { season, year },
             season_photos,
-            false,
         ));
     }
     if let Some(year) = year_review
         && year_photos.len() >= params.year_review_min
     {
-        reviews.push(review(
-            SuggestionTitle::YearReview { year },
-            year_photos,
-            true,
-        ));
+        reviews.push(review(SuggestionTitle::YearReview { year }, year_photos));
     }
     reviews
 }
 
-fn review(title: SuggestionTitle, photos: Vec<&PhotoInfo>, long: bool) -> Group<'_> {
+fn review(title: SuggestionTitle, photos: Vec<&PhotoInfo>) -> Group<'_> {
     Group {
         criterion: Criterion::Period,
         title,
         photos,
-        long,
         bonus: false,
+        whole: false,
     }
 }
 
@@ -322,8 +313,8 @@ fn orientation_variants<'a>(group: &Group<'a>, params: &SuggestParams) -> Vec<Gr
                     last: Date::from_days(last),
                 },
                 photos,
-                long: false,
                 bonus: false,
+                whole: false,
             })
         })
         .collect()
@@ -403,7 +394,7 @@ mod tests {
             let SuggestionTitle::Orientation { portrait, .. } = group.title else {
                 unreachable!()
             };
-            assert_eq!(group.photos.len(), 5);
+            assert!((3..=5).contains(&group.photos.len()));
             assert!(group.photos.iter().all(|id| (*id >= 5) == portrait));
         }
     }
@@ -628,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn month_review_selects_twelve() {
+    fn month_review_selects_at_most_nine() {
         let photos = review_photos(11, 14);
         let got = only(&photos, fixed_today(), Criterion::Period);
         assert!(got.iter().any(|s| matches!(
@@ -637,7 +628,7 @@ mod tests {
                 year: 2026,
                 month: 11
             }
-        ) && s.photos.len() == 12));
+        ) && (3..=9).contains(&s.photos.len())));
     }
 
     #[test]

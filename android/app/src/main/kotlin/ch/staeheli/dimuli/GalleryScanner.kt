@@ -105,11 +105,11 @@ internal class GalleryScanner(context: Context, workers: Int) {
         }
     }
 
-    /** Prioritises thumbnails for the requested positive MediaStore IDs. */
+    /** Prioritises thumbnails for the requested positive MediaStore IDs. Sends extra batches, never `done`. */
     fun prepareThumbnails(ids: LongArray, withLocation: Boolean, sink: Sink) {
         val scanGeneration = synchronized(lock) { generation }
         val requested = ids.asSequence().filter { it > 0 }.distinct().take(MAX_PHOTOS).toList()
-        run(priorityExecutor, scanGeneration, sink) {
+        run(priorityExecutor, scanGeneration, sink, reportDone = false) {
             val results = mutableListOf<Analysis>()
             for (id in requested) {
                 if (!isCurrent(scanGeneration)) break
@@ -156,7 +156,18 @@ internal class GalleryScanner(context: Context, workers: Int) {
         }
     }
 
-    private fun run(executor: Executor, scanGeneration: Long, sink: Sink, operation: () -> Unit) {
+    /**
+     * Runs [operation] on [executor]. Scan passes ([scan], [readLocations]) report exactly one terminal
+     * `sink.done` (also when cancelled or rejected); priority requests pass [reportDone] = false, because
+     * the app treats the first `done` as the end of the running scan and would otherwise stop it early.
+     */
+    private fun run(
+        executor: Executor,
+        scanGeneration: Long,
+        sink: Sink,
+        reportDone: Boolean = true,
+        operation: () -> Unit,
+    ) {
         try {
             executor.execute {
                 var complete = false
@@ -175,11 +186,11 @@ internal class GalleryScanner(context: Context, workers: Int) {
                     // Provider exceptions can carry image names or paths. Log only the failure.
                     Log.w(TAG, "scan: operation failed")
                 } finally {
-                    sink.done(complete)
+                    if (reportDone) sink.done(complete)
                 }
             }
         } catch (_: RejectedExecutionException) {
-            sink.done(false)
+            if (reportDone) sink.done(false)
         }
     }
 
@@ -427,18 +438,24 @@ internal class GalleryScanner(context: Context, workers: Int) {
 
             val thumbStart = SystemClock.elapsedRealtimeNanos()
             attemptPhotoStep {
-                val loaded = resolver.loadThumbnail(uri, Size(THUMB_EDGE, THUMB_EDGE), signal)
+                // One decode at the detection size; the stored thumbnail is scaled down from it.
+                val loaded = resolver.loadThumbnail(uri, Size(DETECT_EDGE, DETECT_EDGE), signal)
                 try {
-                    val bitmap = fitThumbnail(loaded)
+                    val detect = fitToEdge(loaded, DETECT_EDGE)
                     try {
-                        attemptPhotoStep { writeThumbnail(id, bitmap, scanGeneration, result.words) }
-                        result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
-                        if (!isCurrent(scanGeneration)) return null
-                        val facesStart = SystemClock.elapsedRealtimeNanos()
-                        attemptPhotoStep { readFaces(bitmap, result.words) }
-                        result.facesNs = SystemClock.elapsedRealtimeNanos() - facesStart
+                        val bitmap = fitToEdge(detect, THUMB_EDGE)
+                        try {
+                            attemptPhotoStep { writeThumbnail(id, bitmap, scanGeneration, result.words) }
+                            result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
+                            if (!isCurrent(scanGeneration)) return null
+                            val facesStart = SystemClock.elapsedRealtimeNanos()
+                            attemptPhotoStep { readFaces(detect, bitmap, result.words) }
+                            result.facesNs = SystemClock.elapsedRealtimeNanos() - facesStart
+                        } finally {
+                            if (bitmap !== detect) bitmap.recycle()
+                        }
                     } finally {
-                        if (bitmap !== loaded) bitmap.recycle()
+                        if (detect !== loaded) detect.recycle()
                     }
                 } finally {
                     loaded.recycle()
@@ -453,11 +470,11 @@ internal class GalleryScanner(context: Context, workers: Int) {
         }
     }
 
-    private fun fitThumbnail(bitmap: Bitmap): Bitmap {
+    private fun fitToEdge(bitmap: Bitmap, edge: Int): Bitmap {
         // MediaStore can return a bitmap larger than the requested size.
         val longestEdge = maxOf(bitmap.width, bitmap.height)
-        if (longestEdge <= THUMB_EDGE) return bitmap
-        val scale = THUMB_EDGE.toDouble() / longestEdge
+        if (longestEdge <= edge) return bitmap
+        val scale = edge.toDouble() / longestEdge
         val width = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
         val height = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
         return Bitmap.createScaledBitmap(bitmap, width, height, true)
@@ -547,8 +564,14 @@ internal class GalleryScanner(context: Context, workers: Int) {
         }
     }
 
-    private fun readFaces(bitmap: Bitmap, words: LongArray) {
+    /**
+     * Detects faces on [bitmap] (detection size). The eye distance is stored in pixels of [thumbnail], the
+     * image whose width and height go into the words, because Rust relates it to THUMB_WIDTH/THUMB_HEIGHT.
+     */
+    private fun readFaces(bitmap: Bitmap, thumbnail: Bitmap, words: LongArray) {
         val width = bitmap.width and -2
+        // Detection pixels to thumbnail pixels; 1.0 when both are the same bitmap.
+        val toThumbnail = thumbnail.width.toDouble() / bitmap.width
         if (width < 2 || bitmap.height < 2) return
         val rgb = bitmap.copy(Bitmap.Config.RGB_565, false) ?: return
         var even = rgb
@@ -562,7 +585,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
                 val face = available[index] ?: continue
                 if (face.confidence() >= FaceDetector.Face.CONFIDENCE_THRESHOLD) {
                     count++
-                    largest = maxOf(largest, (face.eyesDistance() * 100.0).roundToLong())
+                    largest = maxOf(largest, (face.eyesDistance() * toThumbnail * 100.0).roundToLong())
                 }
             }
             words[FACES] = count
@@ -584,6 +607,8 @@ internal class GalleryScanner(context: Context, workers: Int) {
         private const val MAX_PHOTOS = 3_000
         private const val MAX_FACES = 10
         private const val THUMB_EDGE = 256
+        // Faces are detected on a larger bitmap than the stored thumbnail: small faces vanish at 256 px.
+        private const val DETECT_EDGE = 512
         // The framework parser recognizes this EXIF tag without exposing it as a constant.
         private const val TAG_LENS_MODEL = "LensModel"
         private val THUMBNAIL_NAME = Regex("t-\\d+\\.jpg(?:\\.[A-Za-z0-9_-]+\\.tmp)?")

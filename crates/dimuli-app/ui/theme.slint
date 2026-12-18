@@ -46,9 +46,19 @@ export global Theme {
     out property <length> preset-thumb: 64px;
     // Preferred edge of a thumbnail in the start screen's selection overview.
     out property <length> selection-thumb: 96px;
-    // Width of a suggestion card on the start screen and the height of its mini preview.
-    out property <length> suggestion-card-width: 104px;
-    out property <length> suggestion-preview-height: 104px;
+    // Suggestion cards: this many fit in a row on the start screen (and are at least this many in the
+    // criterion grid), up to the maximum width so wide windows do not get huge cards.
+    out property <int> suggestion-columns: 3;
+    out property <length> suggestion-card-max-width: 140px;
+    // Inner padding of a card around the preview and the texts.
+    out property <length> suggestion-card-padding: 8px;
+    // Texts below the (square) preview: two title lines, the count line and the gaps between the lines.
+    out property <length> suggestion-text-height: 3 * font-s * 1.3 + 2 * spacing-xs;
+    // The one place that computes the card width: `screen` is the window width, the start screen's
+    // side padding is deducted. The card height follows from the width (square preview plus texts).
+    public pure function suggestion-card-width(screen: length) -> length {
+        return min(suggestion-card-max-width, (screen - 2 * spacing-l - (suggestion-columns - 1) * spacing-s) / suggestion-columns);
+    }
     // Round symbol at the top of the permission explainer.
     out property <length> explainer-symbol: 72px;
     // Visible circle of a thumbnail's remove control (its touch area is touch-target).

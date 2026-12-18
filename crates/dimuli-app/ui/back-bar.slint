@@ -23,6 +23,9 @@ export component BackBar inherits Rectangle {
         }
         Text {
             text: root.title;
+            // A long title (narrow window) ends in an ellipsis instead of leaving the screen.
+            overflow: elide;
+            horizontal-stretch: 1;
             font-size: Theme.font-m;
             font-weight: 700;
             color: Theme.on-surface;

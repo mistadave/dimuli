@@ -1,26 +1,32 @@
 import { Theme } from "theme.slint";
 import { SuggestionView } from "types.slint";
 
-// One gallery suggestion: mini preview, title and photo count. While `loading` (or without a rendered
-// preview) the preview area is a plain placeholder.
+// One gallery suggestion: square mini preview, title and photo count, texts centred. While `loading` the
+// preview and the texts are plain placeholders of the same size. The caller sets the width
+// (`Theme.suggestion-card-width`); the height follows.
 export component SuggestionCard inherits Rectangle {
     in property <SuggestionView> item;
     // A placeholder while the gallery is analysed: no texts, no tap.
     in property <bool> loading: false;
     callback tapped();
 
-    width: Theme.suggestion-card-width;
-    min-height: Theme.touch-target;
-    border-radius: Theme.radius-s;
-    background: Theme.surface;
+    // Fixed height, so a card looks the same with one or many suggestions and as placeholder.
+    height: self.width + Theme.suggestion-text-height;
+    border-radius: Theme.radius-m;
+    border-width: Theme.border-thin;
+    border-color: area.pressed ? Theme.primary : Theme.divider;
+    background: area.pressed ? Theme.surface-raised : Theme.surface;
     clip: true;
 
     VerticalLayout {
+        padding: Theme.suggestion-card-padding;
         spacing: Theme.spacing-xs;
 
         Rectangle {
-            height: Theme.suggestion-preview-height;
+            height: root.width - 2 * Theme.suggestion-card-padding;
+            border-radius: Theme.radius-s;
             background: Theme.surface-raised;
+            clip: true;
 
             if !root.loading && root.item.ready: Image {
                 width: parent.width;
@@ -29,25 +35,57 @@ export component SuggestionCard inherits Rectangle {
                 image-fit: cover;
             }
         }
-        Text {
-            text: root.loading ? "" : root.item.title;
-            // Two lines at most; longer titles end in an ellipsis.
-            wrap: word-wrap;
-            overflow: elide;
-            height: 2 * self.font-size * 1.3;
-            font-size: Theme.font-s;
-            font-weight: 600;
-            color: Theme.on-surface;
+        // Always two lines high; a one-line title is centred vertically within it.
+        Rectangle {
+            height: 2 * Theme.font-s * 1.3;
+
+            if root.loading: Rectangle {
+                width: parent.width * 0.8;
+                height: Theme.font-s;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.spacing-xs;
+                background: Theme.surface-raised;
+            }
+            if !root.loading: Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.item.title;
+                // Two lines at most; longer titles end in an ellipsis.
+                wrap: word-wrap;
+                overflow: elide;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size: Theme.font-s;
+                font-weight: 600;
+                color: Theme.on-surface;
+            }
         }
-        Text {
-            text: root.loading ? "" : root.item.count;
-            overflow: elide;
-            font-size: Theme.font-s;
-            color: Theme.on-surface-muted;
+        Rectangle {
+            height: Theme.font-s * 1.3;
+
+            if root.loading: Rectangle {
+                width: parent.width * 0.5;
+                height: Theme.font-s * 0.8;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.spacing-xs;
+                background: Theme.surface-raised;
+            }
+            if !root.loading: Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.item.count;
+                overflow: elide;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size: Theme.font-s;
+                color: Theme.on-surface-muted;
+            }
         }
     }
 
-    TouchArea {
+    area := TouchArea {
         enabled: !root.loading;
         clicked => {
             root.tapped();

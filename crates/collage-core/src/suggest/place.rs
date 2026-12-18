@@ -214,8 +214,8 @@ fn group(criterion: Criterion, title: SuggestionTitle, photos: Vec<&PhotoInfo>) 
         criterion,
         title,
         photos,
-        long: false,
         bonus: false,
+        whole: false,
     }
 }
 

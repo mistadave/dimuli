@@ -91,13 +91,14 @@ export component PermissionExplainer inherits Rectangle {
                 AppButton {
                     primary: true;
                     wrap: Backend.explain-permanent;
-                    min-height: Backend.explain-permanent ? 2 * Theme.touch-target : Theme.touch-target;
+                    height: Backend.explain-permanent ? 2 * Theme.touch-target : Theme.touch-target;
                     text: Backend.explain-location ? Texts.gallery-allow : Backend.explain-permanent ? Texts.explain-open-android-settings : Texts.explain-continue;
                     clicked => {
                         Backend.explain-continue();
                     }
                 }
                 AppButton {
+                    height: Theme.touch-target;
                     text: Backend.explain-location ? Texts.explain-location-decline : Texts.gallery-not-now;
                     clicked => {
                         Backend.explain-dismiss();

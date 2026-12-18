@@ -9,7 +9,11 @@ import { SuggestionCard } from "suggestion-card.slint";
 export component CriterionScreen inherits Rectangle {
     property <length> gap: Theme.spacing-s;
     // As many cards per row as fit; the last row is left aligned.
-    property <int> columns: max(1, floor((self.width - 2 * Theme.spacing-m + gap) / (Theme.suggestion-card-width + gap)));
+    property <length> card-width: Theme.suggestion-card-width(self.width);
+    property <int> columns: max(Theme.suggestion-columns, floor((self.width - 2 * Theme.spacing-m + gap) / (card-width + gap)));
+    // Width of the card block; the side margins around it are equal (the last row stays left aligned in it).
+    property <length> block-width: columns * card-width + (columns - 1) * gap;
+    property <length> side: max(Theme.spacing-m, (self.width - block-width) / 2);
     property <int> rows: ceil(Backend.criterion-suggestions.length / columns);
 
     VerticalLayout {
@@ -19,7 +23,12 @@ export component CriterionScreen inherits Rectangle {
 
         ScrollView {
             VerticalLayout {
-                padding: Theme.spacing-m;
+                // Rows keep the card height instead of sharing the spare height.
+                alignment: start;
+                padding-top: Theme.spacing-m;
+                padding-bottom: Theme.spacing-m;
+                padding-left: root.side;
+                padding-right: root.side;
                 spacing: root.gap;
 
                 if Backend.criterion-suggestions.length == 0: Text {
@@ -33,6 +42,7 @@ export component CriterionScreen inherits Rectangle {
                     for column in root.columns: HorizontalLayout {
                         // Cells past the last suggestion stay empty.
                         if row * root.columns + column < Backend.criterion-suggestions.length: SuggestionCard {
+                            width: root.card-width;
                             item: Backend.criterion-suggestions[row * root.columns + column];
                             tapped => {
                                 Backend.open-suggestion(self.item.index);

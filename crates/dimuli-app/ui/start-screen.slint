@@ -81,6 +81,7 @@ export component StartScreen inherits Rectangle {
                 alignment: start;
 
                 for item in Backend.start-suggestions: SuggestionCard {
+                    width: Theme.suggestion-card-width(root.width);
                     item: item;
                     tapped => {
                         Backend.open-suggestion(item.index);
@@ -90,6 +91,7 @@ export component StartScreen inherits Rectangle {
                 if Backend.suggestions-scanning && Backend.start-suggestions.length == 0: HorizontalLayout {
                     spacing: Theme.spacing-s;
                     for slot in 3: SuggestionCard {
+                        width: Theme.suggestion-card-width(root.width);
                         loading: true;
                     }
                 }

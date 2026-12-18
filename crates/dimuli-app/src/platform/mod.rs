@@ -126,7 +126,8 @@ pub trait Platform {
     fn scan_gallery(&self, with_location: bool, window: ScanWindow);
     /// Starts a location-only pass. Answers with location batches and [`PlatformEvent::GalleryScanDone`].
     fn read_locations(&self, window: ScanWindow);
-    /// Requests priority analysis. Answers with an extra gallery batch when available.
+    /// Requests priority analysis. Answers with an extra gallery batch when available and never with
+    /// [`PlatformEvent::GalleryScanDone`]: that event ends the running scan pass, not this request.
     fn prepare_thumbnails(&self, ids: &[u64], with_location: bool);
     /// Opens gallery photos. Answers with [`PlatformEvent::ImagesPicked`] or [`PlatformEvent::PickFailed`].
     fn open_photos(&self, ids: &[u64]);

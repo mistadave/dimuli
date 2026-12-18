@@ -136,6 +136,25 @@ fn month_year(year: i32, month: u8) -> String {
     format!("{} {year}", month_name(month))
 }
 
+/// A span of months: "Juli 2026", "Mai–Juli 2026" within a year, "Dezember 2025 – Januar 2026" across years.
+fn month_span(first: Date, last: Date) -> String {
+    if first.year == last.year && first.month == last.month {
+        month_year(last.year, last.month)
+    } else if first.year == last.year {
+        format!(
+            "{}–{}",
+            month_name(first.month),
+            month_year(last.year, last.month)
+        )
+    } else {
+        format!(
+            "{} – {}",
+            month_year(first.year, first.month),
+            month_year(last.year, last.month)
+        )
+    }
+}
+
 fn plural(n: u16, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -189,7 +208,9 @@ pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
         SuggestionTitle::GoldenHour => "Abendstimmung".to_owned(),
         SuggestionTitle::Favorites => "Deine Favoriten".to_owned(),
         SuggestionTitle::Album { name } => name.to_string(),
-        SuggestionTitle::Selfies => "Selfies".to_owned(),
+        SuggestionTitle::Selfies { first, last } => {
+            format!("Selfies · {}", month_span(*first, *last))
+        }
         SuggestionTitle::HueTheme { bin } => HUES
             .get(usize::from(*bin))
             .copied()
@@ -212,8 +233,8 @@ pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
         SuggestionTitle::GroupPhotos { year, month } => {
             format!("Gruppenfotos · {}", month_year(*year, *month))
         }
-        SuggestionTitle::Landscapes { year, month } => {
-            format!("Landschaften · {}", month_year(*year, *month))
+        SuggestionTitle::ColourfulMoments { year, month } => {
+            format!("Farbige Momente · {}", month_year(*year, *month))
         }
     }
 }
@@ -255,7 +276,7 @@ pub(crate) fn criterion_name(criterion: Criterion) -> &'static str {
         Criterion::Selfies => "Selfies",
         Criterion::Colors => "Farbthema und Schwarzweiss",
         Criterion::Orientation => "Gleiche Ausrichtung",
-        Criterion::GroupsAndLandscapes => "Gruppenfotos und Landschaften",
+        Criterion::GroupsAndLandscapes => "Gruppenfotos und farbige Momente",
     }
 }
 
@@ -339,6 +360,38 @@ mod tests {
 
     fn date(year: i32, month: u8, day: u8) -> Date {
         Date::new(year, month, day).expect("valid test date")
+    }
+
+    #[test]
+    fn colourful_moments_replace_the_landscape_wording() {
+        assert_eq!(
+            suggestion_title(&SuggestionTitle::ColourfulMoments {
+                year: 2026,
+                month: 7
+            }),
+            "Farbige Momente · Juli 2026"
+        );
+        assert_eq!(
+            criterion_name(Criterion::GroupsAndLandscapes),
+            "Gruppenfotos und farbige Momente"
+        );
+    }
+
+    #[test]
+    fn selfie_titles_name_the_month_span() {
+        let t = |first, last| suggestion_title(&SuggestionTitle::Selfies { first, last });
+        assert_eq!(
+            t(date(2026, 7, 2), date(2026, 7, 28)),
+            "Selfies · Juli 2026"
+        );
+        assert_eq!(
+            t(date(2026, 5, 30), date(2026, 7, 1)),
+            "Selfies · Mai–Juli 2026"
+        );
+        assert_eq!(
+            t(date(2025, 12, 24), date(2026, 1, 3)),
+            "Selfies · Dezember 2025 – Januar 2026"
+        );
     }
 
     #[test]
