@@ -23,8 +23,8 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 7: Developer Docs for the Android Build** - Replace `cargo-apk` commands in `CLAUDE.md` with the `cargo ndk` + Gradle flow
 - [x] **Phase 8: More Than 9 Images** - Grid generator for counts above 9; raise `MAX_IMAGES` to 36 (D-06)
 - [x] **Phase 9: Filters and Adjustments** - Filter presets plus manual adjustments (brightness, contrast, saturation, tint, fade, warmth, ...) in preview and export (completed 2026-12-12)
-- [ ] **Phase 10: Review Follow-ups and Release Prep** - signed Gradle release build, filter back to "Original", quit on bridge failure, edit the picked selection, dialog button padding
-- [ ] **Phase 10.1: Auto-Collage**
+- [x] **Phase 10: Review Follow-ups and Release Prep** - signed Gradle release build, filter back to "Original", quit on bridge failure, edit the picked selection, dialog button padding (completed 2026-12-18)
+- [x] **Phase 10.1: Auto-Collage** (completed 2026-12-18)
 - [ ] **Phase 10.2: On-Device Image Recognition** - modern on-device model replaces the framework FaceDetector; reliable group photos, selfies and landscapes
 - [ ] **Phase 10.3: Trip and Scene Suggestions** - trips, mountains, beach and further scenes yield suggestions on real galleries instead of staying empty
 - [ ] **Phase 11: Owner Upload Key**
@@ -155,7 +155,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 10.1 → 11 (Phase 11, the store upload key, stays last)
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 10.1 → 10.2 → 10.3 → 11 (Phase 11, the store upload key, stays last)
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -167,8 +167,9 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 6. Polish and v1 Acceptance | 8/8 | Complete | 2026-11-15 |
 | 7. Developer Docs for the Android Build | 1/1 | Complete | 2026-11-15 |
 | 8. More Than 9 Images | 6/6 | Complete | 2026-11-15 |
-| 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
-| 10.1. Auto-Collage | 23/24 | In Progress | - |
+| 9. Filters and Adjustments | 11/11 | Complete | 2026-12-12 |
+| 10. Review Follow-ups and Release Prep | 12/12 | Complete    | 2026-12-18 |
+| 10.1. Auto-Collage | 24/24 | Complete    | 2026-12-18 |
 | 10.2. On-Device Image Recognition | 0/0 | Not started | - |
 | 10.3. Trip and Scene Suggestions | 0/0 | Not started | - |
 
@@ -228,7 +229,7 @@ Plans:
   4. Editor "Zurück" returns to the start screen without a dialog and keeps selection, collage, style, filter, aspect and framing; the start screen shows the selection with remove controls, "Bilder hinzufügen" (appends via the Photo Picker, then the editor), "Collage bearbeiten" and "Neue Collage" (asks, then clears everything); a changed count keeps aspect, style, filter and framing; the restart notice also covers a retained selection
   5. "Speichern und teilen" has theme-token padding and at 320 px the dialog's buttons stack instead of touching their edges
 **Depends on:** Phase 9
-**Plans:** 11/13 plans executed
+**Plans:** 12/12 plans complete
 
 Plans:
 **Wave 1**
@@ -257,7 +258,7 @@ Plans:
 - [x] 10-11-PLAN.md — Code review + critical fixes, full gates, docs record Phase 10 as built
 
 **Wave 8** *(blocked on Wave 7 completion)*
-- [ ] 10-13-PLAN.md — Owner check on desktop, phone or emulator; milestone 13 ticked
+- [x] 10-13-PLAN.md — Owner check on desktop, phone or emulator; milestone 13 ticked
 
 ### Phase 10.1: Auto-Collage (INSERTED)
 
@@ -274,7 +275,7 @@ Plans:
 6. Every criterion K1-K17 and the shared rules have host tests (positive, threshold just missed, missing data); `cargo test --workspace`, clippy and fmt are green; the owner accepted the feature on desktop and Android
 
 **Depends on:** Phase 10
-**Plans:** 23/24 plans executed
+**Plans:** 24/24 plans complete
 
 Plans:
 **Wave 1**
@@ -329,7 +330,7 @@ Plans:
 - [x] 10.1-23-PLAN.md — Code review + critical fixes, full gates, docs (ARCHITECTURE, STORE_PLAN, PLAN, AUTO_COLLAGE_PLAN, CLAUDE.md commands)
 
 **Wave 15** *(blocked on Wave 14 completion)*
-- [ ] 10.1-24-PLAN.md — Owner check on desktop, phone or emulator; milestone 14 ticked
+- [x] 10.1-24-PLAN.md — Owner check on desktop, phone or emulator; milestone 14 ticked
 
 ### Phase 10.2: On-Device Image Recognition (INSERTED)
 

@@ -46,12 +46,12 @@
     {
       "number": "10",
       "name": "Review Follow-ups and Release Prep",
-      "status": "in_progress"
+      "status": "complete"
     },
     {
       "number": "10.1",
       "name": "Auto-Collage",
-      "status": "in_progress"
+      "status": "complete"
     },
     {
       "number": "10.2",
@@ -65,9 +65,9 @@
     }
   ],
   "next": {
-    "command": "/gsd-progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 11 of 14 · 57% · executing"
+    "command": "$gsd-progress --next",
+    "label": "Advance to the next step (plan phase 10.2)",
+    "reason": "Phase 12 of 14 — needs a plan"
   },
-  "updated_at": "2026-12-18T08:17:02.702Z"
+  "updated_at": "2026-12-18T09:12:40.602Z"
 }

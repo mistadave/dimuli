@@ -3,9 +3,9 @@ phase: "10"
 slug: "review-follow-ups-and-release-prep"
 # status lifecycle: draft (seeded by plan-phase) → validated (set by validate-phase §6)
 # audit-milestone §5.5 distinguishes NOT-VALIDATED (draft) from PARTIAL (validated + nyquist_compliant: false) (#2117)
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: validated
+nyquist_compliant: true
+wave_0_complete: true
 created: "2026-12-13"
 ---
 
@@ -42,31 +42,31 @@ created: "2026-12-13"
 
 | Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
 |---------|------|------|-------------|------------|-----------------|-----------|-------------------|-------------|--------|
-| 10-01-01 | 01 | 1 | all twelve IDs | T-10-01 | — | docs gate | `node "$HOME/.claude/gsd-core/bin/gsd-tools.cjs" query init.plan-phase 10` (phase_req_ids) | ✅ | ⬜ pending |
-| 10-01-02 | 01 | 1 | all twelve IDs | T-10-SC | no code touched | docs gate | `git diff --quiet f1e5051 -- CLAUDE.md docs/ARCHITECTURE.md crates android` | ✅ | ⬜ pending |
-| 10-02-01 | 02 | 1 | FILT-07 | T-10-02 | slider index via get, clamped | unit | `cargo test -p dimuli-app --lib filter_neutral_` | ❌ W0 (red-first in task) | ⬜ pending |
-| 10-02-02 | 02 | 1 | POLI-03 | T-10-03 | no binding loop | build + human-check | `cargo build -p dimuli-app` | ✅ | ⬜ pending |
-| 10-03-01 | 03 | 1 | SEL-04 | T-10-04 | counts and template checked | unit | `cargo test -p collage-core --lib with_images_` | ❌ W0 (red-first in task) | ⬜ pending |
-| 10-03-02 | 03 | 1 | SEL-04 | T-10-04 | valid for every count/template/format | unit | `cargo test -p collage-core --lib with_images_` | ❌ W0 (red-first in task) | ⬜ pending |
-| 10-04-01 | 04 | 1 | REL-01, REL-02, ANDR-09 | T-10-05, T-10-07, T-10-08 | keystore.properties ignored; not debuggable; clean exit on bridge failure | gradle + emulator | `android/scripts/check-apk.sh android/app/build/outputs/apk/release/app-release.apk`; nokeep logcat gate | ✅ scripts | ⬜ pending |
-| 10-04-02 | 04 | 1 | REL-01, REL-02, REL-03 | T-10-06 | fails before buildRust without signing data | gradle | `android/gradlew -p android assembleRelease -PrustAbis=x86_64 --console=plain` (no data); `assembleDebug` twice (UP-TO-DATE) | ✅ | ⬜ pending |
-| 10-04-03 | 04 | 1 | REL-01 | T-10-05 | no test password tracked | docs gate | `grep -c 'keytool -genkeypair' docs/STORE_PLAN.md` | ✅ | ⬜ pending |
-| 10-05-01 | 05 | 2 | SEL-02, SEL-03, SEL-05 | T-10-11, T-10-14 | every dropped path forgotten; desktop never deletes | unit | `cargo test -p dimuli-app --lib discard_` | ❌ W0 (red-first in task) | ⬜ pending |
-| 10-05-02 | 05 | 2 | SEL-02, SEL-03 | T-10-10, T-10-12 | delete only canonical cacheDir/picked/img-<n> | emulator | `run-as ch.staeheli.dimuli ls cache/picked` listings (p10-05-ls-*.txt) | ✅ | ⬜ pending |
-| 10-06-01 | 06 | 3 | SEL-01, SEL-05, SEL-06 | T-10-15, T-10-16 | discard only behind the dialog | unit | `cargo test -p dimuli-app --lib retained_` | ❌ W0 (red-first in task) | ⬜ pending |
-| 10-06-02 | 06 | 3 | SEL-01, SEL-05 | — | — | build + human-check | `cargo build -p dimuli-app` | ✅ | ⬜ pending |
-| 10-07-01 | 07 | 4 | SEL-03, SEL-04 | T-10-18 | remove index validated | unit | `cargo test -p dimuli-app --lib selection_remove_` | ❌ W0 (red-first in task) | ⬜ pending |
-| 10-07-02 | 07 | 4 | SEL-02, SEL-04 | T-10-19, T-10-20 | cap 36; kept paths never forgotten | unit | `cargo test -p dimuli-app --lib selection_add_` | ❌ W0 (red-first in task) | ⬜ pending |
-| 10-08-01 | 08 | 5 | SEL-02 | T-10-21, T-10-22 | preview budget; reload paths never forgotten | unit | `cargo test -p dimuli-app --lib preview_budget_` | ❌ W0 (red-first in task) | ⬜ pending |
-| 10-08-02 | 08 | 5 | SEL-02 | T-10-21 | budget invariant over add sequences | unit | `cargo test -p dimuli-app --lib preview_budget_` | ❌ W0 (red-first in task) | ⬜ pending |
-| 10-09-01 | 09 | 5 | SEL-03 | T-10-23, T-10-24 | — | unit + build | `cargo test -p dimuli-app --lib selection_view_` | ❌ W0 (red-first in task) | ⬜ pending |
-| 10-09-02 | 09 | 5 | SEL-02 | — | — | build + human-check | `cargo build -p dimuli-app` | ✅ | ⬜ pending |
-| 10-10-01 | 10 | 6 | SEL-01..06, FILT-07, POLI-03 | T-10-25, T-10-26 | cache empty after Neue Collage; VmHWM < 1 GiB | emulator | logcat and listing gates (p10-10-flow-logcat.txt, p10-10-ls.txt, p10-10-mem-36.txt) | ✅ | ⬜ pending |
-| 10-10-02 | 10 | 6 | SEL-01..05, REL-02 | T-10-27 | 14 bridge members survive R8 | emulator + release | `android/scripts/check-apk.sh android/app/build/outputs/apk/release/app-release.apk`; dex and release logcat gates | ✅ | ⬜ pending |
-| 10-11-01 | 11 | 7 | all twelve IDs | T-10-28, T-10-SC | review checklist; no new dependency | review + full gates | full suite + Android lint + `scripts/update-licenses.sh --check` + check-apk + smoke | ✅ | ⬜ pending |
-| 10-11-02 | 11 | 7 | all twelve IDs | T-10-29 | — | docs gate | `grep -c 'forgetPicked' docs/ARCHITECTURE.md` | ✅ | ⬜ pending |
-| 10-13-01 | 13 | 9 | all twelve IDs | T-10-33, T-10-34 | phone only gets smoke.sh | kit gates | `grep -q 'SMOKE OK emulator-5554' android/build/smoke/p10-13-smoke-5554.txt` | ✅ | ⬜ pending |
-| 10-13-02 | 13 | 9 | all twelve IDs | — | — | manual (owner) | — | n/a | ⬜ pending |
+| 10-01-01 | 01 | 1 | all twelve IDs | T-10-01 | — | docs gate | `node "$HOME/.claude/gsd-core/bin/gsd-tools.cjs" query init.plan-phase 10` (phase_req_ids) | ✅ | ✅ green |
+| 10-01-02 | 01 | 1 | all twelve IDs | T-10-SC | no code touched | docs gate | `git diff --quiet f1e5051 -- CLAUDE.md docs/ARCHITECTURE.md crates android` | ✅ | ✅ green |
+| 10-02-01 | 02 | 1 | FILT-07 | T-10-02 | slider index via get, clamped | unit | `cargo test -p dimuli-app --lib filter_neutral_` | ✅ implemented and tested | ✅ green |
+| 10-02-02 | 02 | 1 | POLI-03 | T-10-03 | no binding loop | build + human-check | `cargo build -p dimuli-app` | ✅ | ✅ green |
+| 10-03-01 | 03 | 1 | SEL-04 | T-10-04 | counts and template checked | unit | `cargo test -p collage-core --lib with_images_` | ✅ implemented and tested | ✅ green |
+| 10-03-02 | 03 | 1 | SEL-04 | T-10-04 | valid for every count/template/format | unit | `cargo test -p collage-core --lib with_images_` | ✅ implemented and tested | ✅ green |
+| 10-04-01 | 04 | 1 | REL-01, REL-02, ANDR-09 | T-10-05, T-10-07, T-10-08 | keystore.properties ignored; not debuggable; clean exit on bridge failure | gradle + emulator | `android/scripts/check-apk.sh android/app/build/outputs/apk/release/app-release.apk`; nokeep logcat gate | ✅ scripts | ✅ green |
+| 10-04-02 | 04 | 1 | REL-01, REL-02, REL-03 | T-10-06 | fails before buildRust without signing data | gradle | `android/gradlew -p android assembleRelease -PrustAbis=x86_64 --console=plain` (no data); `assembleDebug` twice (UP-TO-DATE) | ✅ | ✅ green |
+| 10-04-03 | 04 | 1 | REL-01 | T-10-05 | no test password tracked | docs gate | `grep -c 'keytool -genkeypair' docs/STORE_PLAN.md` | ✅ | ✅ green |
+| 10-05-01 | 05 | 2 | SEL-02, SEL-03, SEL-05 | T-10-11, T-10-14 | every dropped path forgotten; desktop never deletes | unit | `cargo test -p dimuli-app --lib discard_` | ✅ implemented and tested | ✅ green |
+| 10-05-02 | 05 | 2 | SEL-02, SEL-03 | T-10-10, T-10-12 | delete only canonical cacheDir/picked/img-<n> | emulator | `run-as ch.staeheli.dimuli ls cache/picked` listings (p10-05-ls-*.txt) | ✅ | ✅ green |
+| 10-06-01 | 06 | 3 | SEL-01, SEL-05, SEL-06 | T-10-15, T-10-16 | discard only behind the dialog | unit | `cargo test -p dimuli-app --lib retained_` | ✅ implemented and tested | ✅ green |
+| 10-06-02 | 06 | 3 | SEL-01, SEL-05 | — | — | build + human-check | `cargo build -p dimuli-app` | ✅ | ✅ green |
+| 10-07-01 | 07 | 4 | SEL-03, SEL-04 | T-10-18 | remove index validated | unit | `cargo test -p dimuli-app --lib selection_remove_` | ✅ implemented and tested | ✅ green |
+| 10-07-02 | 07 | 4 | SEL-02, SEL-04 | T-10-19, T-10-20 | cap 36; kept paths never forgotten | unit | `cargo test -p dimuli-app --lib selection_add_` | ✅ implemented and tested | ✅ green |
+| 10-08-01 | 08 | 5 | SEL-02 | T-10-21, T-10-22 | preview budget; reload paths never forgotten | unit | `cargo test -p dimuli-app --lib preview_budget_` | ✅ implemented and tested | ✅ green |
+| 10-08-02 | 08 | 5 | SEL-02 | T-10-21 | budget invariant over add sequences | unit | `cargo test -p dimuli-app --lib preview_budget_` | ✅ implemented and tested | ✅ green |
+| 10-09-01 | 09 | 5 | SEL-03 | T-10-23, T-10-24 | — | unit + build | `cargo test -p dimuli-app --lib selection_view_` | ✅ implemented and tested | ✅ green |
+| 10-09-02 | 09 | 5 | SEL-02 | — | — | build + human-check | `cargo build -p dimuli-app` | ✅ | ✅ green |
+| 10-10-01 | 10 | 6 | SEL-01..06, FILT-07, POLI-03 | T-10-25, T-10-26 | cache empty after Neue Collage; VmHWM < 1 GiB | emulator | logcat and listing gates (p10-10-flow-logcat.txt, p10-10-ls.txt, p10-10-mem-36.txt) | ✅ | ✅ green |
+| 10-10-02 | 10 | 6 | SEL-01..05, REL-02 | T-10-27 | 14 bridge members survive R8 | emulator + release | `android/scripts/check-apk.sh android/app/build/outputs/apk/release/app-release.apk`; dex and release logcat gates | ✅ | ✅ green |
+| 10-11-01 | 11 | 7 | all twelve IDs | T-10-28, T-10-SC | review checklist; no new dependency | review + full gates | full suite + Android lint + `scripts/update-licenses.sh --check` + check-apk + smoke | ✅ | ✅ green |
+| 10-11-02 | 11 | 7 | all twelve IDs | T-10-29 | — | docs gate | `grep -c 'forgetPicked' docs/ARCHITECTURE.md` | ✅ | ✅ green |
+| 10-13-01 | 13 | 9 | all twelve IDs | T-10-33, T-10-34 | phone only gets smoke.sh | kit gates | `grep -q 'SMOKE OK emulator-5554' android/build/smoke/p10-13-smoke-5554.txt` | ✅ | ✅ green |
+| 10-13-02 | 13 | 9 | all twelve IDs | — | — | manual (owner) | — | n/a | ✅ green |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
@@ -74,10 +74,10 @@ created: "2026-12-13"
 
 ## Wave 0 Requirements
 
-- [ ] `crates/dimuli-app/src/state.rs` tests `filter_neutral_*`, `discard_*`, `retained_*`, `selection_remove_*`, `selection_add_*`, `preview_budget_*` (written red-first inside the TDD tasks of 10-02, 10-05, 10-06, 10-07, 10-08)
-- [ ] `crates/collage-core/src/collage.rs` tests `with_images_*` (10-03)
-- [ ] `crates/dimuli-app/src/images.rs` and `crates/dimuli-app/src/view.rs` tests `preview_budget_*` and `selection_view_*` (10-08, 10-09)
-- [ ] `android/keystore.properties.example` and the `.gitignore` entry (10-04)
+- [x] `crates/dimuli-app/src/state.rs` tests `filter_neutral_*`, `discard_*`, `retained_*`, `selection_remove_*`, `selection_add_*`, `preview_budget_*` (written red-first inside the TDD tasks of 10-02, 10-05, 10-06, 10-07, 10-08)
+- [x] `crates/collage-core/src/collage.rs` tests `with_images_*` (10-03)
+- [x] `crates/dimuli-app/src/images.rs` and `crates/dimuli-app/src/view.rs` tests `preview_budget_*` and `selection_view_*` (10-08, 10-09)
+- [x] `android/keystore.properties.example` and the `.gitignore` entry (10-04)
 
 *No new test framework or crate is needed; existing infrastructure covers all phase requirements.*
 
@@ -96,11 +96,11 @@ created: "2026-12-13"
 
 ## Validation Sign-Off
 
-- [ ] All tasks have `<automated>` verify or Wave 0 dependencies
-- [ ] Sampling continuity: no 3 consecutive tasks without automated verify
-- [ ] Wave 0 covers all MISSING references
-- [ ] No watch-mode flags
-- [ ] Feedback latency < 60s per task test run
-- [ ] `nyquist_compliant: true` set in frontmatter
+- [x] All tasks have `<automated>` verify or Wave 0 dependencies
+- [x] Sampling continuity: no 3 consecutive tasks without automated verify
+- [x] Wave 0 covers all MISSING references
+- [x] No watch-mode flags
+- [x] Feedback latency < 60s per task test run
+- [x] `nyquist_compliant: true` set in frontmatter
 
-**Approval:** pending
+**Approval:** 2026-12-18 - approved by owner
