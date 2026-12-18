@@ -78,5 +78,6 @@ Alle Befehle im Repo-Wurzelverzeichnis. Echtes Gerät: per usbipd an WSL anhäng
 - Nach Abschluss eines Meilensteins bzw. vor dem Commit neuer Funktionalität den Subagent `code-reviewer`
   (`.claude/agents/code-reviewer.md`) ausführen und kritische Befunde beheben. Kein erneutes Review, wenn die
   Änderungen nur Befunde eines vorherigen Reviews umsetzen, sowie bei reinen Doku-/Konfigurationsänderungen.
+- Nach der Abnahme eines Meilensteins bzw. einer Phase die Version passend zum Umfang anheben (Regeln: `docs/PLAN.md`, „Versionierung“).
 - Nicht ohne ausdrückliche Aufforderung committen oder pushen.
 - Code und Kommentare auf Englisch, Kommunikation auf Deutsch.

@@ -127,6 +127,18 @@ erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schr
   - Vorab klären, warum die Kriterien bei echten Galerien leer sind: fehlendes GPS, Erkennung von „Zuhause“, Schwellen wie 1500 m oder 50 km, Analysefenster von 24 Monaten.
   - Gibt es keine passenden Fotos, bleibt ein Kriterium leer; falsche Treffer sind keine Lösung. Es gelten die Bedingungen aus 15. Abnahme mit eigenen Fotos auf dem Telefon.
 
+## Versionierung
+
+Die Version folgt den Meilensteinen und dem, was umgesetzt wurde (Besitzer, 18.12.2026):
+
+- **Neue Funktionen** (Meilenstein abgenommen): mittlere Stelle erhöhen, z. B. 0.1.0 → 0.2.0.
+- **Nur Korrekturen** zwischen zwei Meilensteinen: letzte Stelle erhöhen, z. B. 0.2.0 → 0.2.1.
+- **Reine Doku- oder Planungsänderungen:** keine neue Version.
+- `versionCode` steigt bei jeder neuen Version um 1.
+
+Vorgesehen: 0.2.0 nach Meilenstein 14, 0.3.0 nach 15, 0.4.0 nach 16, 1.0.0 für den Play Store. Die Version steht in `Cargo.toml`
+(Info-Bildschirm) und in `android/app/build.gradle.kts` (`versionName`, `versionCode`); beide werden zusammen geändert.
+
 ## Wichtige Abhängigkeiten
 `slint` (+ `slint-build`), `image`, `tiny-skia`, `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.
 
