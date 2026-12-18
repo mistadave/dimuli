@@ -25,7 +25,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 9: Filters and Adjustments** - Filter presets plus manual adjustments (brightness, contrast, saturation, tint, fade, warmth, ...) in preview and export (completed 2026-12-12)
 - [x] **Phase 10: Review Follow-ups and Release Prep** - signed Gradle release build, filter back to "Original", quit on bridge failure, edit the picked selection, dialog button padding (completed 2026-12-18)
 - [x] **Phase 10.1: Auto-Collage** (completed 2026-12-18)
-- [ ] **Phase 10.1.1: GitHub Actions CI and APK Builds**
+- [x] **Phase 10.1.1: GitHub Actions CI and APK Builds** (completed 2026-12-18)
 - [ ] **Phase 10.2: On-Device Image Recognition** - modern on-device model replaces the framework FaceDetector; reliable group photos, selfies and landscapes
 - [ ] **Phase 10.3: Trip and Scene Suggestions** - trips, mountains, beach and further scenes yield suggestions on real galleries instead of staying empty
 - [ ] **Phase 11: Owner Upload Key**
@@ -171,7 +171,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 9. Filters and Adjustments | 11/11 | Complete | 2026-12-12 |
 | 10. Review Follow-ups and Release Prep | 12/12 | Complete    | 2026-12-18 |
 | 10.1. Auto-Collage | 24/24 | Complete    | 2026-12-18 |
-| 10.1.1. GitHub Actions CI and APK Builds | 0/1 | In Progress | - |
+| 10.1.1. GitHub Actions CI and APK Builds | 1/1 | Complete    | 2026-12-18 |
 | 10.2. On-Device Image Recognition | 0/0 | Not started | - |
 | 10.3. Trip and Scene Suggestions | 0/0 | Not started | - |
 
@@ -342,10 +342,10 @@ Plans:
 **Success Criteria** (what must be TRUE):
 1. A push to `main` runs formatting, Clippy and all workspace tests.
 2. A version tag runs the tests and builds a two-ABI debug APK, checks its version, signature, alignment and permissions, then uploads it as an artifact and attaches it to the GitHub Release.
-**Plans:** 1 plan
+**Plans:** 1/1 plans complete
 
 Plans:
-- [ ] 10.1.1-01-PLAN.md — Implement workflow, validate locally, push and verify both GitHub Actions runs.
+- [x] 10.1.1-01-PLAN.md — Implement workflow, validate locally, push and verify both GitHub Actions runs.
 
 ### Phase 10.2: On-Device Image Recognition (INSERTED)
 

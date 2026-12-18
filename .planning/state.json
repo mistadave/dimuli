@@ -59,6 +59,11 @@
       "status": "complete"
     },
     {
+      "number": "10.1.1",
+      "name": "GitHub Actions CI and APK Builds",
+      "status": "complete"
+    },
+    {
       "number": "10.2",
       "name": "On-Device Image Recognition",
       "status": "pending"
@@ -71,8 +76,8 @@
   ],
   "next": {
     "command": "$gsd-progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 12 of 15 · 73% · executing"
+    "label": "Advance to the next step (plan phase 10.2)",
+    "reason": "Phase 13 of 15 — needs a plan"
   },
-  "updated_at": "2026-12-18T09:16:40.895Z"
+  "updated_at": "2026-12-18T10:14:46.241Z"
 }

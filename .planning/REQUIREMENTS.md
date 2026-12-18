@@ -144,8 +144,8 @@ Auto-collage from the device gallery follows `docs/AUTO_COLLAGE_PLAN.md` and `10
 
 ## Post-v1 Requirements (committed, Phase 10.1.1)
 
-- [ ] **CI-01**: GitHub Actions runs formatting, Clippy and the Rust workspace tests on pushes to `main`.
-- [ ] **CI-02**: Version tags matching `vX.Y.Z` or `X.Y.Z` trigger a two-ABI Android debug APK build after tests, validate the version, signature, permissions and alignment, upload the APK as a workflow artifact and attach it to the GitHub Release for that tag.
+- [x] **CI-01**: GitHub Actions runs formatting, Clippy and the Rust workspace tests on pushes to `main`.
+- [x] **CI-02**: Version tags matching `vX.Y.Z` or `X.Y.Z` trigger a two-ABI Android debug APK build after tests, validate the version, signature, permissions and alignment, upload the APK as a workflow artifact and attach it to the GitHub Release for that tag.
 
 ## v2 Requirements
 
@@ -260,12 +260,12 @@ Which phases cover which requirements. Phase N corresponds to `docs/PLAN.md` mil
 | AUTO-09 | Phase 10.1 | Complete |
 | AUTO-10 | Phase 10.1 | Complete |
 | AUTO-11 | Phase 10.1 | Complete |
-| CI-01 | Phase 10.1.1 | Pending |
-| CI-02 | Phase 10.1.1 | Pending |
+| CI-01 | Phase 10.1.1 | Complete |
+| CI-02 | Phase 10.1.1 | Complete |
 
 **Coverage:**
 - v1 requirements: 35 total (35 complete)
-- Post-v1 committed requirements: 39 total (37 complete, 2 pending)
+- Post-v1 committed requirements: 39 total (39 complete, 0 pending)
 - Mapped to phases: 74 of 74
 - Unmapped: 0 ✓
 
