@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "collage-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "dimuli-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "android_logger",
  "collage-core",
