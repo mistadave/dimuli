@@ -102,3 +102,9 @@ android/scripts/smoke.sh -u -s <SERIAL> android/app/build/outputs/apk/release/ap
 
 dimuli steht unter der [Apache License 2.0](LICENSE). Die Lizenzen der verwendeten Bibliotheken
 zeigt die App unter „Info“ an (`crates/dimuli-app/licenses/`).
+
+## GitHub Actions
+
+Auf `main` laufen bei jedem Push Formatprüfung, Clippy und die Rust-Tests. Ein Versions-Tag wie `v0.2.0` (auch `0.2.0`) startet nach den Tests den Android-Build für beide ABIs. Die Version in `Cargo.toml` und `android/app/build.gradle.kts` muss dem Tag entsprechen. Die geprüfte Debug-APK steht im jeweiligen Actions-Lauf unter **Artifacts** zum Download bereit.
+
+Die Debug-APK wird mit dem Debug-Schlüssel des Runners signiert. Für ein Update einer bereits anders signierten Installation ist derselbe Schlüssel erforderlich.

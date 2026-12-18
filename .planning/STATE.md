@@ -1,20 +1,20 @@
 ---
 gsd_state_version: "1.0"
-current_phase: "10.2"
-current_phase_name: On-Device Image Recognition
-current_plan: Not started
-status: planning
-stopped_at: Phase 10.1 complete, ready to plan Phase 10.2
-last_updated: "2026-12-18T09:12:40.590Z"
+current_phase: 10.1.1
+current_phase_name: GitHub Actions CI and APK Builds
+current_plan: 1
+status: executing
+stopped_at: Phase 10.1.1 GitHub Actions workflow implementation
+last_updated: "2026-12-18T09:16:40.879Z"
 last_activity: 2026-12-18
-last_activity_desc: Phase 10.1 complete, transitioned to Phase 10.2
-state_head: 49a450b689a4362a4171d0e57ee23217846db69e
+last_activity_desc: Phase 10.1.1 execution started
+state_head: c830edf1ad0f5dce699cdc574cde2c0e765982fc
 progress:
-  total_phases: 14
+  total_phases: 15
   completed_phases: 11
-  total_plans: 71
+  total_plans: 72
   completed_plans: 70
-  percent: 79
+  percent: 73
 ---
 
 # Project State
@@ -24,18 +24,18 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-13)
 
 **Core value:** A user can turn a handful of photos into one well-arranged collage image and get it into their gallery in a few taps.
-**Current focus:** Phase 10.2 — On-Device Image Recognition
+**Current focus:** Phase 10.1.1 — GitHub Actions CI and APK Builds
 
 ## Current Position
 
-Phase: 10.2 — On-Device Image Recognition
-Current Plan: Not started
-Total Plans in Phase: 0
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-18 — Phase 10.1 complete, transitioned to Phase 10.2
+Phase: 10.1.1 (GitHub Actions CI and APK Builds) — EXECUTING
+Current Plan: 1
+Total Plans in Phase: 1
+Plan: 1 of 1
+Status: Executing Phase 10.1.1
+Last activity: 2026-12-18 — Phase 10.1.1 execution started
 
-Progress: [████████░░] 79% of phases
+Progress: [███████░░░] 73% of phases
 
 ## Performance Metrics
 
@@ -81,6 +81,7 @@ Progress: [████████░░] 79% of phases
 - Phase 10.1 inserted after Phase 10: Auto-Collage: Galerie-Vorschläge nach docs/AUTO_COLLAGE_PLAN.md; vor Phase 11 (Upload-Schlüssel bleibt letzter Schritt)
 - Phase 10.2 inserted after Phase 10.1: On-Device Image Recognition (Meilenstein 15): modernes Modell statt FaceDetector für Gruppenfotos, Selfies und Landschaften; vor Phase 11
 - Phase 10.3 inserted after Phase 10.2: Trip and Scene Suggestions (Meilenstein 16): Reisen, In den Bergen, Am Strand und weitere Motive; vor Phase 11
+- Phase 10.1.1 inserted after Phase 10.1: GitHub Actions CI and APK Builds (URGENT)
 
 ### Decisions
 
@@ -130,5 +131,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-18
-Stopped at: Phase 10.1 complete, ready to plan Phase 10.2
-Next action: Discuss and plan Phase 10.2
+Stopped at: Phase 10.1.1 GitHub Actions workflow implementation
+Next action: Verify GitHub Actions on main and a version tag

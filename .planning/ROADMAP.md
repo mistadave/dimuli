@@ -25,6 +25,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 9: Filters and Adjustments** - Filter presets plus manual adjustments (brightness, contrast, saturation, tint, fade, warmth, ...) in preview and export (completed 2026-12-12)
 - [x] **Phase 10: Review Follow-ups and Release Prep** - signed Gradle release build, filter back to "Original", quit on bridge failure, edit the picked selection, dialog button padding (completed 2026-12-18)
 - [x] **Phase 10.1: Auto-Collage** (completed 2026-12-18)
+- [ ] **Phase 10.1.1: GitHub Actions CI and APK Builds**
 - [ ] **Phase 10.2: On-Device Image Recognition** - modern on-device model replaces the framework FaceDetector; reliable group photos, selfies and landscapes
 - [ ] **Phase 10.3: Trip and Scene Suggestions** - trips, mountains, beach and further scenes yield suggestions on real galleries instead of staying empty
 - [ ] **Phase 11: Owner Upload Key**
@@ -155,7 +156,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 10.1 → 10.2 → 10.3 → 11 (Phase 11, the store upload key, stays last)
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 10.1 → 10.1.1 → 10.2 → 10.3 → 11 (Phase 11, the store upload key, stays last)
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -170,6 +171,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 9. Filters and Adjustments | 11/11 | Complete | 2026-12-12 |
 | 10. Review Follow-ups and Release Prep | 12/12 | Complete    | 2026-12-18 |
 | 10.1. Auto-Collage | 24/24 | Complete    | 2026-12-18 |
+| 10.1.1. GitHub Actions CI and APK Builds | 0/1 | In Progress | - |
 | 10.2. On-Device Image Recognition | 0/0 | Not started | - |
 | 10.3. Trip and Scene Suggestions | 0/0 | Not started | - |
 
@@ -332,11 +334,24 @@ Plans:
 **Wave 15** *(blocked on Wave 14 completion)*
 - [x] 10.1-24-PLAN.md — Owner check on desktop, phone or emulator; milestone 14 ticked
 
+### Phase 10.1.1: GitHub Actions CI and APK Builds (INSERTED)
+
+**Goal:** GitHub Actions runs workspace checks on pushes to `main` and builds a verified Android APK for both ABIs on version tags (`vX.Y.Z` or `X.Y.Z`). The tag must match the declared app version. The debug APK is available as a workflow artifact.
+**Requirements:** CI-01, CI-02
+**Depends on:** Phase 10.1
+**Success Criteria:**
+1. A push to `main` runs formatting, Clippy and all workspace tests.
+2. A version tag runs the tests and builds a two-ABI debug APK, checks its version, signature, alignment and permissions, then uploads it as an artifact.
+**Plans:** 1 plan
+
+Plans:
+- [ ] 10.1.1-01-PLAN.md — Implement workflow, validate locally, push and verify both GitHub Actions runs.
+
 ### Phase 10.2: On-Device Image Recognition (INSERTED)
 
 **Goal:** A modern on-device model replaces the framework `FaceDetector`, so that group photos and selfies are recognised reliably and real landscapes are told apart from other subjects (owner decision of 2026-12-18 after testing Phase 10.1 on their own photos: group photos were titled as landscapes, and a tyre counted as a landscape). Where recognition holds, the neutral title "Farbige Momente" can become "Landschaften" again. Constraints: runs fully on the device, no INTERNET permission, no telemetry, no person recognition. Research first: library and model (licence, APK size, 16 KB alignment, scan time against D-19); new dependencies need the owner's approval. Corresponds to milestone 15 in `docs/PLAN.md`.
 **Requirements**: TBD
-**Depends on:** Phase 10.1
+**Depends on:** Phase 10.1.1
 **Plans:** 0 plans
 
 Plans:

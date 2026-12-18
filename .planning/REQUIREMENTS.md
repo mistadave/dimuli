@@ -142,6 +142,11 @@ Auto-collage from the device gallery follows `docs/AUTO_COLLAGE_PLAN.md` and `10
 - [x] **AUTO-10**: Android: Kotlin requests the permissions with the framework APIs of the `NativeActivity`, re-checks on `onResume`, queries MediaStore (excluding `Pictures/dimuli`, screenshots and edges < 200 px), reads EXIF with the framework `ExifInterface`, writes 256 px thumbnails to `cacheDir/suggest/` (cleared on start), counts faces with `FaceDetector`, sends results to Rust in batches (MediaStore data first), cancels on `onStop`, and opens a suggestion through the existing picker copy path (D-07..D-11).
 - [x] **AUTO-11**: Measured on the emulator with 3000 EXIF test photos with GPS: first suggestions < 2 s, full scan < 30 s, `VmHWM` < 400 MB, no ANR; the permission matrix passes on API 33/36/37; the face-based criteria are calibrated by the owner on a real device (D-19).
 
+## Post-v1 Requirements (committed, Phase 10.1.1)
+
+- [ ] **CI-01**: GitHub Actions runs formatting, Clippy and the Rust workspace tests on pushes to `main`.
+- [ ] **CI-02**: Version tags matching `vX.Y.Z` or `X.Y.Z` trigger a two-ABI Android debug APK build after tests, validate the version, signature, permissions and alignment, and upload the APK as a workflow artifact.
+
 ## v2 Requirements
 
 Deferred to a future release. Tracked but not in the current roadmap. The architecture does not block any of these.
@@ -255,11 +260,13 @@ Which phases cover which requirements. Phase N corresponds to `docs/PLAN.md` mil
 | AUTO-09 | Phase 10.1 | Complete |
 | AUTO-10 | Phase 10.1 | Complete |
 | AUTO-11 | Phase 10.1 | Complete |
+| CI-01 | Phase 10.1.1 | Pending |
+| CI-02 | Phase 10.1.1 | Pending |
 
 **Coverage:**
 - v1 requirements: 35 total (35 complete)
-- Post-v1 committed requirements: 37 total (37 complete, 0 pending)
-- Mapped to phases: 72 of 72
+- Post-v1 committed requirements: 39 total (37 complete, 2 pending)
+- Mapped to phases: 74 of 74
 - Unmapped: 0 ✓
 
 ---

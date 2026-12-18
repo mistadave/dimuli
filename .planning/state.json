@@ -44,6 +44,11 @@
       "status": "complete"
     },
     {
+      "number": "9",
+      "name": "Filters and Adjustments",
+      "status": "complete"
+    },
+    {
       "number": "10",
       "name": "Review Follow-ups and Release Prep",
       "status": "complete"
@@ -66,8 +71,8 @@
   ],
   "next": {
     "command": "$gsd-progress --next",
-    "label": "Advance to the next step (plan phase 10.2)",
-    "reason": "Phase 12 of 14 — needs a plan"
+    "label": "Advance to the next step",
+    "reason": "Phase 12 of 15 · 73% · executing"
   },
-  "updated_at": "2026-12-18T09:12:40.602Z"
+  "updated_at": "2026-12-18T09:16:40.895Z"
 }
