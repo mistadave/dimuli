@@ -26,6 +26,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 10: Review Follow-ups and Release Prep** - signed Gradle release build, filter back to "Original", quit on bridge failure, edit the picked selection, dialog button padding
 - [ ] **Phase 10.1: Auto-Collage**
 - [ ] **Phase 10.2: On-Device Image Recognition** - modern on-device model replaces the framework FaceDetector; reliable group photos, selfies and landscapes
+- [ ] **Phase 10.3: Trip and Scene Suggestions** - trips, mountains, beach and further scenes yield suggestions on real galleries instead of staying empty
 - [ ] **Phase 11: Owner Upload Key**
 
 ## Phase Details
@@ -169,6 +170,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 10. Review Follow-ups and Release Prep | 11/13 | In Progress | - |
 | 10.1. Auto-Collage | 21/24 | In Progress | - |
 | 10.2. On-Device Image Recognition | 0/0 | Not started | - |
+| 10.3. Trip and Scene Suggestions | 0/0 | Not started | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -331,7 +333,7 @@ Plans:
 
 ### Phase 10.2: On-Device Image Recognition (INSERTED)
 
-**Goal:** A modern on-device model replaces the framework `FaceDetector`, so that group photos and selfies are recognised reliably and real landscapes are told apart from other subjects (owner decision of 2026-12-18 after testing Phase 10.1 on their own photos: group photos were titled as landscapes, and a tyre counted as a landscape). Where recognition holds, the neutral title "Farbige Momente" can become "Landschaften" again. Location and scene criteria must also yield suggestions instead of staying empty on real galleries (owner request, 2026-12-18): improve "Reisen" and "In den Bergen", add "Am Strand" and evaluate further scenes, recognising scenes from image content and not only from GPS and altitude; first find out why they are empty (missing GPS, home detection, thresholds such as 1500 m, the 24-month analysis window). Constraints: runs fully on the device, no INTERNET permission, no telemetry, no person recognition. Research first: library and model (licence, APK size, 16 KB alignment, scan time against D-19); new dependencies need the owner's approval. Corresponds to milestone 15 in `docs/PLAN.md`.
+**Goal:** A modern on-device model replaces the framework `FaceDetector`, so that group photos and selfies are recognised reliably and real landscapes are told apart from other subjects (owner decision of 2026-12-18 after testing Phase 10.1 on their own photos: group photos were titled as landscapes, and a tyre counted as a landscape). Where recognition holds, the neutral title "Farbige Momente" can become "Landschaften" again. Constraints: runs fully on the device, no INTERNET permission, no telemetry, no person recognition. Research first: library and model (licence, APK size, 16 KB alignment, scan time against D-19); new dependencies need the owner's approval. Corresponds to milestone 15 in `docs/PLAN.md`.
 **Requirements**: TBD
 **Depends on:** Phase 10.1
 **Plans:** 0 plans
@@ -339,11 +341,21 @@ Plans:
 Plans:
 - [ ] TBD (run /gsd-plan-phase 10.2 to break down)
 
+### Phase 10.3: Trip and Scene Suggestions (INSERTED)
+
+**Goal:** Location and scene criteria yield suggestions on real galleries instead of staying empty (owner request, 2026-12-18): improve "Reisen" and "In den Bergen", add "Am Strand" and evaluate further scenes, recognising scenes from image content and not only from GPS and altitude. First find out why they are empty (missing GPS, home detection, thresholds such as 1500 m or 50 km, the 24-month analysis window). Without matching photos a criterion stays empty; false hits are no solution. The constraints of Phase 10.2 apply. Corresponds to milestone 16 in `docs/PLAN.md`.
+**Requirements**: TBD
+**Depends on:** Phase 10.2
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 10.3 to break down)
+
 ### Phase 11: Owner Upload Key
 
 **Goal:** The owner creates the real Play upload key outside the repository (one-way once published, D-02) and a release APK signed with it passes check-apk, apksigner, not-debuggable and the emulator smoke test. Moved out of Phase 10 so the owner can do it whenever they choose; the release mechanism itself is done and proven with a test key in Phase 10.
 **Requirements**: REL-01, REL-02 (owner-key part)
-**Depends on:** Phase 10.2 (the store signing is the very last step, after on-device image recognition)
+**Depends on:** Phase 10.3 (the store signing is the very last step, after the suggestion phases)
 **Plans:** 1 plan
 
 Plans:

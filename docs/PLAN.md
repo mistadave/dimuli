@@ -78,8 +78,8 @@ Was daraus folgt:
 ## Umsetzung in Meilensteinen
 
 **Reihenfolge der offenen Meilensteine (Besitzer, 15.12.2026):** 13 (Nachbesserungen; die Signier-Konfiguration in
-Gradle ist schon da) → 14 (Auto-Collage) → 15 (bessere Bilderkennung, ergänzt am 18.12.2026) → 10 (Play Store). Das **Signieren für den Store** (Upload-Schlüssel
-erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schritt**, erst nach Abschluss von 15.
+Gradle ist schon da) → 14 (Auto-Collage) → 15 (bessere Bilderkennung) → 16 (Reisen und Motive; beide ergänzt am 18.12.2026) → 10 (Play Store). Das **Signieren für den Store** (Upload-Schlüssel
+erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schritt**, erst nach Abschluss von 16.
 
 - [x] 0. **Plan festhalten:** Diesen Plan als `docs/PLAN.md` im Projekt ablegen und in `CLAUDE.md` darauf verweisen.
   Erledigte Meilensteine werden dort abgehakt.
@@ -118,9 +118,12 @@ erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schr
 - [ ] 14. **Auto-Collage:** Vorschläge aus der Galerie (mit Erlaubnis) nach 17 Kriterien (Tag, Ereignis, Ort, An diesem Tag, Reise, Feiertage, Favoriten, Farbthema …) als Mini-Vorschau; 2–3 automatisch auf dem Start, weitere über einen Kriterienkatalog. Eigener Plan in [`AUTO_COLLAGE_PLAN.md`](AUTO_COLLAGE_PLAN.md).
 - [ ] 15. **Bessere Bilderkennung auf dem Gerät** (Besitzer, 18.12.2026; GSD-Phase 10.2): Ein modernes Modell ersetzt den alten `FaceDetector` von Android, der beim Test mit echten Fotos viele Gruppenfotos nicht erkannt hat.
   - Ziel: Gruppenfotos und Selfies zuverlässig erkennen; echte Landschaften von anderen Motiven (z. B. einem Reifen) unterscheiden. Danach kann der neutrale Titel „Farbige Momente“ wieder durch „Landschaften“ ersetzt werden, wo er stimmt.
-  - Orts- und Motiv-Kriterien sollen Vorschläge zeigen statt leer zu bleiben: „Reisen“ und „In den Bergen“ verbessern, „Am Strand“ neu, weitere passende Motive prüfen. Motive auch am Bildinhalt erkennen, nicht nur an GPS und Höhe. Zuerst klären, warum die Kriterien bei echten Galerien leer sind (fehlendes GPS, Erkennung von „Zuhause“, Schwellen wie 1500 m, Analysefenster von 24 Monaten). Ohne passende Fotos bleibt ein Kriterium leer; falsche Treffer sind keine Lösung.
   - Bedingungen: läuft vollständig auf dem Gerät, keine `INTERNET`-Berechtigung, keine Telemetrie, keine Personenerkennung.
   - Vorab klären: Bibliothek und Modell (Lizenz, App-Größe, 16-KB-Alignment, Scan-Zeit). Neue Abhängigkeiten nur nach Freigabe durch den Besitzer. Abnahme mit eigenen Fotos auf dem Telefon.
+- [ ] 16. **Vorschläge für Reisen und Motive** (Besitzer, 18.12.2026; GSD-Phase 10.3, baut auf 15 auf): Kriterien wie „Reisen“ und „In den Bergen“ sollen Vorschläge zeigen, statt leer zu bleiben.
+  - Ziel: „Reisen“ und „In den Bergen“ verbessern, „Am Strand“ neu, weitere passende Motive prüfen. Motive auch am Bildinhalt erkennen, nicht nur an GPS und Höhe.
+  - Vorab klären, warum die Kriterien bei echten Galerien leer sind: fehlendes GPS, Erkennung von „Zuhause“, Schwellen wie 1500 m oder 50 km, Analysefenster von 24 Monaten.
+  - Gibt es keine passenden Fotos, bleibt ein Kriterium leer; falsche Treffer sind keine Lösung. Es gelten die Bedingungen aus 15. Abnahme mit eigenen Fotos auf dem Telefon.
 
 ## Wichtige Abhängigkeiten
 `slint` (+ `slint-build`), `image`, `tiny-skia`, `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.

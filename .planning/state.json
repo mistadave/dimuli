@@ -57,12 +57,17 @@
       "number": "10.2",
       "name": "On-Device Image Recognition",
       "status": "pending"
+    },
+    {
+      "number": "10.3",
+      "name": "Trip and Scene Suggestions",
+      "status": "pending"
     }
   ],
   "next": {
     "command": "/gsd-progress --next",
     "label": "Advance to the next step",
-    "reason": "Phase 11 of 13 · 67% · executing"
+    "reason": "Phase 11 of 14 · 67% · executing"
   },
-  "updated_at": "2026-12-18T07:46:33.723Z"
+  "updated_at": "2026-12-18T07:47:47.658Z"
 }
