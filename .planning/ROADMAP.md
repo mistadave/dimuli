@@ -28,6 +28,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 10.1.1: GitHub Actions CI and APK Builds** (completed 2026-12-18)
 - [ ] **Phase 10.2: On-Device Image Recognition** - modern on-device model replaces the framework FaceDetector; reliable group photos, selfies and landscapes
 - [ ] **Phase 10.3: Trip and Scene Suggestions** - trips, mountains, beach and further scenes yield suggestions on real galleries instead of staying empty
+- [ ] **Phase 10.4: Place Names from OpenStreetMap** - for later: place names such as "Grindelwald" in the titles of location suggestions, based on OpenStreetMap data
 - [ ] **Phase 11: Owner Upload Key**
 
 ## Phase Details
@@ -156,7 +157,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 10.1 → 10.1.1 → 10.2 → 10.3 → 11 (Phase 11, the store upload key, stays last)
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 10.1 → 10.1.1 → 10.2 → 10.3 → 10.4 → 11 (Phase 11, the store upload key, stays last)
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -174,6 +175,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 10.1.1. GitHub Actions CI and APK Builds | 1/1 | Complete    | 2026-12-18 |
 | 10.2. On-Device Image Recognition | 0/0 | Not started | - |
 | 10.3. Trip and Scene Suggestions | 0/0 | Not started | - |
+| 10.4. Place Names from OpenStreetMap | 0/0 | Not started | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -366,6 +368,18 @@ Plans:
 
 Plans:
 - [ ] TBD (run /gsd-plan-phase 10.3 to break down)
+
+### Phase 10.4: Place Names from OpenStreetMap (INSERTED)
+
+**Goal:** Suggestions based on location show a place name from OpenStreetMap data (e.g. "Grindelwald · Juli 2026" instead of "Gleicher Ort · Juli 2026"). Owner request of 2026-12-21, for later; not urgent and it does not block Phase 11. Corresponds to milestone 17 in `docs/PLAN.md`.
+**Decide first (owner):** offline or online. (a) Offline: a bundled extract of OpenStreetMap places; keeps "no INTERNET permission" and the promise "Orte verlassen das Gerät nie"; costs app size and coverage. (b) Online: a geocoding service; needs the INTERNET permission, sends photo coordinates to a third party, and so needs its own consent, new consent texts and changed store privacy details. Recommendation: offline.
+**Research:** licence and attribution of OpenStreetMap data (ODbL), usage policy of public geocoding services, data size for Switzerland, Europe and the world, how to pick the right name (village, city, region, peak). Supersedes D-22 of Phase 10.1 (no place names) and changes the location text in D-21 of Phase 10.2.
+**Requirements**: TBD
+**Depends on:** Phase 10.3
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 10.4 to break down)
 
 ### Phase 11: Owner Upload Key
 

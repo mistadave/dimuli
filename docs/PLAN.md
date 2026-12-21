@@ -127,6 +127,10 @@ erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schr
   - Ziel: „Reisen“ und „In den Bergen“ verbessern, „Am Strand“ neu, weitere passende Motive prüfen. Motive auch am Bildinhalt erkennen, nicht nur an GPS und Höhe.
   - Vorab klären, warum die Kriterien bei echten Galerien leer sind: fehlendes GPS, Erkennung von „Zuhause“, Schwellen wie 1500 m oder 50 km, Analysefenster von 24 Monaten.
   - Gibt es keine passenden Fotos, bleibt ein Kriterium leer; falsche Treffer sind keine Lösung. Es gelten die Bedingungen aus 15. Abnahme mit eigenen Fotos auf dem Telefon.
+- [ ] 17. **Ortsnamen mit OpenStreetMap** (Besitzer, 21.12.2026; GSD-Phase 10.4, baut auf 16 auf; für später, blockiert den Play Store nicht): Vorschläge mit Ortsbezug zeigen den Ortsnamen, z. B. „Grindelwald · Juli 2026“ statt „Gleicher Ort · Juli 2026“.
+  - Vorab entscheidet der Besitzer: **offline** (Ortsdaten aus OpenStreetMap in der App; weiterhin kein Internet, aber grössere App) oder **online** (Kartendienst; braucht die `INTERNET`-Berechtigung und sendet Koordinaten der Fotos an Dritte, also eigene Zustimmung und neue Datenschutz-Texte). Empfehlung: offline.
+  - Vorab klären: Lizenz und Quellenangabe von OpenStreetMap (ODbL), Datengrösse je Abdeckung (Schweiz, Europa, Welt), Wahl des passenden Namens (Dorf, Stadt, Region, Gipfel).
+  - Der Hinweis „Deshalb zeigt dimuli auch keine Ortsnamen an“ im Zustimmungstext muss dann angepasst werden.
 
 ## Versionierung
 

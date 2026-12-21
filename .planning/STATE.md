@@ -5,16 +5,16 @@ current_phase_name: On-Device Image Recognition
 current_plan: Not started
 status: planning
 stopped_at: Phase 10.1.1 complete, ready to plan Phase 10.2
-last_updated: "2026-12-21T07:17:41.174Z"
+last_updated: "2026-12-21T07:20:55.565Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 10.1.1 complete, transitioned to Phase 10.2
-state_head: 2e286ce6799791ccddea50c1e2964cf49ea02b09
+state_head: 53a0abcf4a1149554b13f41a6833930748af3f43
 progress:
-  total_phases: 15
+  total_phases: 16
   completed_phases: 12
   total_plans: 72
   completed_plans: 71
-  percent: 80
+  percent: 75
 ---
 
 # Project State
@@ -35,7 +35,7 @@ Plan: Not started
 Status: Ready to plan
 Last activity: 2026-12-18 — Phase 10.1.1 complete, transitioned to Phase 10.2
 
-Progress: [████████░░] 80% of phases
+Progress: [████████░░] 75% of phases
 
 ## Performance Metrics
 
@@ -83,6 +83,7 @@ Progress: [████████░░] 80% of phases
 - Phase 10.2 inserted after Phase 10.1: On-Device Image Recognition (Meilenstein 15): modernes Modell statt FaceDetector für Gruppenfotos, Selfies und Landschaften; vor Phase 11
 - Phase 10.3 inserted after Phase 10.2: Trip and Scene Suggestions (Meilenstein 16): Reisen, In den Bergen, Am Strand und weitere Motive; vor Phase 11
 - Phase 10.1.1 inserted after Phase 10.1: GitHub Actions CI and APK Builds (URGENT)
+- Phase 10.4 inserted after Phase 10.3: Place Names from OpenStreetMap (Meilenstein 17): Ortsnamen in Titeln, für später
 
 ### Decisions
 
