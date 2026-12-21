@@ -1,5 +1,7 @@
 mod dataset;
+mod exif;
 mod faces;
+mod metrics;
 
 use std::{env, path::Path};
 
@@ -27,6 +29,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let directory = Path::new(option(&args, "--dataset").ok_or("missing dataset")?);
             let score = option(&args, "--score").unwrap_or("0.6").parse()?;
             faces::count_folders(directory, models, input, score)
+        }
+        Some("report") => {
+            let directory = Path::new(option(&args, "--dataset").ok_or("missing dataset")?);
+            let output = Path::new(option(&args, "--out").ok_or("missing output directory")?);
+            metrics::report(
+                directory,
+                models,
+                output,
+                args.iter().any(|arg| arg == "--details"),
+            )
         }
         _ => Err("unknown command".into()),
     }

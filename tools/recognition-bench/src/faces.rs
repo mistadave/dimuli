@@ -23,6 +23,24 @@ pub(crate) struct FaceModel {
     input: usize,
 }
 
+pub(crate) struct Detection {
+    faces: Vec<FaceBox>,
+    width: u32,
+    height: u32,
+}
+
+impl Detection {
+    pub(crate) fn summary(&self, score: f32) -> (u8, f32) {
+        let mut count = 0u8;
+        let mut largest = 0.0f32;
+        for face in self.faces.iter().filter(|face| face.score >= score) {
+            count = count.saturating_add(1);
+            largest = largest.max(area_share(*face, self.width, self.height));
+        }
+        (count, largest)
+    }
+}
+
 impl FaceModel {
     pub(crate) fn load(directory: &Path, input: usize) -> TractResult<Self> {
         ensure!([320, 416, 512].contains(&input), "invalid input size");
@@ -34,7 +52,7 @@ impl FaceModel {
         Ok(Self { model, input })
     }
 
-    pub(crate) fn detect(&self, image: &DynamicImage, score: f32) -> TractResult<Vec<FaceBox>> {
+    pub(crate) fn detect(&self, image: &DynamicImage, score: f32) -> TractResult<Detection> {
         let (tensor, width, height) = preprocess(image, self.input)?;
         let output = self.model.run(tvec!(tensor.into()))?;
         let values = output
@@ -52,7 +70,11 @@ impl FaceModel {
             .into_iter()
             .filter(|face| area_share(*face, width, height) > 0.0)
             .collect();
-        Ok(non_max_suppression(boxes, 0.3))
+        Ok(Detection {
+            faces: non_max_suppression(boxes, 0.3),
+            width,
+            height,
+        })
     }
 }
 
@@ -184,8 +206,8 @@ pub(crate) fn count_folders(
                 continue;
             };
             debug_assert_eq!(photo.folder, folder);
-            let faces = model.detect(&photo.image, score)?;
-            if let Some(count) = counts.get_mut(faces.len().min(3)) {
+            let (faces, _) = model.detect(&photo.image, score)?.summary(score);
+            if let Some(count) = counts.get_mut(usize::from(faces.min(3))) {
                 *count += 1;
             }
         }

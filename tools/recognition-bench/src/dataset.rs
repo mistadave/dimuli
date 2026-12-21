@@ -8,6 +8,8 @@ const MAX_ALLOC: u64 = 256 * 1024 * 1024;
 pub(crate) struct Photo {
     pub(crate) folder: &'static str,
     pub(crate) image: DynamicImage,
+    pub(crate) path: PathBuf,
+    pub(crate) exif: Option<Vec<u8>>,
 }
 
 pub(crate) fn paths(root: &Path, folder: &str) -> std::io::Result<Vec<PathBuf>> {
@@ -38,11 +40,17 @@ pub(crate) fn read(path: PathBuf, folder: &'static str) -> Option<Photo> {
     {
         return None;
     }
+    let exif = decoder.exif_metadata().ok().flatten();
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);
     let image = image.resize(512, 512, image::imageops::FilterType::Triangle);
-    Some(Photo { folder, image })
+    Some(Photo {
+        folder,
+        image,
+        path,
+        exif,
+    })
 }
 
 #[cfg(test)]
