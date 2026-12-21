@@ -46,6 +46,14 @@ pub(crate) enum SceneVariant {
 }
 
 impl SceneVariant {
+    pub(crate) fn letter(self) -> char {
+        match self {
+            Self::Cascade => 'A',
+            Self::MobileNet => 'B',
+            Self::TinyClip => 'C',
+        }
+    }
+
     pub(crate) fn from_letter(letter: &str) -> Option<Self> {
         match letter {
             "A" => Some(Self::Cascade),
@@ -228,17 +236,27 @@ impl SceneModel {
                     "invalid prefilter threshold"
                 );
                 let share = small.nature(image)?;
-                let nature = if share >= prefilter_threshold {
-                    large.nature(image)?
-                } else {
-                    0.0
-                };
+                let nature = cascade(share, prefilter_threshold, || large.nature(image))?;
                 (nature, Some(share))
             }
             Stages::MobileNet(model) => (model.nature(image)?, None),
             Stages::TinyClip(model) => (model.nature(image)?, None),
         };
         Ok(Scene { nature, prefilter })
+    }
+}
+
+/// The gate of variant A: `large` runs only for candidates, every other photo
+/// gets the nature share 0.
+pub(crate) fn cascade(
+    prefilter: f32,
+    threshold: f32,
+    large: impl FnOnce() -> TractResult<f32>,
+) -> TractResult<f32> {
+    if prefilter >= threshold {
+        large()
+    } else {
+        Ok(0.0)
     }
 }
 
@@ -290,6 +308,23 @@ mod tests {
     use crate::faces::FaceModel;
 
     const TOLERANCE: f32 = 0.01;
+
+    #[test]
+    fn cascade_runs_the_large_model_only_for_candidates() {
+        let shares = [0.001, 0.5, 0.03, 0.019, 0.02, f32::NAN];
+        let mut calls = 0;
+        let nature = shares.map(|share| {
+            cascade(share, 0.02, || {
+                calls += 1;
+                Ok(0.9)
+            })
+            .unwrap()
+        });
+        assert_eq!(calls, 3);
+        for (value, expected) in nature.iter().zip([0.0, 0.9, 0.9, 0.0, 0.9, 0.0]) {
+            assert!((value - expected).abs() < 1e-6);
+        }
+    }
 
     #[test]
     fn softmax_nature_share() {

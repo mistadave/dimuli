@@ -109,6 +109,9 @@ def session(name):
     options.intra_op_num_threads = 1
     # YuNet's file declares a fixed output shape; other input sizes only warn.
     options.log_severity_level = 3
+    # Higher levels fuse DequantizeLinear + MatMul into MatMulNBits, whose result
+    # differs by about 2e-3 from the plain graph that tract computes.
+    options.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_ENABLE_BASIC
     return onnxruntime.InferenceSession(
         str(ROOT / "models" / name), options, providers=["CPUExecutionProvider"]
     )

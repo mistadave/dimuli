@@ -6,7 +6,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 # Pinned revisions: the checksum already guards the content, the revision keeps
 # the URL working after an upstream update.
-yunet=https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet
+yunet=https://github.com/opencv/opencv_zoo/raw/26cc381e4d2594bb9f47a26eb8fd96c94a13660d/models/face_detection_yunet
 tinyclip=https://huggingface.co/wkcn/TinyCLIP-ViT-8M-16-Text-3M-YFCC15M/resolve/a2a8c6eaa2549ad66eb7c31b85022bf58273a26c
 mobilenet=https://huggingface.co/timm/mobilenetv4_conv_small.e2400_r224_in1k/resolve/331fb803779522b685cf942e15f914fb6741c1eb
 

@@ -47,7 +47,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             input,
             option(&args, "--threads").unwrap_or("1,4"),
             option(&args, "--seconds").unwrap_or("60").parse()?,
+            scene_load(&args)?,
         ),
+        Some("sizes") => timing::sizes(models),
         Some("scene") => {
             let image = Path::new(option(&args, "--image").ok_or("missing image")?);
             let variant = option(&args, "--variant")
@@ -57,6 +59,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => Err("unknown command".into()),
     }
+}
+
+/// `--variant` adds a scene variant to the timing, without it only faces run.
+fn scene_load(
+    args: &[String],
+) -> Result<Option<(scenes::SceneVariant, f64)>, Box<dyn std::error::Error>> {
+    let Some(letter) = option(args, "--variant") else {
+        return Ok(None);
+    };
+    let variant = scenes::SceneVariant::from_letter(letter).ok_or("variant must be A, B or C")?;
+    let share = match option(args, "--candidate-share") {
+        Some(share) => share.parse()?,
+        None => metrics::last_candidate_share().unwrap_or(0.3),
+    };
+    if !(0.0..=1.0).contains(&share) {
+        return Err("candidate share must be between 0 and 1".into());
+    }
+    Ok(Some((variant, share)))
 }
 
 fn classify_scene(
