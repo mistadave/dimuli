@@ -2,6 +2,7 @@ mod dataset;
 mod exif;
 mod faces;
 mod metrics;
+mod timing;
 
 use std::{env, path::Path};
 
@@ -40,6 +41,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 args.iter().any(|arg| arg == "--details"),
             )
         }
+        Some("time") => timing::run(
+            models,
+            input,
+            option(&args, "--threads").unwrap_or("1,4"),
+            option(&args, "--seconds").unwrap_or("60").parse()?,
+        ),
         _ => Err("unknown command".into()),
     }
 }
