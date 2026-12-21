@@ -3,7 +3,7 @@
 //! Only the controller owns and mutates an [`AppState`], always in the UI thread. All methods here are plain
 //! Rust without any window, so the behavior can be unit-tested.
 
-use collage_core::suggest::{Criterion, Date, SuggestParams, fill_start};
+use collage_core::suggest::{Criterion, Date, SuggestParams, fill_start, pick_for_start};
 use collage_core::{
     Adjustments, AspectRatio, CellId, CellTransform, Collage, CoreError, DividerId, ExportOptions,
     FilterSlider, ImageId, ImageMeta, ImageSource, MAX_IMAGES, Preset, Rgba, Size, Style, Template,
@@ -1052,6 +1052,22 @@ impl AppState {
         self.settings.gallery.location == LocationConsent::Granted && self.gallery.facts.location
     }
 
+    fn cancel_pending_suggestion(&mut self) {
+        if self.pending_open.take().is_some() {
+            self.confirm_new_collage = false;
+        }
+    }
+
+    fn clear_gallery(&mut self) {
+        self.gallery.clear();
+        self.cancel_pending_suggestion();
+    }
+
+    fn drop_gallery_locations(&mut self) {
+        self.gallery.drop_locations();
+        self.cancel_pending_suggestion();
+    }
+
     pub(crate) fn gallery_access_changed(
         &mut self,
         facts: AccessFacts,
@@ -1065,11 +1081,11 @@ impl AppState {
         let answered = !initial && std::mem::take(&mut self.gallery.awaiting_photo_answer);
         let allowed = self.location_allowed();
         if !allowed && allowed_before {
-            self.gallery.drop_locations();
+            self.drop_gallery_locations();
         }
         if !access.readable() {
             if previous.readable() || self.gallery.scanning || !self.gallery.photos.is_empty() {
-                self.gallery.clear();
+                self.clear_gallery();
                 return vec![GalleryCommand::CancelScan];
             }
             return Vec::new();
@@ -1087,7 +1103,7 @@ impl AppState {
 
         let readable_scope_changed = previous.readable() && previous != access;
         if readable_scope_changed {
-            self.gallery.clear();
+            self.clear_gallery();
         } else if self.gallery.scanning {
             // The platform stops a scan when the app leaves the foreground without telling us; remember
             // that the app is back, so an incomplete end of this scan restarts it once.
@@ -1110,7 +1126,7 @@ impl AppState {
         }
         if !self.gallery.scan_complete || access == GalleryAccess::Partial {
             if access == GalleryAccess::Partial {
-                self.gallery.clear();
+                self.clear_gallery();
             }
             return self.start_gallery_scan();
         }
@@ -1155,6 +1171,10 @@ impl AppState {
             && self.settings.gallery.suggestions
         {
             gallery.suggestions = result.suggestions;
+            let count_before = gallery.suggestions.len();
+            gallery
+                .suggestions
+                .retain(|card| card.photos.iter().all(|id| gallery.photos.contains_key(id)));
             if gallery.hold_start() {
                 gallery
                     .start_cards
@@ -1166,12 +1186,18 @@ impl AppState {
                 );
             } else {
                 gallery.holding_start = false;
-                gallery.start_cards = result
-                    .start
+                // If a photo disappeared while a job ran, the worker indices refer to the old list.
+                let start = if gallery.suggestions.len() == count_before {
+                    result.start
+                } else {
+                    pick_for_start(&gallery.suggestions, &SuggestParams::default())
+                };
+                gallery.start_cards = start
                     .into_iter()
                     .filter_map(|index| gallery.suggestions.get(index).cloned())
                     .collect();
             }
+            gallery.card_keys.purge_missing(&gallery.photos);
             gallery.refresh_card_keys();
         }
         gallery.dirty && gallery.access.readable() && self.settings.gallery.suggestions
@@ -1506,7 +1532,7 @@ impl AppState {
         self.screen = self.explain_return;
         if permission == Permission::Location {
             self.set_location_consent(LocationConsent::Declined);
-            self.gallery.drop_locations();
+            self.drop_gallery_locations();
         }
     }
 
@@ -1521,7 +1547,7 @@ impl AppState {
         self.settings.gallery.suggestions = on;
         self.settings_unsaved = true;
         if !on {
-            self.gallery.clear();
+            self.clear_gallery();
             return vec![GalleryCommand::CancelScan];
         }
         if self.gallery.access.readable() {
@@ -1539,7 +1565,7 @@ impl AppState {
         }
         let was_allowed = self.location_allowed();
         self.set_location_consent(LocationConsent::Declined);
-        self.gallery.drop_locations();
+        self.drop_gallery_locations();
         if was_allowed && self.settings.gallery.suggestions && self.gallery.access.readable() {
             // Replacing the scan halts any in-flight location or preview reads at the platform.
             return self.start_gallery_scan();
@@ -1676,6 +1702,14 @@ impl AppState {
             return Vec::new();
         }
         let pending = self.pending_open.take();
+        if pending.as_ref().is_some_and(|ids| {
+            !self.settings.gallery.suggestions
+                || !self.gallery.access.readable()
+                || ids.iter().any(|id| !self.gallery.photos.contains_key(id))
+        }) {
+            self.confirm_new_collage = false;
+            return Vec::new();
+        }
         self.discard_collage();
         pending.map_or_else(Vec::new, |ids| self.start_open(ids))
     }
@@ -3150,6 +3184,109 @@ mod tests {
         assert!(s.open_suggestion(-1).is_empty());
         assert!(s.open_suggestion(i32::MAX).is_empty());
         assert!(s.busy.is_none());
+    }
+
+    #[test]
+    fn gallery_calm_location_off_removes_location_cards_at_once() {
+        let location = suggestion(Criterion::Trip, &[1, 2, 3], 1);
+        let plain = suggestion(Criterion::SameDay, &[4, 5, 6], 2);
+        let mut s = suggestion_state(vec![location.clone(), plain.clone()], vec![0, 1]);
+        let location_key = s.gallery.card_keys.key(&location.photos).unwrap();
+        let plain_key = s.gallery.card_keys.key(&plain.photos).unwrap();
+        s.set_location_enabled(false);
+        assert_eq!(s.gallery.start_cards, std::slice::from_ref(&plain));
+        assert!(s.gallery.scanning);
+        assert!(s.open_suggestion(location_key).is_empty());
+        assert_eq!(
+            s.gallery.card_keys.photos(plain_key),
+            Some(plain.photos.as_slice())
+        );
+    }
+
+    #[test]
+    fn gallery_calm_clear_removes_all_cards() {
+        let card = suggestion(Criterion::SameDay, &[1, 2, 3], 1);
+        for disable in [true, false] {
+            let mut s = suggestion_state(vec![card.clone()], vec![0]);
+            let old = s.gallery.card_keys.key(&card.photos).unwrap();
+            if disable {
+                s.set_suggestions_enabled(false);
+            } else {
+                s.gallery_access_changed(AccessFacts::default(), false);
+            }
+            assert!(s.gallery.start_cards.is_empty());
+            assert!(s.gallery.card_keys.photos(old).is_none());
+            assert!(s.open_suggestion(old).is_empty());
+            s.set_suggestions_enabled(true);
+            s.gallery_access_changed(readable_gallery(false), true);
+            calm_result(&mut s, vec![card.clone()]);
+            assert!(
+                s.gallery
+                    .card_keys
+                    .key(&card.photos)
+                    .is_some_and(|key| key > old)
+            );
+        }
+    }
+
+    #[test]
+    fn gallery_calm_missing_photos_remove_the_card() {
+        let old = suggestion(Criterion::SameDay, &[1, 2, 3], 1);
+        let mut s = suggestion_state(vec![old.clone()], vec![0]);
+        let key = s.gallery.card_keys.key(&old.photos).unwrap();
+        s.gallery.photos.remove(&2);
+        s.finish_suggest(SuggestResult {
+            seq: s.gallery.suggest_seq,
+            suggestions: vec![old],
+            start: vec![0],
+        });
+        assert!(s.gallery.start_cards.is_empty() && s.gallery.suggestions.is_empty());
+        assert!(s.gallery.card_keys.photos(key).is_none());
+        assert!(s.open_suggestion(key).is_empty());
+    }
+
+    #[test]
+    fn gallery_calm_stale_results_change_nothing() {
+        let old = suggestion(Criterion::SameDay, &[1, 2, 3], 1);
+        let mut s = suggestion_state(vec![old.clone()], vec![0]);
+        s.finish_suggest(SuggestResult {
+            seq: s.gallery.suggest_seq.wrapping_add(1),
+            suggestions: Vec::new(),
+            start: Vec::new(),
+        });
+        assert_eq!(s.gallery.start_cards, [old]);
+    }
+
+    #[test]
+    fn gallery_calm_cancelled_scan_ends_the_hold() {
+        let old = suggestion(Criterion::SameDay, &[1, 2, 3], 1);
+        let new = suggestion(Criterion::Selfies, &[4, 5, 6], 2);
+        let mut s = suggestion_state(vec![old], vec![0]);
+        give_thumbnails(&mut s, [1, 2, 3]);
+        assert!(s.begin_analyze().is_some());
+        s.gallery_scan_done(s.gallery.scan_token, false);
+        assert!(!s.gallery.hold_start());
+        calm_result(&mut s, vec![new.clone()]);
+        assert_eq!(s.gallery.start_cards, [new]);
+    }
+
+    #[test]
+    fn gallery_calm_holds_until_colors_finish_after_scan() {
+        let old = suggestion(Criterion::SameDay, &[1, 2, 3], 1);
+        let new = suggestion(Criterion::SameDay, &[4, 5, 6], 2);
+        let mut s = suggestion_state(vec![old.clone()], vec![0]);
+        give_thumbnails(&mut s, [1]);
+        let job = s.begin_analyze().unwrap();
+        s.gallery_scan_done(s.gallery.scan_token, true);
+        calm_result(&mut s, vec![new.clone()]);
+        assert_eq!(s.gallery.start_cards, [old]);
+        s.finish_analyze(AnalyzeResult {
+            seq: job.seq,
+            colors: vec![(1, some_colors())],
+            failed: Vec::new(),
+        });
+        calm_result(&mut s, vec![new.clone()]);
+        assert_eq!(s.gallery.start_cards, [new]);
     }
 
     fn give_thumbnails(state: &mut AppState, ids: impl IntoIterator<Item = u64>) {

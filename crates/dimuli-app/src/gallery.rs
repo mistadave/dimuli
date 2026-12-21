@@ -314,6 +314,18 @@ impl CardKeys {
             self.remove(key);
         }
     }
+
+    pub(crate) fn purge_missing(&mut self, photos: &BTreeMap<u64, PhotoInfo>) {
+        let old: Vec<_> = self
+            .by_key
+            .iter()
+            .filter(|(_, ids)| ids.iter().any(|id| !photos.contains_key(id)))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in old {
+            self.remove(key);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
