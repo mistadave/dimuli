@@ -22,3 +22,11 @@
 
 # Local agent tooling (GSD install for Codex)
 /.codex/
+
+# Recognition comparison (independent of the app)
+/tools/recognition-bench/target/
+/tools/recognition-bench/models/
+/tools/recognition-bench/sample/
+/tools/recognition-bench/results/
+/tools/recognition-bench/.venv/
+/tools/recognition-bench/build/
