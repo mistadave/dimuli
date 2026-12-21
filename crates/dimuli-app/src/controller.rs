@@ -133,11 +133,8 @@ impl Controller {
         }
 
         on!(on_pick_images, |c| c.pick_images());
-        on!(on_open_suggestion, |c, index| {
-            if let Ok(index) = usize::try_from(index) {
-                c.update_gallery(|s| s.open_suggestion(index));
-            }
-        });
+        on!(on_open_suggestion, |c, key| c
+            .update_gallery(|s| s.open_suggestion(key)));
         on!(on_more_suggestions, |c| {
             c.update(|s| {
                 s.open_catalog();
@@ -697,7 +694,7 @@ impl Controller {
             (
                 again,
                 state.gallery.suggestions.len(),
-                state.gallery.start.len(),
+                state.gallery.start_cards.len(),
             )
         };
         if count > 0

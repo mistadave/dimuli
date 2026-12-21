@@ -8,7 +8,8 @@ export component SuggestionCard inherits Rectangle {
     in property <SuggestionView> item;
     // A placeholder while the gallery is analysed: no texts, no tap.
     in property <bool> loading: false;
-    callback tapped();
+    callback tapped(int);
+    private property <int> pressed-key: 0;
 
     // Fixed height, so a card looks the same with one or many suggestions and as placeholder.
     height: self.width + Theme.suggestion-text-height;
@@ -87,8 +88,17 @@ export component SuggestionCard inherits Rectangle {
 
     area := TouchArea {
         enabled: !root.loading;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.pressed-key = root.item.key;
+            }
+            if (event.kind == PointerEventKind.cancel) {
+                root.pressed-key = 0;
+            }
+        }
         clicked => {
-            root.tapped();
+            root.tapped(root.pressed-key);
+            root.pressed-key = 0;
         }
     }
 }

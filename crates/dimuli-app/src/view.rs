@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use collage_core::collage::{MAX_CORNER_RADIUS, MAX_PADDING, MAX_SPACING, style_scale};
-use collage_core::suggest::{Criterion, SuggestParams};
+use collage_core::suggest::{Criterion, SuggestParams, Suggestion};
 use collage_core::{
     Adjustments, CellId, Collage, Divider, DividerId, FilterSlider, Preset, Rect, Rgba, Size,
     SplitDir, Template, Vec2,
@@ -432,13 +432,12 @@ pub(crate) struct Snapshot {
     export_quality: i32,
 }
 
-/// The card of the suggestion `index` (a global index into `gallery.suggestions`): title and count from
-/// [`crate::texts`], the preview as a `slint::Image` (built here, on the UI thread). `None` for an unknown index.
-fn suggestion_view(gallery: &GalleryState, index: usize) -> Option<SuggestionView> {
-    let item = gallery.suggestions.get(index)?;
+/// The card of a suggestion: title and count from [`crate::texts`], a stable photo-list key,
+/// and the preview as a `slint::Image` (built here, on the UI thread).
+fn suggestion_view(gallery: &GalleryState, item: &Suggestion) -> Option<SuggestionView> {
     let preview = gallery.preview(&item.photos);
     Some(SuggestionView {
-        index: i32::try_from(index).ok()?,
+        key: gallery.card_keys.key(&item.photos)?,
         title: crate::texts::suggestion_title(&item.title).into(),
         count: crate::texts::photo_count(item.photos.len()).into(),
         ready: preview.is_some(),
@@ -719,9 +718,9 @@ impl Models {
             on_start && state.settings.gallery.suggestions && gallery.access.readable();
         let start_suggestions = if suggestions_visible {
             gallery
-                .start
+                .start_cards
                 .iter()
-                .filter_map(|&index| suggestion_view(gallery, index))
+                .filter_map(|item| suggestion_view(gallery, item))
                 .collect()
         } else {
             Vec::new()
@@ -740,7 +739,8 @@ impl Models {
                 crate::texts::criterion_name(criterion).to_owned(),
                 criterion_rows(gallery, criterion)
                     .into_iter()
-                    .filter_map(|index| suggestion_view(gallery, index))
+                    .filter_map(|index| gallery.suggestions.get(index))
+                    .filter_map(|item| suggestion_view(gallery, item))
                     .collect(),
             ),
             _ => (String::new(), Vec::new()),
@@ -955,9 +955,9 @@ impl Models {
         sync_model(&self.filter_sliders, snapshot.filter_sliders);
         sync_model(&self.preset_thumbs, snapshot.preset_thumbs);
         sync_model(&self.selection, snapshot.selection);
-        sync_model(&self.start_suggestions, snapshot.start_suggestions);
+        sync_suggestion_model(&self.start_suggestions, snapshot.start_suggestions);
         sync_model(&self.catalog, snapshot.catalog);
-        sync_model(&self.criterion_suggestions, snapshot.criterion_suggestions);
+        sync_suggestion_model(&self.criterion_suggestions, snapshot.criterion_suggestions);
         if let Some((names, views)) = snapshot.templates {
             self.templates.set_vec(views);
             *self.shown_templates.borrow_mut() = names;
@@ -968,6 +968,20 @@ impl Models {
 /// Updates `model` in place: unchanged rows are left alone so Slint only redraws what changed.
 fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: Vec<T>) {
     sync_rows(model, &items);
+}
+
+/// Existing card components retain their pressed key even if a scan fills or removes a trailing slot.
+fn sync_suggestion_model(model: &VecModel<SuggestionView>, items: Vec<SuggestionView>) {
+    for (row, item) in items.iter().enumerate() {
+        if row >= model.row_count() {
+            model.push(item.clone());
+        } else if model.row_data(row).as_ref() != Some(item) {
+            model.set_row_data(row, item.clone());
+        }
+    }
+    while model.row_count() > items.len() {
+        model.remove(model.row_count() - 1);
+    }
 }
 
 /// Slice version of [`sync_model`]: replaces the model only if the row count differs, otherwise sets just
@@ -1772,12 +1786,16 @@ mod tests {
                 newest_utc_ms: 0,
             })
             .collect();
-        state.gallery.start = vec![2, 0];
+        state.gallery.start_cards = [2, 0]
+            .iter()
+            .filter_map(|index| state.gallery.suggestions.get(*index).cloned())
+            .collect();
+        state.gallery.refresh_card_keys();
         state
     }
 
     #[test]
-    fn view_start_suggestions_follow_the_start_picks_with_global_indices() {
+    fn view_start_suggestions_follow_the_start_picks_with_stable_keys() {
         let models = Models::new();
         let mut state = gallery_with_start_picks(GalleryAccess::Granted);
         state
@@ -1789,11 +1807,17 @@ mod tests {
         assert!(!snapshot.gallery_card_visible);
         let cards = snapshot.start_suggestions;
         assert_eq!(cards.len(), 2);
-        assert_eq!(cards[0].index, 2);
+        assert_eq!(
+            state.gallery.card_keys.photos(cards[0].key),
+            Some([21, 22].as_slice())
+        );
         assert_eq!(cards[0].title.as_str(), "Montag, 14. Dezember 2026");
         assert_eq!(cards[0].count.as_str(), "2 Bilder");
         assert!(cards[0].ready);
-        assert_eq!(cards[1].index, 0);
+        assert_eq!(
+            state.gallery.card_keys.photos(cards[1].key),
+            Some([1, 2].as_slice())
+        );
         assert!(!cards[1].ready);
     }
 
@@ -1833,13 +1857,19 @@ mod tests {
     }
 
     #[test]
-    fn view_start_picks_with_an_unknown_index_are_skipped() {
+    fn view_start_cards_with_an_unknown_key_are_skipped() {
         let models = Models::new();
         let mut state = gallery_with_start_picks(GalleryAccess::Granted);
-        state.gallery.start = vec![9, 1];
+        state.gallery.start_cards = vec![
+            suggestion_of(Criterion::SameDay, 99, 0),
+            state.gallery.suggestions[1].clone(),
+        ];
         let cards = models.snapshot(&state).start_suggestions;
         assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].index, 1);
+        assert_eq!(
+            state.gallery.card_keys.photos(cards[0].key),
+            Some([11, 12].as_slice())
+        );
     }
 
     fn suggestion_of(

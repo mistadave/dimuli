@@ -44,8 +44,8 @@ export component CriterionScreen inherits Rectangle {
                         if row * root.columns + column < Backend.criterion-suggestions.length: SuggestionCard {
                             width: root.card-width;
                             item: Backend.criterion-suggestions[row * root.columns + column];
-                            tapped => {
-                                Backend.open-suggestion(self.item.index);
+                            tapped(key) => {
+                                Backend.open-suggestion(key);
                             }
                         }
                     }

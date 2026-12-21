@@ -271,6 +271,34 @@ pub fn pick_for_start(suggestions: &[Suggestion], params: &SuggestParams) -> Vec
         .collect()
 }
 
+/// Keeps the shown cards in order and fills free start slots from best-first candidates without
+/// duplicating criteria or overlapping the photos of a card already shown.
+pub fn fill_start(
+    shown: &[Suggestion],
+    candidates: &[Suggestion],
+    params: &SuggestParams,
+) -> Vec<Suggestion> {
+    let limit = params.start_count.min(3);
+    let mut cards: Vec<_> = shown.iter().take(limit).cloned().collect();
+    for item in candidates {
+        if cards.len() >= limit {
+            break;
+        }
+        if item.score.is_finite()
+            && !item.score.total_cmp(&params.start_min_score).is_lt()
+            && cards.iter().all(|card| {
+                card.criterion != item.criterion
+                    && !jaccard(&card.photos, &item.photos)
+                        .total_cmp(&params.dedupe_jaccard)
+                        .is_gt()
+            })
+        {
+            cards.push(item.clone());
+        }
+    }
+    cards
+}
+
 #[cfg(test)]
 mod tests {
     use std::cmp::Ordering;
@@ -530,6 +558,49 @@ mod tests {
         score: f32,
     ) -> Suggestion {
         suggestion(criterion, ids.into_iter().collect(), score)
+    }
+
+    #[test]
+    fn fill_start_preserves_order_and_fills_the_gap() {
+        let shown = [
+            candidate(Criterion::SameDay, [1, 2, 3], 1.0),
+            candidate(Criterion::Event, [4, 5, 6], 1.0),
+        ];
+        let better = candidate(Criterion::Selfies, [7, 8, 9], 2.0);
+        let cards = fill_start(
+            &shown,
+            std::slice::from_ref(&better),
+            &SuggestParams::default(),
+        );
+        assert_eq!(
+            cards,
+            [
+                shown.first().cloned().unwrap(),
+                shown.last().cloned().unwrap(),
+                better
+            ]
+        );
+    }
+
+    #[test]
+    fn fill_start_never_duplicates_criteria() {
+        let shown = [candidate(Criterion::SameDay, [1, 2, 3], 1.0)];
+        let duplicate = candidate(Criterion::SameDay, [4, 5, 6], 2.0);
+        assert_eq!(
+            fill_start(&shown, &[duplicate], &SuggestParams::default()),
+            shown
+        );
+    }
+
+    #[test]
+    fn fill_start_rejects_overlap_and_low_score() {
+        let shown = [candidate(Criterion::SameDay, [1, 2, 3], 1.0)];
+        let overlap = candidate(Criterion::Event, [1, 2, 3], 2.0);
+        let low = candidate(Criterion::Selfies, [4, 5, 6], -1.0);
+        assert_eq!(
+            fill_start(&shown, &[overlap, low], &SuggestParams::default()),
+            shown
+        );
     }
 
     /// Wraps suggestions whose shown photos are also their full selection.

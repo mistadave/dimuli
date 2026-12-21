@@ -83,8 +83,8 @@ export component StartScreen inherits Rectangle {
                 for item in Backend.start-suggestions: SuggestionCard {
                     width: Theme.suggestion-card-width(root.width);
                     item: item;
-                    tapped => {
-                        Backend.open-suggestion(item.index);
+                    tapped(key) => {
+                        Backend.open-suggestion(key);
                     }
                 }
                 // Placeholders while the analysis runs and nothing is ready yet.

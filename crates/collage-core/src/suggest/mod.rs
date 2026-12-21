@@ -19,7 +19,7 @@ pub use date::{
     Date, days_in_month, easter_sunday, is_leap_year, local_day, local_minute_of_day,
     previous_month,
 };
-pub use select::pick_for_start;
+pub use select::{fill_start, pick_for_start};
 
 /// A position in geographic degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]

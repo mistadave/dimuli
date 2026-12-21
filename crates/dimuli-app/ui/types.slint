@@ -55,9 +55,9 @@ export struct FilterSliderView {
     maximum: float,
 }
 
-// One suggestion card or tile; `index` is the global index into the suggestion list in Rust.
+// One suggestion card or tile; `key` identifies the shown photo list in Rust.
 export struct SuggestionView {
-    index: int,
+    key: int,
     title: string,
     // "n Bilder"
     count: string,

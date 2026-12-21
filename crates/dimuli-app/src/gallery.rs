@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use collage_core::suggest::{
-    ColorStats, Date, PhotoInfo, SuggestParams, Suggestion, color_stats, local_day, pick_for_start,
-    suggest,
+    ColorStats, Date, PhotoInfo, SuggestParams, Suggestion, color_stats, fill_start, local_day,
+    pick_for_start, suggest,
 };
 use collage_core::{
     AspectRatio, Collage, CoreError, ImageId, ImageMeta, ImageSource, Style, decode_image,
@@ -23,6 +23,7 @@ pub(crate) const PREVIEW_LONG_EDGE: u32 = 360;
 pub(crate) const MAX_PREVIEWS: usize = 60;
 pub(crate) const MAX_GALLERY_PHOTOS: usize = 100_000;
 pub(crate) const ANALYZE_BATCH: usize = 64;
+const MAX_CARD_KEYS: usize = 4096;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GalleryAccess {
@@ -243,6 +244,78 @@ pub(crate) fn run_preview(job: PreviewJob) -> PreviewResult {
     }
 }
 
+/// Keys survive suggestion-list replacement, so a touch already in progress opens the original photos.
+/// Older inactive entries can be evicted, but a number is never reused.
+#[derive(Debug, Default)]
+pub(crate) struct CardKeys {
+    last: i32,
+    by_key: BTreeMap<i32, Vec<u64>>,
+    by_photos: BTreeMap<Vec<u64>, i32>,
+}
+
+impl CardKeys {
+    pub(crate) fn key(&self, ids: &[u64]) -> Option<i32> {
+        self.by_photos.get(ids).copied()
+    }
+
+    pub(crate) fn photos(&self, key: i32) -> Option<&[u64]> {
+        self.by_key.get(&key).map(Vec::as_slice)
+    }
+
+    fn remove(&mut self, key: i32) {
+        if let Some(ids) = self.by_key.remove(&key) {
+            self.by_photos.remove(&ids);
+        }
+    }
+
+    fn refresh(&mut self, start: &[Suggestion], candidates: &[Suggestion]) {
+        let active: BTreeSet<&[u64]> = start
+            .iter()
+            .chain(candidates)
+            .map(|item| item.photos.as_slice())
+            .collect();
+        for item in start.iter().chain(candidates) {
+            if self.by_photos.contains_key(&item.photos) {
+                continue;
+            }
+            if self.by_key.len() >= MAX_CARD_KEYS {
+                let Some(old) = self
+                    .by_key
+                    .iter()
+                    .find(|(_, ids)| !active.contains(ids.as_slice()))
+                    .map(|(key, _)| *key)
+                else {
+                    continue;
+                };
+                self.remove(old);
+            }
+            let Some(key) = self.last.checked_add(1) else {
+                break;
+            };
+            self.last = key;
+            self.by_key.insert(key, item.photos.clone());
+            self.by_photos.insert(item.photos.clone(), key);
+        }
+    }
+
+    fn clear_retired(&mut self, start: &[Suggestion], candidates: &[Suggestion]) {
+        let active: BTreeSet<&[u64]> = start
+            .iter()
+            .chain(candidates)
+            .map(|item| item.photos.as_slice())
+            .collect();
+        let old: Vec<_> = self
+            .by_key
+            .iter()
+            .filter(|(_, ids)| !active.contains(ids.as_slice()))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in old {
+            self.remove(key);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct GalleryState {
     pub(crate) access: GalleryAccess,
@@ -260,7 +333,10 @@ pub(crate) struct GalleryState {
     pub(crate) resume_seen: bool,
     pub(crate) awaiting_photo_answer: bool,
     pub(crate) suggestions: Vec<Suggestion>,
-    pub(crate) start: Vec<usize>,
+    pub(crate) start_cards: Vec<Suggestion>,
+    pub(crate) card_keys: CardKeys,
+    /// A started scan can still hold the cards while the final thumbnails are analysed.
+    pub(crate) holding_start: bool,
     pub(crate) suggest_seq: u64,
     pub(crate) suggest_in_flight: bool,
     pub(crate) dirty: bool,
@@ -281,6 +357,22 @@ pub(crate) struct GalleryState {
 }
 
 impl GalleryState {
+    pub(crate) fn hold_start(&self) -> bool {
+        self.scanning
+            || (self.holding_start
+                && (self.analyze_in_flight
+                    || self.dirty
+                    || self.photos.values().any(|photo| {
+                        photo.colors.is_none()
+                            && self.thumbnails.contains_key(&photo.id)
+                            && !self.colors_failed.contains(&photo.id)
+                    })))
+    }
+
+    pub(crate) fn refresh_card_keys(&mut self) {
+        self.card_keys.refresh(&self.start_cards, &self.suggestions);
+    }
+
     pub(crate) fn merge(&mut self, batch: GalleryBatch, location_allowed: bool) {
         self.merge_capped(batch, location_allowed, MAX_GALLERY_PHOTOS);
     }
@@ -360,7 +452,16 @@ impl GalleryState {
         self.location_allowed = false;
         self.suggestions
             .retain(|item| !item.criterion.needs_location());
-        self.start = pick_for_start(&self.suggestions, &SuggestParams::default());
+        self.start_cards
+            .retain(|item| !item.criterion.needs_location());
+        self.start_cards = fill_start(
+            &self.start_cards,
+            &self.suggestions,
+            &SuggestParams::default(),
+        );
+        self.card_keys
+            .clear_retired(&self.start_cards, &self.suggestions);
+        self.refresh_card_keys();
         self.suggest_seq = self.suggest_seq.wrapping_add(1);
         self.dirty = !self.photos.is_empty();
     }
@@ -377,6 +478,10 @@ impl GalleryState {
             scan_token: self.scan_token,
             preview_seq: self.preview_seq.wrapping_add(1),
             preview_in_flight: self.preview_in_flight,
+            card_keys: CardKeys {
+                last: self.card_keys.last,
+                ..CardKeys::default()
+            },
             ..Self::default()
         };
     }
