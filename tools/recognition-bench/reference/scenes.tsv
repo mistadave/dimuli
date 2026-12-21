@@ -1,0 +1,9 @@
+# Scene models (packed int8 files), ONNX Runtime. Tolerance 0.01.
+# Input: RGB8 image 512x384, byte i of the row-major interleaved buffer (i = (y*512+x)*3+channel, channel 0=R 1=G 2=B) is (i*7919) mod 256.
+# Resize: image 0.25 FilterType::Triangle (vertical pass in f32, horizontal pass, then clamp and round to u8).
+# Tensor: whole image squashed to 224x224, NCHW, RGB, (u8/255 - mean) / std. mobilenetv4 mean 0.485 0.456 0.406 std 0.229 0.224 0.225; tinyclip mean 0.48145466 0.4578275 0.40821073 std 0.26862954 0.26130258 0.27577711.
+# nature: mobilenetv4 = softmax over 1000 logits, sum of classes 970 972 974..980; tinyclip = softmax(100 * text . embedding) over all prompts, sum of group nature.
+# out0..out7: first 8 logits (mobilenetv4) or first 8 embedding values (tinyclip).
+# columns: model	nature	out0	out1	out2	out3	out4	out5	out6	out7
+mobilenetv4	0.0023680961	-30.2708359	-30.4676399	-30.008028	-31.7567577	-31.2543983	-30.993433	-29.4552269	-31.9842796
+tinyclip	0.0282283284	0.0579005443	-0.0199677292	0.0691628903	0.0087950509	0.0583807714	0.0288190786	0.0481219292	0.00954033155

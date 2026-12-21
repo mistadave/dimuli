@@ -1,0 +1,33 @@
+{
+  "nature": [
+    "a photo of a mountain landscape",
+    "a photo of a lake",
+    "a photo of a forest",
+    "a photo of a field or meadow",
+    "a photo of a beach and the sea",
+    "a photo of the sky and clouds",
+    "a scenic nature landscape",
+    "a hiker in front of a mountain panorama"
+  ],
+  "city": [
+    "a photo of a city street",
+    "a photo of buildings",
+    "a city skyline",
+    "a photo of a town square"
+  ],
+  "people": [
+    "a portrait of a person",
+    "a selfie",
+    "a group photo of people",
+    "a close-up of a face"
+  ],
+  "other": [
+    "a photo of an object",
+    "a photo of food",
+    "an indoor photo of a room",
+    "a photo of a car or a tire",
+    "a photo of an animal",
+    "a screenshot or document",
+    "a close-up photo of a flower"
+  ]
+}

@@ -1,1 +1,10 @@
+# Paths are relative to models/. Downloads are checked by fetch-models.sh,
+# generated files by build-models.sh.
 ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0  face_detection_yunet_2026may.onnx
+9339ee3d736344d0ddcaa6c03edc9f89688f08caaea5401220885233da726fcc  source/tinyclip/model.safetensors
+b556ac8c99757ffb677208af34bc8c6721572114111a6e0aaf5fa69ff0b8d842  source/tinyclip/tokenizer.json
+7a7102ec18f62bbfb555b6fe829bbb5af749516b84174926c29ffdfdfc03aec4  source/mobilenetv4/model.safetensors
+513db8317bbd70659129bd466e7f30c13baad6a863c943cad85e59626f77013d  mobilenetv4-int8.onnx
+32def68d86509c7348769310fe02870375025c588cf14b745c231325b35123f6  tinyclip-vision-int8.onnx
+b99da088976076095f67224f432e11676964f7fd13b1b58eea4fba059349f351  scene-text.bin
+edd863c73cc252b5bb8a558fbe496862ce620d4fd6916df395aefcf17b4e5aa5  scene-classes.tsv
