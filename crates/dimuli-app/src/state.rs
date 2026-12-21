@@ -1208,7 +1208,7 @@ impl AppState {
         self.gallery.dirty = true;
     }
 
-    /// Picks up to [`ANALYZE_BATCH`] thumbnails that have no colours yet; failed ones are never retried.
+    /// Picks up to [`ANALYZE_BATCH`] newest thumbnails that have no colours yet; failed ones are never retried.
     pub(crate) fn begin_analyze(&mut self) -> Option<AnalyzeJob> {
         let gallery = &mut self.gallery;
         if !self.settings.gallery.suggestions
@@ -1217,17 +1217,22 @@ impl AppState {
         {
             return None;
         }
-        let items: Vec<_> = gallery
+        let mut candidates: Vec<_> = gallery
             .photos
             .values()
             .filter(|photo| photo.colors.is_none() && !gallery.colors_failed.contains(&photo.id))
+            .filter(|photo| gallery.thumbnails.contains_key(&photo.id))
+            .collect();
+        candidates.sort_unstable_by_key(|photo| std::cmp::Reverse((photo.taken_utc_ms, photo.id)));
+        let items: Vec<_> = candidates
+            .into_iter()
+            .take(ANALYZE_BATCH)
             .filter_map(|photo| {
                 gallery
                     .thumbnails
                     .get(&photo.id)
                     .map(|path| (photo.id, path.clone()))
             })
-            .take(ANALYZE_BATCH)
             .collect();
         if items.is_empty() {
             return None;
@@ -2623,6 +2628,21 @@ mod tests {
         assert!(state.begin_analyze().is_none());
         let mut small = analyze_state(2, |_| false);
         assert!(small.begin_analyze().is_none());
+    }
+
+    #[test]
+    fn gallery_calm_colors_start_with_the_newest() {
+        let mut state = analyze_state(200, |_| true);
+        for photo in state.gallery.photos.values_mut() {
+            // Capture times and IDs disagree, and adjacent photos have the same time.
+            photo.taken_utc_ms = 1_700_000_000_000 - i64::try_from((photo.id - 1) / 2).unwrap();
+        }
+        let job = state.begin_analyze().unwrap();
+        let expected: Vec<u64> = (1..=32).flat_map(|pair| [pair * 2, pair * 2 - 1]).collect();
+        assert_eq!(
+            job.items.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            expected
+        );
     }
 
     #[test]
