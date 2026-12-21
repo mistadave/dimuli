@@ -66,18 +66,23 @@
     {
       "number": "10.2",
       "name": "On-Device Image Recognition",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "10.3",
       "name": "Trip and Scene Suggestions",
       "status": "pending"
+    },
+    {
+      "number": "10.4",
+      "name": "Place Names from OpenStreetMap",
+      "status": "pending"
     }
   ],
   "next": {
-    "command": "$gsd-progress --next",
-    "label": "Advance to the next step (plan phase 10.2)",
-    "reason": "Phase 13 of 16 — needs a plan"
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step",
+    "reason": "Phase 13 of 16 · 75% · executing"
   },
-  "updated_at": "2026-12-21T07:20:55.100Z"
+  "updated_at": "2026-12-21T20:29:49.237Z"
 }
