@@ -52,7 +52,11 @@ impl FaceModel {
         Ok(Self { model, input })
     }
 
-    pub(crate) fn detect(&self, image: &DynamicImage, score: f32) -> TractResult<Detection> {
+    /// The unprocessed model outputs and the size of the resized image.
+    pub(crate) fn raw_outputs(
+        &self,
+        image: &DynamicImage,
+    ) -> TractResult<(Vec<Vec<f32>>, u32, u32)> {
         let (tensor, width, height) = preprocess(image, self.input)?;
         let output = self.model.run(tvec!(tensor.into()))?;
         let values = output
@@ -65,6 +69,11 @@ impl FaceModel {
                     .collect::<Vec<_>>())
             })
             .collect::<TractResult<Vec<_>>>()?;
+        Ok((values, width, height))
+    }
+
+    pub(crate) fn detect(&self, image: &DynamicImage, score: f32) -> TractResult<Detection> {
+        let (values, width, height) = self.raw_outputs(image)?;
         let boxes = decode(&values, self.input, score)?;
         let boxes = boxes
             .into_iter()

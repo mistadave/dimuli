@@ -2,6 +2,7 @@ mod dataset;
 mod exif;
 mod faces;
 mod metrics;
+mod scenes;
 mod timing;
 
 use std::{env, path::Path};
@@ -47,6 +48,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             option(&args, "--threads").unwrap_or("1,4"),
             option(&args, "--seconds").unwrap_or("60").parse()?,
         ),
+        Some("scene") => {
+            let image = Path::new(option(&args, "--image").ok_or("missing image")?);
+            let variant = option(&args, "--variant")
+                .and_then(scenes::SceneVariant::from_letter)
+                .ok_or("variant must be A, B or C")?;
+            classify_scene(image, models, variant)
+        }
         _ => Err("unknown command".into()),
     }
+}
+
+fn classify_scene(
+    image: &Path,
+    models: &Path,
+    variant: scenes::SceneVariant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // The same decoding as for datasets; the folder name is irrelevant here.
+    let photo = dataset::read(image.to_path_buf(), "other").ok_or("unreadable image")?;
+    let scene = scenes::SceneModel::load(models, variant)?
+        .classify(&photo.image, scenes::PREFILTER_THRESHOLD)?;
+    let prefilter = scene
+        .prefilter
+        .map_or_else(|| "-".into(), |share| format!("{share:.6}"));
+    println!("nature={:.6} prefilter={prefilter}", scene.nature);
+    Ok(())
 }
