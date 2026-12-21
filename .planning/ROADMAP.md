@@ -354,10 +354,50 @@ Plans:
 **Goal:** A modern on-device model replaces the framework `FaceDetector`, so that group photos and selfies are recognised reliably and real landscapes are told apart from other subjects (owner decision of 2026-12-18 after testing Phase 10.1 on their own photos: group photos were titled as landscapes, and a tyre counted as a landscape). Where recognition holds, the neutral title "Farbige Momente" can become "Landschaften" again. Constraints: runs fully on the device, no INTERNET permission, no telemetry, no person recognition. Research first: library and model (licence, APK size, 16 KB alignment, scan time against D-19); new dependencies need the owner's approval. Corresponds to milestone 15 in `docs/PLAN.md`.
 **Requirements**: TBD
 **Depends on:** Phase 10.1.1
-**Plans:** 0 plans
+**Plans:** 16 plans
+
+The numbers follow the eight steps of the outline reviewed by the owner (10.2-16 was split off from 10.2-12 and runs right before it); work that does not depend on the model choice runs in parallel with the measurement track (waves 1-4), so the owner checkpoints do not block it.
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 10.2 to break down)
+**Wave 1**
+- [ ] 10.2-01-PLAN.md — Comparison program outside the app (own Cargo project): YuNet end to end, hit rates, selfie origin, timing on Android
+- [ ] 10.2-09-PLAN.md — Calm interim results: shown start cards keep their place during a scan, a tap opens the photos shown, colours newest first
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 10.2-02-PLAN.md — Comparison program: scene variants A/B/C, model export with pinned hashes, reference values (owner confirms the export packages)
+- [ ] 10.2-07-PLAN.md — Catalogue: K17 group photos and K18 landscapes as two criteria, nature and face-size rules, texts
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 10.2-03-PLAN.md — Measurement with the owner's photos and the OnePlus, decision basis for D-04 (owner provides folder and phone)
+- [ ] 10.2-10-PLAN.md — Scan analyses only new or changed photos (in memory), thumbnails without analysis, desktop and Android
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 10.2-04-PLAN.md — Owner approves library, models, image size and time limit (blocking, D-04); approved models with manifest and hash check
+- [ ] 10.2-11-PLAN.md — Store module: two files, tolerant reading, writer thread where deletion always wins; consent versions in settings.txt (not wired yet)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 10.2-05-PLAN.md — Approved runtime in the app, face recognition on the desktop from scan to suggestion, licences, APK baseline
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 10.2-06-PLAN.md — Face recognition in the Android scan, FaceDetector removed, models once as APK assets, size gate <= 30 MB growth
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 10.2-08-PLAN.md — Scene recognition in the scan on desktop and Android, landscapes from image content, time and memory
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 10.2-16-PLAN.md — Deletion first: every switch, revoked access and the start delete stored data, no backup or device transfer (nothing is stored yet)
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [ ] 10.2-12-PLAN.md — Storage, renewed consent and texts (D-21) together, later opt-in in the settings, documents
+
+**Wave 10** *(blocked on Wave 9 completion)*
+- [ ] 10.2-13-PLAN.md — Calibration with the owner's photos, quality bar D-20, selfie origin D-09, real scan time (owner decides)
+
+**Wave 11** *(blocked on Wave 10 completion)*
+- [ ] 10.2-14-PLAN.md — Code review and critical fixes, all gates incl. release APK, docs as built
+
+**Wave 12** *(blocked on Wave 11 completion)*
+- [ ] 10.2-15-PLAN.md — Owner acceptance on the phone, then version 0.3.0 and milestone 15
 
 ### Phase 10.3: Trip and Scene Suggestions (INSERTED)
 
