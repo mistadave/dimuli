@@ -12,10 +12,11 @@ use collage_core::{
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::path::PathBuf;
 
+use crate::analysis_store::StoreEvent;
 use crate::gallery::{
     ANALYZE_BATCH, AnalyzeJob, AnalyzeResult, GalleryAccess, GalleryCommand, GalleryState,
-    MAX_PREVIEWS, PREVIEW_LONG_EDGE, Permission, PreviewJob, PreviewResult, ScanKind, SuggestJob,
-    SuggestResult, classify_access,
+    MAX_PREVIEWS, PREVIEW_LONG_EDGE, Permission, PreviewJob, PreviewResult, ScanKind, StoredRights,
+    SuggestJob, SuggestResult, classify_access,
 };
 use crate::images::{ImageStore, LoadedImage, preview_max_edge, previews_over_budget};
 use crate::platform::{AccessFacts, GalleryBatch};
@@ -331,6 +332,8 @@ pub(crate) struct AppState {
     thumbnails_failed: Option<ImageId>,
     /// Paths of picked copies the app no longer uses; the controller hands them to the platform to forget.
     discarded: Vec<PathBuf>,
+    /// Commands caused by a back step, for which [`AppState::request_back`] has no return value.
+    back_commands: Vec<GalleryCommand>,
 }
 
 impl AppState {
@@ -371,6 +374,7 @@ impl AppState {
             thumbnails_in_flight: false,
             thumbnails_failed: None,
             discarded: Vec::new(),
+            back_commands: Vec::new(),
         }
     }
 
@@ -1052,6 +1056,41 @@ impl AppState {
         self.settings.gallery.location == LocationConsent::Granted && self.gallery.facts.location
     }
 
+    /// The single rule for what may be stored.
+    pub(crate) fn stored_rights(&self) -> StoredRights {
+        let consent = self.settings.gallery;
+        let analysis =
+            consent.suggestions && self.gallery.access.readable() && consent.storage_allowed();
+        StoredRights {
+            analysis,
+            locations: analysis && self.location_allowed() && consent.location_storage_allowed(),
+        }
+    }
+
+    /// The command removing everything that must not be stored, if there is anything of that kind.
+    fn stored_deletion(&self) -> Option<GalleryCommand> {
+        let rights = self.stored_rights();
+        (!rights.analysis || !rights.locations).then_some(GalleryCommand::DeleteStored {
+            analysis: !rights.analysis,
+            locations: !rights.locations,
+        })
+    }
+
+    /// Reports a failed deletion of stored results; other store events need no reaction yet.
+    pub(crate) fn store_event(&mut self, event: &StoreEvent) {
+        if matches!(event, StoreEvent::DeleteFailed { .. }) {
+            self.show_error(texts::STORE_DELETE_FAILED);
+        }
+    }
+
+    /// The first access report of this process. Whatever is not allowed now is deleted, which covers
+    /// access revoked while the app was closed and repeats a deletion that failed earlier.
+    pub(crate) fn start_gallery(&mut self, facts: AccessFacts) -> Vec<GalleryCommand> {
+        let mut commands = self.apply_gallery_access(facts, true);
+        commands.extend(self.stored_deletion());
+        commands
+    }
+
     fn cancel_pending_suggestion(&mut self) {
         if self.pending_open.take().is_some() {
             self.confirm_new_collage = false;
@@ -1068,11 +1107,20 @@ impl AppState {
         self.cancel_pending_suggestion();
     }
 
-    pub(crate) fn gallery_access_changed(
-        &mut self,
-        facts: AccessFacts,
-        initial: bool,
-    ) -> Vec<GalleryCommand> {
+    /// A later access report: like [`AppState::apply_gallery_access`], plus the deletion that a lost
+    /// right requires.
+    pub(crate) fn gallery_access_changed(&mut self, facts: AccessFacts) -> Vec<GalleryCommand> {
+        let was_readable = self.gallery.access.readable();
+        let had_location = self.gallery.facts.location;
+        let mut commands = self.apply_gallery_access(facts, false);
+        let access_lost = was_readable && !self.gallery.access.readable();
+        if access_lost || (had_location && !facts.location) {
+            commands.extend(self.stored_deletion());
+        }
+        commands
+    }
+
+    fn apply_gallery_access(&mut self, facts: AccessFacts, initial: bool) -> Vec<GalleryCommand> {
         let previous = self.gallery.access;
         let allowed_before = self.location_allowed();
         let access = classify_access(facts, self.settings.gallery.photos_asked);
@@ -1572,15 +1620,22 @@ impl AppState {
         }
     }
 
-    pub(crate) fn explainer_dismiss(&mut self) {
+    pub(crate) fn explainer_dismiss(&mut self) -> Vec<GalleryCommand> {
         let Screen::Explain(permission) = self.screen else {
-            return;
+            return Vec::new();
         };
         self.screen = self.explain_return;
-        if permission == Permission::Location {
-            self.set_location_consent(LocationConsent::Declined);
-            self.drop_gallery_locations();
+        if permission != Permission::Location {
+            return Vec::new();
         }
+        self.set_location_consent(LocationConsent::Declined);
+        self.drop_gallery_locations();
+        self.stored_deletion().into_iter().collect()
+    }
+
+    /// Takes the commands of the last back step.
+    pub(crate) fn take_back_commands(&mut self) -> Vec<GalleryCommand> {
+        std::mem::take(&mut self.back_commands)
     }
 
     pub(crate) fn dismiss_gallery_card(&mut self) -> Vec<GalleryCommand> {
@@ -1595,7 +1650,9 @@ impl AppState {
         self.settings_unsaved = true;
         if !on {
             self.clear_gallery();
-            return vec![GalleryCommand::CancelScan];
+            let mut commands = vec![GalleryCommand::CancelScan];
+            commands.extend(self.stored_deletion());
+            return commands;
         }
         if self.gallery.access.readable() {
             return self.start_gallery_scan();
@@ -1613,11 +1670,15 @@ impl AppState {
         let was_allowed = self.location_allowed();
         self.set_location_consent(LocationConsent::Declined);
         self.drop_gallery_locations();
-        if was_allowed && self.settings.gallery.suggestions && self.gallery.access.readable() {
-            // Replacing the scan halts any in-flight location or preview reads at the platform.
-            return self.start_gallery_scan();
-        }
-        Vec::new()
+        let mut commands =
+            if was_allowed && self.settings.gallery.suggestions && self.gallery.access.readable() {
+                // Replacing the scan halts any in-flight location or preview reads at the platform.
+                self.start_gallery_scan()
+            } else {
+                Vec::new()
+            };
+        commands.extend(self.stored_deletion());
+        commands
     }
 
     fn set_location_consent(&mut self, consent: LocationConsent) {
@@ -1681,7 +1742,7 @@ impl AppState {
             self.screen = Screen::Start;
             BackOutcome::Handled
         } else if matches!(self.screen, Screen::Explain(_)) {
-            self.explainer_dismiss();
+            self.back_commands = self.explainer_dismiss();
             BackOutcome::Handled
         } else if matches!(self.screen, Screen::CatalogCriterion(_)) {
             self.screen = Screen::Catalog;
@@ -2570,7 +2631,7 @@ mod tests {
         if location {
             state.settings.gallery.location = LocationConsent::Granted;
         }
-        state.gallery_access_changed(readable_gallery(location), true);
+        state.start_gallery(readable_gallery(location));
         state.gallery_batch(GalleryBatch {
             kind: crate::platform::BatchKind::Base,
             photos: vec![crate::platform::PhotoRecord {
@@ -2623,13 +2684,10 @@ mod tests {
     fn gallery_incremental_partial_rescan_reuses_the_cache() {
         let mut state = incremental_state(false);
         state.gallery_scan_done(state.gallery.scan_token, true);
-        state.gallery_access_changed(
-            AccessFacts {
-                selected: true,
-                ..Default::default()
-            },
-            false,
-        );
+        state.gallery_access_changed(AccessFacts {
+            selected: true,
+            ..Default::default()
+        });
         assert!(state.gallery.photos.is_empty());
         assert_eq!(state.known_photos(false).len(), 1);
     }
@@ -2644,7 +2702,7 @@ mod tests {
     #[test]
     fn gallery_incremental_revoked_access_clears_the_cache() {
         let mut state = incremental_state(true);
-        state.gallery_access_changed(AccessFacts::default(), false);
+        state.gallery_access_changed(AccessFacts::default());
         assert!(state.gallery.cache.entries.is_empty() && state.gallery.cache.locations.is_empty());
     }
 
@@ -2674,7 +2732,7 @@ mod tests {
     #[test]
     fn gallery_suggest_installs_results_and_queues_new_data() {
         let mut state = AppState::new();
-        state.gallery_access_changed(readable_gallery(false), true);
+        state.start_gallery(readable_gallery(false));
         let today = Date {
             year: 2026,
             month: 12,
@@ -2714,7 +2772,7 @@ mod tests {
         };
         state.gallery.dirty = true;
         assert!(state.begin_suggest(today).is_none());
-        state.gallery_access_changed(readable_gallery(false), true);
+        state.start_gallery(readable_gallery(false));
         let Some(job) = state.begin_suggest(today) else {
             unreachable!()
         };
@@ -2746,7 +2804,7 @@ mod tests {
 
     fn analyze_state(photos: u64, with_thumbnail: impl Fn(u64) -> bool) -> AppState {
         let mut state = AppState::new();
-        state.gallery_access_changed(readable_gallery(false), true);
+        state.start_gallery(readable_gallery(false));
         for id in 1..=photos {
             state.gallery.photos.insert(id, analyze_photo(id));
             if with_thumbnail(id) {
@@ -2886,7 +2944,7 @@ mod tests {
     fn gallery_location_off_drops_location_suggestions_at_once() {
         use collage_core::suggest::{Criterion, Suggestion};
         let mut state = AppState::new();
-        state.gallery_access_changed(readable_gallery(true), true);
+        state.start_gallery(readable_gallery(true));
         let day = collage_core::suggest::Date {
             year: 2026,
             month: 12,
@@ -2936,6 +2994,17 @@ mod tests {
         );
     }
 
+    /// Without storage consent nothing may be stored, so every deletion covers both files.
+    const DELETE_ALL: GalleryCommand = GalleryCommand::DeleteStored {
+        analysis: true,
+        locations: true,
+    };
+
+    fn with_deletion(mut commands: Vec<GalleryCommand>) -> Vec<GalleryCommand> {
+        commands.push(DELETE_ALL);
+        commands
+    }
+
     fn readable_gallery(location: bool) -> AccessFacts {
         AccessFacts {
             images: true,
@@ -2948,16 +3017,16 @@ mod tests {
     fn gallery_access_granted_starts_one_scan() {
         let mut s = AppState::new();
         assert_eq!(
-            s.gallery_access_changed(readable_gallery(false), true),
-            [GalleryCommand::Scan {
-                token: 1,
-                with_location: false
-            }]
+            s.start_gallery(readable_gallery(false)),
+            [
+                GalleryCommand::Scan {
+                    token: 1,
+                    with_location: false
+                },
+                DELETE_ALL
+            ]
         );
-        assert!(
-            s.gallery_access_changed(readable_gallery(false), false)
-                .is_empty()
-        );
+        assert!(s.gallery_access_changed(readable_gallery(false)).is_empty());
     }
 
     #[test]
@@ -2971,11 +3040,14 @@ mod tests {
             let mut s = AppState::new();
             s.settings.gallery.location = consent;
             assert_eq!(
-                s.gallery_access_changed(readable_gallery(location), true),
-                [GalleryCommand::Scan {
-                    token: 1,
-                    with_location: expected
-                }]
+                s.start_gallery(readable_gallery(location)),
+                [
+                    GalleryCommand::Scan {
+                        token: 1,
+                        with_location: expected
+                    },
+                    DELETE_ALL
+                ]
             );
         }
     }
@@ -2985,11 +3057,8 @@ mod tests {
         for complete in [false, true] {
             let mut s = AppState::new();
             s.settings.gallery.location = LocationConsent::Granted;
-            s.gallery_access_changed(readable_gallery(false), true);
-            assert!(
-                s.gallery_access_changed(readable_gallery(true), false)
-                    .is_empty()
-            );
+            s.start_gallery(readable_gallery(false));
+            assert!(s.gallery_access_changed(readable_gallery(true)).is_empty());
             let commands = s.gallery_scan_done(1, complete);
             // The location report during the scan counts as a resume: an incomplete scan runs again once.
             assert_eq!(
@@ -3018,11 +3087,14 @@ mod tests {
         let mut s = AppState::new();
         s.settings.gallery.location = LocationConsent::Granted;
         assert_eq!(
-            s.gallery_access_changed(readable_gallery(true), true),
-            scan_command(1, true)
+            s.start_gallery(readable_gallery(true)),
+            with_deletion(scan_command(1, true))
         );
         // Location is turned off: scan B replaces scan A.
-        assert_eq!(s.set_location_enabled(false), scan_command(2, false));
+        assert_eq!(
+            s.set_location_enabled(false),
+            with_deletion(scan_command(2, false))
+        );
         assert!(s.gallery_scan_done(1, false).is_empty());
         assert!(s.gallery.scanning && !s.gallery.scan_complete);
         assert!(s.gallery_scan_done(2, true).is_empty());
@@ -3033,7 +3105,7 @@ mod tests {
     fn scan_replacing_a_location_read_ignores_the_old_done() {
         let mut s = AppState::new();
         s.settings.gallery.location = LocationConsent::Granted;
-        s.gallery_access_changed(readable_gallery(false), true);
+        s.start_gallery(readable_gallery(false));
         assert_eq!(
             s.gallery_scan_done(1, true),
             [] as [GalleryCommand; 0],
@@ -3041,11 +3113,14 @@ mod tests {
         );
         // The location grant arrives later and starts a location-only run (token 2).
         assert_eq!(
-            s.gallery_access_changed(readable_gallery(true), false),
+            s.gallery_access_changed(readable_gallery(true)),
             [GalleryCommand::ReadLocations { token: 2 }]
         );
         // The user turns location off: a new scan (token 3) supersedes the read.
-        assert_eq!(s.set_location_enabled(false), scan_command(3, false));
+        assert_eq!(
+            s.set_location_enabled(false),
+            with_deletion(scan_command(3, false))
+        );
         assert!(s.gallery_scan_done(2, false).is_empty());
         assert!(s.gallery.scanning && s.gallery.pending.is_some());
         assert!(s.gallery_scan_done(3, true).is_empty());
@@ -3055,12 +3130,9 @@ mod tests {
     #[test]
     fn resume_during_a_cancelled_scan_restarts_it_exactly_once() {
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
+        s.start_gallery(readable_gallery(false));
         // onStop cancelled the scan in the platform; the quick resume finds `scanning` still set.
-        assert!(
-            s.gallery_access_changed(readable_gallery(false), false)
-                .is_empty()
-        );
+        assert!(s.gallery_access_changed(readable_gallery(false)).is_empty());
         assert_eq!(s.gallery_scan_done(1, false), scan_command(2, false));
         // The restarted scan fails for real: it is not started a third time.
         assert!(s.gallery_scan_done(2, false).is_empty());
@@ -3070,8 +3142,8 @@ mod tests {
     #[test]
     fn resume_during_a_scan_then_a_stop_does_not_loop() {
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
-        s.gallery_access_changed(readable_gallery(false), false);
+        s.start_gallery(readable_gallery(false));
+        s.gallery_access_changed(readable_gallery(false));
         // onStop cancels the pass, and the stopped platform refuses the restart at once.
         assert_eq!(s.gallery_scan_done(1, false), scan_command(2, false));
         assert!(s.gallery_scan_done(2, false).is_empty());
@@ -3081,7 +3153,7 @@ mod tests {
     #[test]
     fn the_next_resume_continues_a_stopped_scan_and_keeps_analysed_photos() {
         let mut s = incremental_state(false);
-        s.gallery_access_changed(readable_gallery(false), false);
+        s.gallery_access_changed(readable_gallery(false));
         let stopped = s.gallery.scan_token;
         assert_eq!(
             s.gallery_scan_done(stopped, false),
@@ -3089,7 +3161,7 @@ mod tests {
         );
         assert!(s.gallery_scan_done(stopped + 1, false).is_empty());
         assert_eq!(
-            s.gallery_access_changed(readable_gallery(false), false),
+            s.gallery_access_changed(readable_gallery(false)),
             scan_command(stopped + 2, false)
         );
         assert_eq!(s.gallery.photos.len(), 1);
@@ -3099,7 +3171,7 @@ mod tests {
     #[test]
     fn scan_progress_never_falls_and_never_exceeds_the_total() {
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
+        s.start_gallery(readable_gallery(false));
         assert_eq!(s.gallery.progress, None);
         for (done, total, expected) in [
             (320, 963, (320, 963)),
@@ -3115,7 +3187,7 @@ mod tests {
     fn scan_progress_ignores_outdated_scans_and_a_missing_total() {
         let mut s = AppState::new();
         s.gallery_progress(0, 1, 2);
-        s.gallery_access_changed(readable_gallery(false), true);
+        s.start_gallery(readable_gallery(false));
         s.gallery_progress(9, 1, 2);
         s.gallery_progress(1, 0, 0);
         assert_eq!(s.gallery.progress, None);
@@ -3125,7 +3197,7 @@ mod tests {
     fn scan_progress_ends_with_the_scan_and_restarts_with_the_next() {
         for complete in [true, false] {
             let mut s = AppState::new();
-            s.gallery_access_changed(readable_gallery(false), true);
+            s.start_gallery(readable_gallery(false));
             s.gallery_progress(1, 5, 9);
             s.gallery_scan_done(1, complete);
             assert_eq!(s.gallery.progress, None);
@@ -3133,7 +3205,7 @@ mod tests {
             assert_eq!(s.gallery.progress, None);
         }
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
+        s.start_gallery(readable_gallery(false));
         s.gallery_progress(1, 5, 9);
         s.start_gallery_scan();
         assert_eq!(s.gallery.progress, None);
@@ -3142,8 +3214,8 @@ mod tests {
     #[test]
     fn resume_marker_is_cleared_when_a_scan_starts() {
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
-        s.gallery_access_changed(readable_gallery(false), false);
+        s.start_gallery(readable_gallery(false));
+        s.gallery_access_changed(readable_gallery(false));
         assert_eq!(s.gallery_scan_done(1, false), scan_command(2, false));
         assert!(!s.gallery.resume_seen);
         assert!(s.gallery_scan_done(2, false).is_empty());
@@ -3154,12 +3226,9 @@ mod tests {
     #[test]
     fn healthy_scan_with_a_resume_in_between_is_not_restarted() {
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
+        s.start_gallery(readable_gallery(false));
         // E.g. a permission dialog closes while the scan runs.
-        assert!(
-            s.gallery_access_changed(readable_gallery(false), false)
-                .is_empty()
-        );
+        assert!(s.gallery_access_changed(readable_gallery(false)).is_empty());
         assert!(s.gallery_scan_done(1, true).is_empty());
         assert!(s.gallery.scan_complete && !s.gallery.scanning && !s.gallery.resume_seen);
     }
@@ -3167,18 +3236,21 @@ mod tests {
     #[test]
     fn done_after_clear_or_revoke_changes_nothing() {
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
+        s.start_gallery(readable_gallery(false));
         assert_eq!(
-            s.gallery_access_changed(AccessFacts::default(), false),
-            [GalleryCommand::CancelScan]
+            s.gallery_access_changed(AccessFacts::default()),
+            [GalleryCommand::CancelScan, DELETE_ALL]
         );
         assert!(s.gallery_scan_done(1, true).is_empty());
         assert!(!s.gallery.scan_complete && !s.gallery.scanning);
 
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
-        assert_eq!(s.dismiss_gallery_card(), [GalleryCommand::CancelScan]);
-        s.gallery_access_changed(readable_gallery(false), false);
+        s.start_gallery(readable_gallery(false));
+        assert_eq!(
+            s.dismiss_gallery_card(),
+            [GalleryCommand::CancelScan, DELETE_ALL]
+        );
+        s.gallery_access_changed(readable_gallery(false));
         assert!(s.gallery_scan_done(1, true).is_empty());
         assert!(!s.gallery.scan_complete && !s.gallery.scanning);
     }
@@ -3186,7 +3258,7 @@ mod tests {
     #[test]
     fn done_with_an_unknown_token_is_ignored() {
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
+        s.start_gallery(readable_gallery(false));
         assert!(s.gallery_scan_done(99, true).is_empty());
         assert!(s.gallery.scanning && s.gallery.pending.is_some());
     }
@@ -3194,7 +3266,7 @@ mod tests {
     #[test]
     fn gallery_revoke_clears_data_and_ignores_late_batches() {
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
+        s.start_gallery(readable_gallery(false));
         let batch = GalleryBatch {
             kind: crate::platform::BatchKind::Base,
             photos: vec![crate::platform::PhotoRecord {
@@ -3207,8 +3279,8 @@ mod tests {
         s.gallery_batch(batch.clone());
         assert_eq!(s.gallery.photos.len(), 1);
         assert_eq!(
-            s.gallery_access_changed(AccessFacts::default(), false),
-            [GalleryCommand::CancelScan]
+            s.gallery_access_changed(AccessFacts::default()),
+            [GalleryCommand::CancelScan, DELETE_ALL]
         );
         s.gallery_batch(batch);
         assert!(s.gallery.photos.is_empty());
@@ -3222,16 +3294,19 @@ mod tests {
             ..AccessFacts::default()
         };
         assert_eq!(
-            s.gallery_access_changed(partial, true),
-            [GalleryCommand::Scan {
-                token: 1,
-                with_location: false
-            }]
+            s.start_gallery(partial),
+            [
+                GalleryCommand::Scan {
+                    token: 1,
+                    with_location: false
+                },
+                DELETE_ALL
+            ]
         );
-        assert!(s.gallery_access_changed(partial, false).is_empty());
+        assert!(s.gallery_access_changed(partial).is_empty());
         assert!(s.gallery_scan_done(1, true).is_empty());
         assert_eq!(
-            s.gallery_access_changed(partial, false),
+            s.gallery_access_changed(partial),
             [GalleryCommand::Scan {
                 token: 2,
                 with_location: false
@@ -3243,7 +3318,7 @@ mod tests {
     fn gallery_batches_only_keep_gps_with_live_consent() {
         let mut s = AppState::new();
         s.settings.gallery.location = LocationConsent::Declined;
-        s.gallery_access_changed(readable_gallery(true), true);
+        s.start_gallery(readable_gallery(true));
         s.gallery_batch(GalleryBatch {
             kind: crate::platform::BatchKind::Base,
             photos: vec![crate::platform::PhotoRecord {
@@ -3315,7 +3390,7 @@ mod tests {
         start: Vec<usize>,
     ) -> AppState {
         let mut state = AppState::new();
-        state.gallery_access_changed(readable_gallery(false), true);
+        state.start_gallery(readable_gallery(false));
         state.gallery.start_cards = start
             .iter()
             .filter_map(|index| suggestions.get(*index).cloned())
@@ -3455,13 +3530,13 @@ mod tests {
             if disable {
                 s.set_suggestions_enabled(false);
             } else {
-                s.gallery_access_changed(AccessFacts::default(), false);
+                s.gallery_access_changed(AccessFacts::default());
             }
             assert!(s.gallery.start_cards.is_empty());
             assert!(s.gallery.card_keys.photos(old).is_none());
             assert!(s.open_suggestion(old).is_empty());
             s.set_suggestions_enabled(true);
-            s.gallery_access_changed(readable_gallery(false), true);
+            s.start_gallery(readable_gallery(false));
             calm_result(&mut s, vec![card.clone()]);
             assert!(
                 s.gallery
@@ -3594,7 +3669,7 @@ mod tests {
         let retained = || {
             let mut s = retained_editor();
             s.request_back();
-            s.gallery_access_changed(readable_gallery(false), true);
+            s.start_gallery(readable_gallery(false));
             s.gallery.suggestions = vec![suggestion(Criterion::Event, &[7, 8], 1)];
             s.gallery.start_cards = s.gallery.suggestions.clone();
             s.gallery.photos.insert(7, analyze_photo(7));
@@ -3845,7 +3920,7 @@ mod tests {
     fn gallery_permanent_denial_uses_settings() {
         let mut s = AppState::new();
         s.settings.gallery.photos_asked = true;
-        s.gallery_access_changed(AccessFacts::default(), true);
+        s.start_gallery(AccessFacts::default());
         s.open_explainer(Permission::Photos);
         assert_eq!(s.explainer_continue(), [GalleryCommand::OpenAppSettings]);
     }
@@ -3853,15 +3928,15 @@ mod tests {
     #[test]
     fn gallery_location_explainer_is_only_automatic_after_photo_request() {
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
+        s.start_gallery(readable_gallery(false));
         assert_eq!(s.screen, Screen::Start);
         let mut s = AppState::new();
         s.open_explainer(Permission::Photos);
         s.explainer_continue();
-        s.gallery_access_changed(readable_gallery(false), false);
+        s.gallery_access_changed(readable_gallery(false));
         assert_eq!(s.screen, Screen::Explain(Permission::Location));
         s.request_back();
-        s.gallery_access_changed(readable_gallery(false), false);
+        s.gallery_access_changed(readable_gallery(false));
         assert_eq!(s.screen, Screen::Start);
         assert_eq!(s.settings.gallery.location, LocationConsent::Declined);
     }
@@ -3883,11 +3958,14 @@ mod tests {
         s.explainer_dismiss();
         assert_eq!(s.settings.gallery.location, LocationConsent::Declined);
         assert_eq!(
-            s.gallery_access_changed(readable_gallery(true), true),
-            [GalleryCommand::Scan {
-                token: 1,
-                with_location: false
-            }]
+            s.start_gallery(readable_gallery(true)),
+            [
+                GalleryCommand::Scan {
+                    token: 1,
+                    with_location: false
+                },
+                DELETE_ALL
+            ]
         );
         assert!(s.gallery_scan_done(1, true).is_empty());
     }
@@ -3895,8 +3973,11 @@ mod tests {
     #[test]
     fn gallery_dismiss_card_turns_suggestions_off_and_enabling_rescans() {
         let mut s = AppState::new();
-        s.gallery_access_changed(readable_gallery(false), true);
-        assert_eq!(s.dismiss_gallery_card(), [GalleryCommand::CancelScan]);
+        s.start_gallery(readable_gallery(false));
+        assert_eq!(
+            s.dismiss_gallery_card(),
+            [GalleryCommand::CancelScan, DELETE_ALL]
+        );
         assert!(
             !s.settings.gallery.suggestions && s.gallery.photos.is_empty() && !s.gallery.scanning
         );

@@ -62,11 +62,33 @@ pub(crate) enum GalleryCommand {
     RequestPhotos,
     RequestLocation,
     OpenAppSettings,
-    Scan { token: u64, with_location: bool },
-    ReadLocations { token: u64 },
-    PrepareThumbnails { ids: Vec<u64> },
-    OpenPhotos { ids: Vec<u64> },
+    Scan {
+        token: u64,
+        with_location: bool,
+    },
+    ReadLocations {
+        token: u64,
+    },
+    PrepareThumbnails {
+        ids: Vec<u64>,
+    },
+    OpenPhotos {
+        ids: Vec<u64>,
+    },
     CancelScan,
+    /// Remove the stored results that are not allowed to exist; at least one flag is set.
+    DeleteStored {
+        analysis: bool,
+        locations: bool,
+    },
+}
+
+/// What may be stored on the device right now. Deleting, and later loading and saving, follow this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoredRights {
+    pub(crate) analysis: bool,
+    /// Never set without `analysis`.
+    pub(crate) locations: bool,
 }
 
 pub(crate) fn analysis_window(now_ms: i64) -> ScanWindow {

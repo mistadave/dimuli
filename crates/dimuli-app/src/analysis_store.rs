@@ -498,6 +498,19 @@ impl StoreHandle {
         Self::spawn_inner(dir, done, WriteHook::default())
     }
 
+    /// A store whose worker runs `hook` right before publishing a file, to hold writes back in tests.
+    #[cfg(test)]
+    pub(crate) fn spawn_with_hook(
+        dir: PathBuf,
+        done: impl Fn(StoreEvent) + Send + 'static,
+        hook: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
+        let hook = WriteHook {
+            before_rename: Some(Box::new(hook)),
+        };
+        Self::spawn_inner(dir, done, hook)
+    }
+
     fn spawn_inner(
         dir: PathBuf,
         done: impl Fn(StoreEvent) + Send + 'static,

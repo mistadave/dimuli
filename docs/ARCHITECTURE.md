@@ -148,6 +148,7 @@ pub fn apply_adjustments(rgba: &mut [u8], width: u32, height: u32, luts: &Filter
 | `settings.rs` | `AppSettings` (Standardwerte des Benutzers, `Default` = Werkseinstellung): Format, Abstand, Rand, Ecken, Hintergrund (Preset-Index oder eigene Farbe), Export-Langkante (`EXPORT_SIZE_PRESETS` 2000/3000/4000/6000 px) und JPEG-Qualität (`JPEG_QUALITY_PRESETS` 75/85/95 plus „Eigene“ 25–100 in 1er-Schritten, `set_jpeg_quality`); Setter liefern „geändert“ (= Speichern nötig); `to_text`/`parse` (tolerant, nie Fehler); `load`/`save` (atomar: Temp-Datei + `rename`); Details siehe „Einstellungen“ unten |
 | `recognition/` | Lokale Bilderkennung (tract: Gesichter mit YuNet, Naturwert mit den Szenenmodellen) ohne UI und Plattform-I/O, auch vom Vergleichsprogramm `tools/recognition-bench` eingebunden: `Recognizer::load` liest `manifest.tsv` und die Modelle über eine Lesefunktion der Plattform, `analyse` nimmt RGBA-Pixel (Kante höchstens 512 px); Gesichter und Motiv sind unabhängig voneinander „unbekannt“, als analysiert gilt ein Foto nur mit beidem. Fehlen oder scheitern die Szenenmodelle beim Laden, bleiben die Gesichter (`scene_load_error`); den ersten Fehlschlag einer Analyse holt die Plattform mit `take_failure` ab und loggt ihn. `scenes.rs`: die Rollen im Manifest wählen die Variante (Kaskade, nur MobileNetV4, nur TinyCLIP); in der Kaskade läuft das grosse Modell erst ab dem Vorfilterwert `SCENE_PREFILTER` (0,200), sonst ist der Naturwert 0; `large_runs` zählt seine Aufrufe. Jede Änderung an Vorverarbeitung oder Schwellen erhöht `RECOGNITION_VERSION` |
 | `gallery.rs` | Auto-Collage-Zustand `GalleryState` (Zugriff, Fotos, Vorschläge, Start-Auswahl, Vorschauen, Scan- und Job-Merker), Einwilligungsmodell (`GalleryConsent`, `classify_access`), `GalleryCommand`s für die Plattform und die reinen Job-Funktionen `run_suggest`, `run_analyze`, `run_preview`. Die Übergänge stehen in `state.rs` (`gallery_*`, `begin_*`/`finish_*`), die Threads startet `controller.rs` |
+| `analysis_store.rs` | Versioniertes Speicherformat für Analyse- (`analysis.bin`) und Ortsergebnisse (`locations.bin`) mit einem Schreib-Thread (`StoreHandle`); Löschen entwertet ältere Schreib- und Ladeaufträge und entfernt auch die Temp-Datei. Die App nutzt davon bisher nur das Löschen (siehe „Gespeicherte Ergebnisse“) |
 | `texts.rs` | Vom Rust-Code erzeugte deutsche Meldungen (Texte der `.slint`-Dateien: `ui/texts.slint`) |
 | `ui/` | `app.slint` (Einstieg), `backend.slint` (`global Backend`: alle Properties/Callbacks zwischen UI und Rust), `theme.slint`, `texts.slint`, `types.slint` (Structs), je eine Komponente pro Datei |
 | `platform/mod.rs` | `trait Platform`, `enum PlatformEvent`, `post_event()` |
@@ -372,6 +373,16 @@ Dialog zuerst (`Handled`), ohne den Bildschirm zu verlassen. Im Settings-File st
 jede andere als `#RRGGBB`.
 
 ### Einstellungen (App-Standardwerte)
+
+**Gespeicherte Ergebnisse (Löschen, D-18/D-26):** `AppState::stored_rights() -> StoredRights { analysis, locations }` ist die
+einzige Regel, was auf dem Gerät liegen darf: `analysis` nur bei eingeschalteten Vorschlägen, lesbarem Zugriff und
+`storage_allowed()`; `locations` nur zusätzlich mit erlaubten Orten (Zustimmung und Systemrecht) und
+`location_storage_allowed()`. Was nicht erlaubt ist, liefern die Übergänge als `GalleryCommand::DeleteStored`: Vorschläge aus,
+Ortsdaten aus oder abgelehnt (auch über Zurück, `take_back_commands`), entzogener Foto- oder Ortszugriff und jeder Start
+(`start_gallery`; das wiederholt auch ein fehlgeschlagenes Löschen). Der Controller speichert zuerst die Einstellungen und
+führt das Kommando dann mit `run_store_command` aus; scheitert das Löschen (`StoreEvent::DeleteFailed`), erscheint
+`texts::STORE_DELETE_FAILED`. Geschrieben oder geladen wird noch nicht. Android schliesst alle App-Daten von
+Cloud-Backup und Geräteübertragung aus (`res/xml/data_extraction_rules.xml`, `allowBackup="false"`).
 
 `AppState.settings: AppSettings` gilt für **neue** Collagen (`finish_loading` setzt Format und Stil) und für **jeden
 Export** (`begin_export` kopiert Langkante und Qualität als `ExportJob.options`). Eine geöffnete Collage ändert sich

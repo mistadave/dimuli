@@ -14,6 +14,7 @@ use collage_core::suggest::Criterion;
 use collage_core::{CoreError, render};
 use slint::ComponentHandle;
 
+use crate::analysis_store::{StoreEvent, StoreHandle};
 use crate::gallery::{
     AnalyzeResult, GalleryCommand, Permission, PreviewResult, SUGGEST_DEBOUNCE_MS, SuggestResult,
     analysis_window, run_analyze, run_preview, run_suggest, today_from,
@@ -65,6 +66,8 @@ fn now_ms() -> i64 {
 pub(crate) struct Controller {
     window: slint::Weak<AppWindow>,
     platform: Rc<dyn Platform>,
+    /// `None` without a data directory or worker thread: then nothing is stored.
+    store: Option<StoreHandle>,
     state: RefCell<AppState>,
     models: Models,
     /// Hides success messages; restarted when a new success message appears.
@@ -83,9 +86,12 @@ pub(crate) struct Controller {
 impl Controller {
     /// Creates the controller and connects all callbacks of `window` to it.
     pub(crate) fn install(window: &AppWindow, platform: Rc<dyn Platform>) -> Rc<Self> {
+        let data_dir = platform.data_dir();
+        let store = data_dir.clone().and_then(spawn_store);
         let controller = Rc::new(Self {
             window: window.as_weak(),
             platform,
+            store,
             state: RefCell::new(AppState::new()),
             models: Models::new(),
             message_timer: slint::Timer::default(),
@@ -102,10 +108,8 @@ impl Controller {
         let touch_target = window.global::<Theme>().get_touch_target();
         let share_supported = controller.platform.share_supported();
         let restored = controller.platform.restored_after_close();
-        let loaded_settings = controller
-            .platform
-            .data_dir()
-            .map_or_else(settings::AppSettings::default, |dir| settings::load(&dir));
+        let loaded_settings =
+            data_dir.map_or_else(settings::AppSettings::default, |dir| settings::load(&dir));
         {
             let mut state = controller.state.borrow_mut();
             state.touch_target = touch_target;
@@ -118,7 +122,7 @@ impl Controller {
         controller.models.attach(window);
         controller.connect(&window.global::<Backend>());
         let facts = controller.platform.gallery_access();
-        controller.update_gallery(|state| state.gallery_access_changed(facts, true));
+        controller.update_gallery(|state| state.start_gallery(facts));
         controller
     }
 
@@ -146,10 +150,8 @@ impl Controller {
             .update_gallery(|s| { s.dismiss_gallery_card() }));
         on!(on_explain_continue, |c| c
             .update_gallery(AppState::explainer_continue));
-        on!(on_explain_dismiss, |c| c.update_gallery(|s| {
-            s.explainer_dismiss();
-            Vec::new()
-        }));
+        on!(on_explain_dismiss, |c| c
+            .update_gallery(AppState::explainer_dismiss));
         on!(on_open_criterion, |c, number| {
             // Criterion numbers are 1..=18 (K1..K18); anything else is ignored.
             let criterion = usize::try_from(number)
@@ -512,7 +514,7 @@ impl Controller {
             }
             PlatformEvent::Shared(result) => self.update(|s| s.share_finished(result)),
             PlatformEvent::GalleryAccessChanged(facts) => {
-                self.update_gallery(|state| state.gallery_access_changed(facts, false));
+                self.update_gallery(|state| state.gallery_access_changed(facts));
             }
             PlatformEvent::GalleryBatch(batch) => {
                 self.update(|state| state.gallery_batch(batch));
@@ -554,15 +556,18 @@ impl Controller {
     }
 
     fn back(&self, from_system: bool) {
-        let (outcome, location_explainer) = {
+        let (outcome, location_explainer, commands) = {
             let mut state = self.state.borrow_mut();
             let location_explainer = state.screen == Screen::Explain(Permission::Location);
-            (state.request_back(), location_explainer)
+            let outcome = state.request_back();
+            (outcome, location_explainer, state.take_back_commands())
         };
         if location_explainer {
             self.save_pending_settings();
         }
         self.refresh();
+        // After saving: if the app dies in between, the next start deletes.
+        self.run_gallery_commands(commands);
         if from_system {
             if outcome == BackOutcome::NotHandled {
                 self.platform.close_app();
@@ -626,6 +631,10 @@ impl Controller {
                     self.first_preview_started.set(None);
                     self.platform.cancel_gallery_scan();
                 }
+                command @ GalleryCommand::DeleteStored { .. } => match &self.store {
+                    Some(store) => run_store_command(store, &command),
+                    None => log::error!("no gallery store: cannot delete stored results"),
+                },
             }
         }
     }
@@ -868,6 +877,36 @@ impl Controller {
     }
 }
 
+/// Starts the storage worker; its events come back to the UI thread.
+fn spawn_store(dir: PathBuf) -> Option<StoreHandle> {
+    let done =
+        |event: StoreEvent| post(move |controller| controller.update(|s| s.store_event(&event)));
+    match StoreHandle::spawn(dir, done) {
+        Ok(store) => Some(store),
+        Err(error) => {
+            log::error!("cannot start the gallery store: {error}");
+            None
+        }
+    }
+}
+
+/// Hands a deletion to the store; every other command is the platform's business. Without a window, so
+/// that tests can check the state transitions against real files.
+fn run_store_command(store: &StoreHandle, command: &GalleryCommand) {
+    if let GalleryCommand::DeleteStored {
+        analysis,
+        locations,
+    } = *command
+    {
+        if analysis {
+            store.delete_analysis();
+        }
+        if locations {
+            store.delete_locations();
+        }
+    }
+}
+
 /// Renders on the export thread. A panic (e.g. in a decoder) becomes an error, so the busy state always ends.
 fn render_job(job: &ExportJob) -> Result<Vec<u8>, CoreError> {
     std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -898,5 +937,472 @@ fn thumbnail_job(job: ThumbnailJob) -> ThumbnailResult {
     ThumbnailResult {
         image: job.image,
         thumbs,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::error::Error;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::{self, Receiver, Sender};
+
+    use collage_core::suggest::GeoPoint;
+
+    use crate::analysis_cache::{AnalysisEntry, LocationEntry};
+    use crate::analysis_store::{AnalysisSnapshot, LocationSnapshot};
+    use crate::gallery::{GalleryAccess, StoredRights};
+    use crate::platform::{AccessFacts, BatchKind, GalleryBatch, PhotoRecord};
+    use crate::settings::{CONSENT_TEXT_VERSION, LocationConsent, StorageConsent};
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    const WAIT: Duration = Duration::from_secs(10);
+    const MODEL: u64 = 7;
+    const VERSION: &str = "gallery-1";
+    const LATITUDE: f64 = 47.3769;
+    const LONGITUDE: f64 = 8.5417;
+    const STORE_FILES: [&str; 4] = [
+        "analysis.bin",
+        "analysis.bin.tmp",
+        "locations.bin",
+        "locations.bin.tmp",
+    ];
+
+    /// A directory owned by one test; removed when the test ends.
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> std::io::Result<Self> {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "dimuli-deletion-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path)?;
+            Ok(Self(path))
+        }
+
+        fn has(&self, name: &str) -> bool {
+            self.0.join(name).exists()
+        }
+
+        fn is_empty_of_store_files(&self) -> bool {
+            STORE_FILES.iter().all(|name| !self.has(name))
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn analysis_snapshot() -> AnalysisSnapshot {
+        let entry = AnalysisEntry {
+            stamp: 1,
+            size: (400, 300),
+            faces: None,
+            scene: None,
+            colors: None,
+            colors_failed: false,
+            front_camera: None,
+            exif_offset_min: None,
+            analysed: true,
+        };
+        AnalysisSnapshot {
+            model_key: MODEL,
+            gallery_version: VERSION.into(),
+            entries: BTreeMap::from([(1, entry)]),
+        }
+    }
+
+    fn location_snapshot() -> LocationSnapshot {
+        let entry = LocationEntry {
+            stamp: 1,
+            size: (400, 300),
+            gps: Some(GeoPoint {
+                lat: LATITUDE,
+                lon: LONGITUDE,
+            }),
+            altitude_m: None,
+        };
+        LocationSnapshot {
+            gallery_version: VERSION.into(),
+            entries: BTreeMap::from([(1, entry)]),
+        }
+    }
+
+    fn fill(dir: &TestDir) -> TestResult {
+        let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+        store.save_analysis(analysis_snapshot());
+        store.save_locations(location_snapshot());
+        drop(store);
+        assert!(dir.has("analysis.bin") && dir.has("locations.bin"));
+        Ok(())
+    }
+
+    /// A store whose first write stays just before publication until [`BlockedStore::finish`].
+    struct BlockedStore {
+        store: StoreHandle,
+        resume: Sender<()>,
+    }
+
+    impl BlockedStore {
+        fn new(dir: &TestDir) -> Result<Self, Box<dyn Error>> {
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let (resume, resume_rx): (Sender<()>, Receiver<()>) = mpsc::channel();
+            let store = StoreHandle::spawn_with_hook(
+                dir.0.clone(),
+                |_| {},
+                move || {
+                    let _ = ready_tx.send(());
+                    // Later writes pass: the sender is gone by then.
+                    let _ = resume_rx.recv_timeout(WAIT);
+                },
+            )?;
+            store.save_analysis(analysis_snapshot());
+            ready_rx.recv_timeout(WAIT)?;
+            assert!(dir.has("analysis.bin.tmp"));
+            // These stay queued behind the blocked write.
+            store.save_analysis(analysis_snapshot());
+            store.save_locations(location_snapshot());
+            Ok(Self { store, resume })
+        }
+
+        /// Releases the writer and waits until every queued command ran.
+        fn finish(self) -> TestResult {
+            self.resume.send(())?;
+            drop(self.resume);
+            drop(self.store);
+            Ok(())
+        }
+    }
+
+    fn run(store: &StoreHandle, commands: &[GalleryCommand]) {
+        for command in commands {
+            run_store_command(store, command);
+        }
+    }
+
+    /// Runs `commands` on a fresh store and waits for it.
+    fn run_on_disk(dir: &TestDir, commands: &[GalleryCommand]) -> TestResult {
+        let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+        run(&store, commands);
+        drop(store);
+        Ok(())
+    }
+
+    fn facts(images: bool, location: bool) -> AccessFacts {
+        AccessFacts {
+            images,
+            location,
+            ..AccessFacts::default()
+        }
+    }
+
+    /// An app state in which storing everything was consented to.
+    fn consented() -> AppState {
+        let mut state = AppState::new();
+        state.settings.gallery.storage = StorageConsent::Allowed;
+        state.settings.gallery.location = LocationConsent::Granted;
+        state.settings.gallery.photos_consent_version = CONSENT_TEXT_VERSION;
+        state.settings.gallery.location_consent_version = CONSENT_TEXT_VERSION;
+        state
+    }
+
+    /// A consented state with full access and a running scan.
+    fn scanning() -> AppState {
+        let mut state = consented();
+        state.start_gallery(facts(true, true));
+        assert!(state.gallery.scanning);
+        state
+    }
+
+    fn batch() -> GalleryBatch {
+        GalleryBatch {
+            kind: BatchKind::Base,
+            photos: vec![PhotoRecord {
+                id: 1,
+                change_stamp: Some(1),
+                size: Some((400, 300)),
+                ..PhotoRecord::default()
+            }],
+        }
+    }
+
+    fn delete(analysis: bool, locations: bool) -> GalleryCommand {
+        GalleryCommand::DeleteStored {
+            analysis,
+            locations,
+        }
+    }
+
+    fn deletes(commands: &[GalleryCommand]) -> bool {
+        commands
+            .iter()
+            .any(|c| matches!(c, GalleryCommand::DeleteStored { .. }))
+    }
+
+    #[test]
+    fn deletion_rights_follow_settings_and_access() {
+        use GalleryAccess::{Denied, DeniedPermanently, Granted, Partial, Unknown};
+        use LocationConsent as Location;
+        use StorageConsent::{Allowed, Declined, Unasked};
+
+        const NOW: u32 = CONSENT_TEXT_VERSION;
+        const OLD: u32 = 0;
+        const BOTH: (bool, bool) = (true, true);
+        const PHOTOS: (bool, bool) = (true, false);
+        const NONE: (bool, bool) = (false, false);
+        const YES: Location = Location::Granted;
+        // suggestions, access, storage, photo version, location answer, location version, system right
+        let table = [
+            (true, Granted, Allowed, NOW, YES, NOW, true, BOTH),
+            (true, Partial, Allowed, NOW, YES, NOW, true, BOTH),
+            (false, Granted, Allowed, NOW, YES, NOW, true, NONE),
+            (true, Unknown, Allowed, NOW, YES, NOW, true, NONE),
+            (true, Denied, Allowed, NOW, YES, NOW, true, NONE),
+            (true, DeniedPermanently, Allowed, NOW, YES, NOW, true, NONE),
+            (true, Granted, Unasked, NOW, YES, NOW, true, NONE),
+            (true, Granted, Declined, NOW, YES, NOW, true, NONE),
+            (true, Granted, Allowed, OLD, YES, NOW, true, NONE),
+            (true, Granted, Allowed, NOW + 1, YES, NOW, true, NONE),
+            (true, Granted, Allowed, NOW, YES, OLD, true, PHOTOS),
+            (
+                true,
+                Granted,
+                Allowed,
+                NOW,
+                Location::Unasked,
+                NOW,
+                true,
+                PHOTOS,
+            ),
+            (
+                true,
+                Granted,
+                Allowed,
+                NOW,
+                Location::Declined,
+                NOW,
+                true,
+                PHOTOS,
+            ),
+            (true, Granted, Allowed, NOW, YES, NOW, false, PHOTOS),
+        ];
+        for (index, row) in table.into_iter().enumerate() {
+            let (suggestions, access, storage, photos, location, version, right, expected) = row;
+            let mut state = AppState::new();
+            state.settings.gallery.suggestions = suggestions;
+            state.settings.gallery.storage = storage;
+            state.settings.gallery.photos_consent_version = photos;
+            state.settings.gallery.location = location;
+            state.settings.gallery.location_consent_version = version;
+            state.gallery.access = access;
+            state.gallery.facts = facts(access.readable(), right);
+            let (analysis, locations) = expected;
+            assert_eq!(
+                state.stored_rights(),
+                StoredRights {
+                    analysis,
+                    locations
+                },
+                "row {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn deletion_suggestions_off_removes_both_files() -> TestResult {
+        let dir = TestDir::new()?;
+        fill(&dir)?;
+        let mut state = scanning();
+        let blocked = BlockedStore::new(&dir)?;
+
+        let commands = state.set_suggestions_enabled(false);
+        assert_eq!(commands, [GalleryCommand::CancelScan, delete(true, true)]);
+        run(&blocked.store, &commands);
+        state.gallery_batch(batch());
+        assert!(state.gallery.photos.is_empty());
+        blocked.finish()?;
+
+        assert!(dir.is_empty_of_store_files());
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_location_off_removes_only_locations() -> TestResult {
+        let dir = TestDir::new()?;
+        fill(&dir)?;
+        let mut state = scanning();
+        let blocked = BlockedStore::new(&dir)?;
+
+        let commands = state.set_location_enabled(false);
+        assert!(commands.contains(&delete(false, true)));
+        run(&blocked.store, &commands);
+        blocked.finish()?;
+
+        assert!(!dir.has("locations.bin") && !dir.has("locations.bin.tmp"));
+        let bytes = fs::read(dir.0.join("analysis.bin"))?;
+        for coordinate in [LATITUDE, LONGITUDE] {
+            assert!(!bytes.windows(8).any(|b| b == coordinate.to_le_bytes()));
+        }
+        let (tx, rx) = mpsc::channel();
+        let store = StoreHandle::spawn(dir.0.clone(), move |event| {
+            let _ = tx.send(event);
+        })?;
+        store.load(MODEL, VERSION.into());
+        let StoreEvent::Loaded { analysis, .. } = rx.recv_timeout(WAIT)? else {
+            return Err("expected the loaded event".into());
+        };
+        assert_eq!(analysis, analysis_snapshot().entries);
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_location_refusal_removes_locations() -> TestResult {
+        for by_back in [false, true] {
+            let dir = TestDir::new()?;
+            fill(&dir)?;
+            let mut state = consented();
+            state.settings.gallery.location = LocationConsent::Unasked;
+            state.start_gallery(facts(true, false));
+            assert!(state.gallery.scanning);
+            assert!(state.open_explainer(Permission::Location));
+            let commands = if by_back {
+                assert_eq!(state.request_back(), BackOutcome::Handled);
+                state.take_back_commands()
+            } else {
+                state.explainer_dismiss()
+            };
+            assert_eq!(commands, [delete(false, true)], "by back: {by_back}");
+            assert!(state.take_back_commands().is_empty());
+            run_on_disk(&dir, &commands)?;
+            assert!(dir.has("analysis.bin") && !dir.has("locations.bin"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_missing_location_permission_removes_locations() -> TestResult {
+        let dir = TestDir::new()?;
+        fill(&dir)?;
+        let mut state = scanning();
+        let commands = state.gallery_access_changed(facts(true, false));
+        assert!(commands.contains(&delete(false, true)));
+        run_on_disk(&dir, &commands)?;
+        assert!(dir.has("analysis.bin") && !dir.has("locations.bin"));
+
+        fill(&dir)?;
+        let commands = consented().start_gallery(facts(true, false));
+        assert!(commands.contains(&delete(false, true)));
+        run_on_disk(&dir, &commands)?;
+        assert!(dir.has("analysis.bin") && !dir.has("locations.bin"));
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_revoked_access_removes_both_files() -> TestResult {
+        let dir = TestDir::new()?;
+        fill(&dir)?;
+        let mut state = scanning();
+        let blocked = BlockedStore::new(&dir)?;
+        let commands = state.gallery_access_changed(facts(false, true));
+        assert_eq!(commands, [GalleryCommand::CancelScan, delete(true, true)]);
+        run(&blocked.store, &commands);
+        blocked.finish()?;
+        assert!(dir.is_empty_of_store_files());
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_revoked_while_the_app_was_closed_deletes_at_start() -> TestResult {
+        let dir = TestDir::new()?;
+        fill(&dir)?;
+        let commands = consented().start_gallery(facts(false, false));
+        assert_eq!(commands, [delete(true, true)]);
+        run_on_disk(&dir, &commands)?;
+        assert!(dir.is_empty_of_store_files());
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_partial_access_keeps_the_files() -> TestResult {
+        let dir = TestDir::new()?;
+        fill(&dir)?;
+        let partial = AccessFacts {
+            selected: true,
+            location: true,
+            ..AccessFacts::default()
+        };
+        let mut commands = consented().start_gallery(partial);
+        let mut state = scanning();
+        commands.extend(state.gallery_access_changed(partial));
+        assert!(!deletes(&commands));
+        run_on_disk(&dir, &commands)?;
+        assert!(dir.has("analysis.bin") && dir.has("locations.bin"));
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_at_start_when_suggestions_are_off() -> TestResult {
+        let dir = TestDir::new()?;
+        fill(&dir)?;
+        fs::write(dir.0.join("analysis.bin.tmp"), b"left over")?;
+        let mut state = consented();
+        state.settings.gallery.suggestions = false;
+        let commands = state.start_gallery(facts(true, true));
+        assert_eq!(commands, [delete(true, true)]);
+        run_on_disk(&dir, &commands)?;
+        assert!(dir.is_empty_of_store_files());
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_declined_storage_removes_both_files() -> TestResult {
+        let dir = TestDir::new()?;
+        fill(&dir)?;
+        let mut declined = consented().settings;
+        declined.gallery.storage = StorageConsent::Declined;
+        settings::save(&dir.0, &declined)?;
+        let mut state = AppState::new();
+        state.settings = settings::load(&dir.0);
+        let commands = state.start_gallery(facts(true, true));
+        assert!(commands.contains(&delete(true, true)));
+        run_on_disk(&dir, &commands)?;
+        assert!(dir.is_empty_of_store_files());
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_failure_shows_the_message_and_is_retried_at_start() -> TestResult {
+        let dir = TestDir::new()?;
+        // A directory cannot be removed like a file, so the deletion fails.
+        fs::create_dir(dir.0.join("analysis.bin"))?;
+        let mut state = consented();
+        let (tx, rx) = mpsc::channel();
+        let store = StoreHandle::spawn(dir.0.clone(), move |event| {
+            let _ = tx.send(event);
+        })?;
+        run(&store, &state.start_gallery(facts(false, false)));
+        drop(store);
+        for event in rx.try_iter() {
+            state.store_event(&event);
+        }
+        assert_eq!(
+            state.message.as_ref().map(|m| m.text.as_str()),
+            Some(crate::texts::STORE_DELETE_FAILED)
+        );
+        assert!(dir.has("analysis.bin"));
+
+        fs::remove_dir(dir.0.join("analysis.bin"))?;
+        fs::write(dir.0.join("analysis.bin"), b"left over")?;
+        run_on_disk(&dir, &consented().start_gallery(facts(false, false)))?;
+        assert!(dir.is_empty_of_store_files());
+        Ok(())
     }
 }

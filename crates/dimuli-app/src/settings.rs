@@ -102,8 +102,6 @@ impl Default for GalleryConsent {
     }
 }
 
-// Wired together with the renewed consent flow in plan 10.2-16.
-#[allow(dead_code, reason = "Storage consent gates are wired in plan 10.2-16")]
 impl GalleryConsent {
     pub(crate) fn storage_allowed(self) -> bool {
         self.storage == StorageConsent::Allowed

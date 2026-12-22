@@ -24,6 +24,8 @@ pub(crate) const SHARE_FAILED: &str =
 pub(crate) const SHARE_UNAVAILABLE: &str = "Teilen ist auf diesem Gerät nicht verfügbar. Speichere sie stattdessen als Bild in der Galerie.";
 pub(crate) const SETTINGS_SAVE_FAILED: &str = "Die Einstellungen konnten nicht gespeichert werden. \
      Sie gelten nur, bis die App geschlossen wird.";
+pub(crate) const STORE_DELETE_FAILED: &str = "Die gespeicherten Daten konnten nicht gelöscht werden. \
+     dimuli versucht es beim nächsten Start erneut.";
 pub(crate) const SAVED: &str = "Collage als Bild in der Galerie gespeichert.";
 
 // Reasons why a criterion of the catalogue has no suggestions (used by the catalogue screen).
@@ -351,6 +353,7 @@ mod tests {
             EXPORT_SOURCE_UNREADABLE.to_owned(),
             SAVE_FAILED.to_owned(),
             SETTINGS_SAVE_FAILED.to_owned(),
+            STORE_DELETE_FAILED.to_owned(),
             PICK_FAILED.to_owned(),
             SHARE_FAILED.to_owned(),
             SHARE_UNAVAILABLE.to_owned(),
