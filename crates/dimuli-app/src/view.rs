@@ -501,12 +501,12 @@ fn empty_reason(
         (texts::NO_LOCATION_DATA, false)
     } else if criterion == Criterion::Favorites && !any(|p| p.favorite) {
         (texts::NO_FAVORITES, false)
-    } else if matches!(
-        criterion,
-        Criterion::Selfies | Criterion::GroupsAndLandscapes
-    ) && !any(|p| p.faces.is_some())
+    } else if matches!(criterion, Criterion::Selfies | Criterion::GroupPhotos)
+        && !any(|p| p.faces.is_some())
     {
         (texts::NO_FACE_DATA, false)
+    } else if criterion == Criterion::Landscapes && !any(|p| p.scene.is_some()) {
+        (texts::NO_SCENE_DATA, false)
     } else {
         (texts::NO_MATCH, false)
     }
@@ -1900,6 +1900,7 @@ mod tests {
             bucket: None,
             front_camera: None,
             faces: None,
+            scene: None,
             colors: None,
         }
     }
@@ -1989,7 +1990,7 @@ mod tests {
             Some("Keine Gesichtsdaten")
         );
         assert_eq!(
-            reason(&gallery, Criterion::GroupsAndLandscapes),
+            reason(&gallery, Criterion::GroupPhotos),
             Some("Keine Gesichtsdaten")
         );
         assert_eq!(
@@ -2002,6 +2003,44 @@ mod tests {
             reason(&gallery, Criterion::Weekend),
             Some("Wird analysiert …")
         );
+    }
+
+    #[test]
+    fn catalog_entries_count_groups_and_landscapes_separately() {
+        let mut gallery = GalleryState::default();
+        let mut photo = plain_photo(1);
+        photo.faces = Some(collage_core::suggest::FaceInfo {
+            count: 1,
+            largest_area: 0.3,
+        });
+        gallery.photos.insert(1, photo);
+        let params = SuggestParams::default();
+        let entries = catalog_entries(&gallery, true, &params);
+        assert_eq!(
+            row(&entries, Criterion::GroupPhotos).and_then(|e| e.reason),
+            Some("Keine passenden Fotos")
+        );
+        assert_eq!(
+            row(&entries, Criterion::Landscapes).and_then(|e| e.reason),
+            Some("Keine Motivdaten")
+        );
+
+        gallery.suggestions = vec![
+            suggestion_of(Criterion::GroupPhotos, 1, 5),
+            suggestion_of(Criterion::GroupPhotos, 3, 6),
+            suggestion_of(Criterion::Landscapes, 10, 7),
+        ];
+        let entries = catalog_entries(&gallery, true, &params);
+        assert_eq!(entries.len(), 18);
+        assert_eq!(
+            row(&entries, Criterion::GroupPhotos).map(|e| e.count),
+            Some(2)
+        );
+        assert_eq!(
+            row(&entries, Criterion::Landscapes).map(|e| e.count),
+            Some(1)
+        );
+        assert!(row(&entries, Criterion::Landscapes).is_some_and(|e| e.reason.is_none()));
     }
 
     #[test]

@@ -1,17 +1,17 @@
-//! Suggestions derived from image analysis: selfies, colour themes, group photos and colourful moments.
+//! Suggestions derived from image analysis: selfies, colour themes, group photos and landscapes.
 //!
-//! These heuristics only use face counts, one face area share and colour statistics. They are
-//! weak by nature, so every threshold lives in `SuggestParams` and the criteria can be hidden.
+//! Thresholds for face area, colour statistics and scene scores live in `SuggestParams`.
 
 use std::collections::BTreeMap;
 
-use super::select::{Orientation, orientation, target_size};
+use super::select::target_size;
 use super::{Criterion, Date, Group, PhotoInfo, SuggestParams, SuggestionTitle};
 
 pub(crate) fn groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Group<'a>> {
     let mut groups = colour_groups(photos, params);
     groups.extend(selfie_groups(photos, params));
-    groups.extend(people_groups(photos, params));
+    groups.extend(group_photo_groups(photos, params));
+    groups.extend(landscape_groups(photos, params));
     groups
 }
 
@@ -73,12 +73,7 @@ fn selfie_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Gr
     let selfies: Vec<_> = photos
         .iter()
         .copied()
-        .filter(|photo| {
-            photo.front_camera == Some(true)
-                || photo
-                    .faces
-                    .is_some_and(|f| f.count == 1 && f.largest_area > params.selfie_face_area)
-        })
+        .filter(|photo| is_selfie(photo, params))
         .collect();
     if selfies.len() < params.selfie_min {
         return Vec::new();
@@ -129,48 +124,76 @@ fn selfie_chunks<'a, 'b>(
     chunks
 }
 
-/// K17: group photos and "colourful moments" (no face found, landscape format, colourful) per month.
-fn people_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Group<'a>> {
-    let mut crowds = BTreeMap::<(i32, u8), Vec<&'a PhotoInfo>>::new();
-    let mut moments = BTreeMap::<(i32, u8), Vec<&'a PhotoInfo>>::new();
-    for &photo in photos {
-        let date = super::Date::from_days(photo.local_day());
-        let key = (date.year, date.month);
-        if photo.faces.is_some_and(|f| f.count >= params.group_faces) {
-            crowds.entry(key).or_default().push(photo);
-        }
-        // Unknown faces (`None`) never count as "no faces".
-        let no_faces = photo.faces.is_some_and(|f| f.count == 0);
-        let colourful = photo
-            .colors
-            .is_some_and(|c| c.mean_saturation > params.landscape_saturation);
-        if no_faces
-            && colourful
-            && orientation(photo, params.square_tolerance) == Orientation::Landscape
-        {
-            moments.entry(key).or_default().push(photo);
-        }
+/// Whether the photo was taken with the front camera or has exactly one large face.
+pub fn is_selfie(photo: &PhotoInfo, params: &SuggestParams) -> bool {
+    photo.front_camera == Some(true)
+        || photo.faces.is_some_and(|f| {
+            f.count == 1 && f.largest_area > params.selfie_face_area && f.largest_area <= 1.0
+        })
+}
+
+/// Whether the photo has at least the configured number of detected faces.
+pub fn is_group_photo(photo: &PhotoInfo, params: &SuggestParams) -> bool {
+    photo
+        .faces
+        .is_some_and(|f| f.count >= params.group_faces && (0.0..=1.0).contains(&f.largest_area))
+}
+
+/// Whether known scene and face measurements qualify as a nature landscape.
+pub fn is_landscape(photo: &PhotoInfo, params: &SuggestParams) -> bool {
+    photo
+        .scene
+        .is_some_and(|s| (0.0..=1.0).contains(&s.nature) && s.nature >= params.landscape_nature)
+        && photo.faces.is_some_and(|f| {
+            (0.0..=1.0).contains(&f.largest_area)
+                && (f.count == 0 || f.largest_area <= params.landscape_max_face_area)
+        })
+}
+
+/// K17: group photos per month.
+fn group_photo_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Group<'a>> {
+    let mut months = BTreeMap::<(i32, u8), Vec<&'a PhotoInfo>>::new();
+    for &photo in photos.iter().filter(|photo| is_group_photo(photo, params)) {
+        let date = Date::from_days(photo.local_day());
+        months
+            .entry((date.year, date.month))
+            .or_default()
+            .push(photo);
     }
-    let mut groups = Vec::new();
-    for ((year, month), photos) in crowds {
-        if photos.len() >= params.people_min {
-            groups.push(group(
-                Criterion::GroupsAndLandscapes,
+    months
+        .into_iter()
+        .filter(|(_, photos)| photos.len() >= params.people_min)
+        .map(|((year, month), photos)| {
+            group(
+                Criterion::GroupPhotos,
                 SuggestionTitle::GroupPhotos { year, month },
                 photos,
-            ));
-        }
+            )
+        })
+        .collect()
+}
+
+/// K18: nature landscapes per month.
+fn landscape_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Group<'a>> {
+    let mut months = BTreeMap::<(i32, u8), Vec<&'a PhotoInfo>>::new();
+    for &photo in photos.iter().filter(|photo| is_landscape(photo, params)) {
+        let date = Date::from_days(photo.local_day());
+        months
+            .entry((date.year, date.month))
+            .or_default()
+            .push(photo);
     }
-    for ((year, month), photos) in moments {
-        if photos.len() >= params.people_min {
-            groups.push(group(
-                Criterion::GroupsAndLandscapes,
-                SuggestionTitle::ColourfulMoments { year, month },
+    months
+        .into_iter()
+        .filter(|(_, photos)| photos.len() >= params.people_min)
+        .map(|((year, month), photos)| {
+            group(
+                Criterion::Landscapes,
+                SuggestionTitle::Landscapes { year, month },
                 photos,
-            ));
-        }
-    }
-    groups
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -466,51 +489,127 @@ mod tests {
     }
 
     #[test]
-    fn group_photos_per_month() {
+    fn group_photos_need_three_faces() {
         let photos = photos_with(4, 7, |b| b.faces(3, 0.02));
         assert_eq!(
-            titles(&photos, Criterion::GroupsAndLandscapes),
+            titles(&photos, Criterion::GroupPhotos),
             [SuggestionTitle::GroupPhotos {
                 year: 2026,
                 month: 7
             }]
         );
-        let two = photos_with(4, 7, |b| b.faces(2, 0.02));
-        assert!(titles(&two, Criterion::GroupsAndLandscapes).is_empty());
+        assert!(
+            titles(
+                &photos_with(4, 7, |b| b.faces(2, 0.02)),
+                Criterion::GroupPhotos
+            )
+            .is_empty()
+        );
     }
 
     #[test]
-    fn colourful_moments_need_zero_faces_landscape_and_saturation() {
-        let good = photos_with(4, 7, |b| b.faces(0, 0.0).colors(stats(0.3, None)));
+    fn a_group_selfie_counts_for_both_criteria() {
+        let photo = PhotoBuilder::new(1)
+            .front_camera(true)
+            .faces(3, 0.05)
+            .build();
+        let params = SuggestParams::default();
+        assert!(is_selfie(&photo, &params));
+        assert!(is_group_photo(&photo, &params));
+    }
+
+    #[test]
+    fn landscapes_need_nature() {
+        let good = photos_with(4, 7, |b| b.faces(0, 0.0).scene(0.8));
         assert_eq!(
-            titles(&good, Criterion::GroupsAndLandscapes),
-            [SuggestionTitle::ColourfulMoments {
+            titles(&good, Criterion::Landscapes),
+            [SuggestionTitle::Landscapes {
                 year: 2026,
                 month: 7
             }]
         );
-        let portrait = photos_with(4, 7, |b| {
-            b.faces(0, 0.0).colors(stats(0.3, None)).size(600, 800)
-        });
-        assert!(titles(&portrait, Criterion::GroupsAndLandscapes).is_empty());
-        let unknown = photos_with(4, 7, |b| b.colors(stats(0.3, None)));
-        assert!(titles(&unknown, Criterion::GroupsAndLandscapes).is_empty());
-        let dull = photos_with(4, 7, |b| b.faces(0, 0.0).colors(stats(0.1, None)));
-        assert!(titles(&dull, Criterion::GroupsAndLandscapes).is_empty());
+        let low = photos_with(4, 7, |b| b.faces(0, 0.0).scene(0.59));
+        assert!(titles(&low, Criterion::Landscapes).is_empty());
     }
 
     #[test]
-    fn colourful_moments_need_four_per_month() {
-        let mut photos = photos_with(3, 6, |b| b.faces(0, 0.0).colors(stats(0.3, None)));
+    fn landscapes_accept_small_people_but_no_portraits() {
+        let small = photos_with(4, 7, |b| b.faces(1, 0.02).scene(0.8));
+        assert!(!titles(&small, Criterion::Landscapes).is_empty());
+        let portrait = photos_with(4, 7, |b| b.faces(1, 0.021).scene(0.8));
+        assert!(titles(&portrait, Criterion::Landscapes).is_empty());
+    }
+
+    #[test]
+    fn landscapes_accept_portrait_format() {
+        let photos = photos_with(4, 7, |b| b.faces(0, 0.0).scene(0.8).size(600, 800));
+        assert!(!titles(&photos, Criterion::Landscapes).is_empty());
+    }
+
+    #[test]
+    fn landscapes_never_count_unknown_values() {
+        let params = SuggestParams::default();
+        for photo in [
+            PhotoBuilder::new(1).faces(0, 0.0).build(),
+            PhotoBuilder::new(1).scene(0.8).build(),
+            PhotoBuilder::new(1).faces(0, 0.0).scene(f32::NAN).build(),
+            PhotoBuilder::new(1).faces(1, f32::NAN).scene(0.8).build(),
+            PhotoBuilder::new(1).faces(0, 0.0).scene(1.1).build(),
+            PhotoBuilder::new(1).faces(1, -0.1).scene(0.8).build(),
+        ] {
+            assert!(!is_landscape(&photo, &params));
+        }
+    }
+
+    #[test]
+    fn city_like_scene_is_no_landscape() {
+        let photos = photos_with(6, 11, |b| {
+            b.faces(0, 0.0)
+                .scene(0.0)
+                .colors(stats(0.8, Some((8, 0.9))))
+        });
+        assert!(titles(&photos, Criterion::Landscapes).is_empty());
+        assert!(!titles(&photos, Criterion::Colors).is_empty());
+    }
+
+    #[test]
+    fn landscapes_need_four_per_month() {
+        let mut photos = photos_with(3, 6, |b| b.faces(0, 0.0).scene(0.8));
         photos.extend(
-            photos_with(3, 7, |b| b.faces(0, 0.0).colors(stats(0.3, None)))
+            photos_with(3, 7, |b| b.faces(0, 0.0).scene(0.8))
                 .into_iter()
                 .map(|mut p| {
                     p.id += 10;
                     p
                 }),
         );
-        assert!(titles(&photos, Criterion::GroupsAndLandscapes).is_empty());
+        assert!(titles(&photos, Criterion::Landscapes).is_empty());
+    }
+
+    #[test]
+    fn group_photos_and_landscapes_can_share_the_start() {
+        let mut photos = photos_with(4, 11, |b| b.faces(3, 0.1));
+        photos.extend(
+            photos_with(4, 12, |b| b.faces(0, 0.0).scene(0.8))
+                .into_iter()
+                .map(|mut p| {
+                    p.id += 10;
+                    p
+                }),
+        );
+        let params = SuggestParams::default();
+        let suggestions = run(&photos);
+        let picks = crate::suggest::pick_for_start(&suggestions, &params);
+        assert!(
+            picks
+                .iter()
+                .any(|&i| suggestions[i].criterion == Criterion::GroupPhotos)
+        );
+        assert!(
+            picks
+                .iter()
+                .any(|&i| suggestions[i].criterion == Criterion::Landscapes)
+        );
     }
 
     #[test]

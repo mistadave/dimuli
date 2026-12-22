@@ -2590,6 +2590,7 @@ mod tests {
             altitude_m: None,
             front_camera: None,
             faces: None,
+            scene: None,
             colors: None,
         }
     }

@@ -14,6 +14,7 @@ mod place;
 mod select;
 mod time;
 
+pub use analysis::{is_group_photo, is_landscape, is_selfie};
 pub use color::{HUE_BINS, SATURATION_FOR_HUE, color_stats};
 pub use date::{
     Date, days_in_month, easter_sunday, is_leap_year, local_day, local_minute_of_day,
@@ -37,6 +38,13 @@ pub struct FaceInfo {
     pub count: u8,
     /// Share of the image area occupied by the largest face.
     pub largest_area: f32,
+}
+
+/// Scene recognition results for an image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneInfo {
+    /// Nature score, from 0 (no nature) to 1 (nature).
+    pub nature: f32,
 }
 
 /// Saturation and hue of a preview.
@@ -75,6 +83,8 @@ pub struct PhotoInfo {
     pub front_camera: Option<bool>,
     /// Face detection results, when available.
     pub faces: Option<FaceInfo>,
+    /// Scene recognition results, when available.
+    pub scene: Option<SceneInfo>,
     /// Colour analysis results, when available.
     pub colors: Option<ColorStats>,
 }
@@ -86,7 +96,7 @@ impl PhotoInfo {
     }
 }
 
-/// A gallery suggestion criterion, in K1–K17 order.
+/// A gallery suggestion criterion, in K1–K18 order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Criterion {
@@ -122,13 +132,15 @@ pub enum Criterion {
     Colors,
     /// Shared image orientation.
     Orientation,
-    /// Group photos or colourful moments (the old "landscapes"; neutral because face detection is unreliable).
-    GroupsAndLandscapes,
+    /// Group photos.
+    GroupPhotos,
+    /// Nature landscapes.
+    Landscapes,
 }
 
 impl Criterion {
-    /// All supported criteria in K1–K17 order.
-    pub const ALL: [Self; 17] = [
+    /// All supported criteria in K1–K18 order.
+    pub const ALL: [Self; 18] = [
         Self::SameDay,
         Self::Event,
         Self::SamePlace,
@@ -145,10 +157,11 @@ impl Criterion {
         Self::Selfies,
         Self::Colors,
         Self::Orientation,
-        Self::GroupsAndLandscapes,
+        Self::GroupPhotos,
+        Self::Landscapes,
     ];
 
-    /// Returns the criterion number from 1 to 17.
+    /// Returns the criterion number from 1 to 18.
     pub const fn number(self) -> u8 {
         self as u8
     }
@@ -307,8 +320,8 @@ pub enum SuggestionTitle {
         /// Calendar month from 1 to 12.
         month: u8,
     },
-    /// Colourful landscape-format photos without detected faces in a calendar month (neutral title).
-    ColourfulMoments {
+    /// Nature landscapes in a calendar month.
+    Landscapes {
         /// Calendar year.
         year: i32,
         /// Calendar month from 1 to 12.
@@ -434,8 +447,10 @@ pub struct SuggestParams {
     pub square_tolerance: f32,
     /// Minimum faces in a group photo.
     pub group_faces: u8,
-    /// Saturation threshold for landscape photos.
-    pub landscape_saturation: f32,
+    /// Minimum nature score for landscape photos.
+    pub landscape_nature: f32,
+    /// Maximum image area share of any detected face in a landscape.
+    pub landscape_max_face_area: f32,
     /// Minimum photos in a group or landscape suggestion.
     pub people_min: usize,
     /// Criteria disabled for this invocation.
@@ -494,7 +509,8 @@ impl Default for SuggestParams {
             orientation_min: 4,
             square_tolerance: 0.10,
             group_faces: 3,
-            landscape_saturation: 0.15,
+            landscape_nature: 0.60,
+            landscape_max_face_area: 0.02,
             people_min: 4,
             hidden: Vec::new(),
         }
@@ -777,10 +793,12 @@ mod tests {
     }
 
     #[test]
-    fn criterion_all_lists_seventeen_criteria_in_k_order() {
+    fn criterion_all_lists_eighteen_criteria_in_k_order() {
         assert_eq!(
             Criterion::ALL.map(Criterion::number),
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+            [
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+            ]
         );
         let location: Vec<_> = Criterion::ALL
             .into_iter()

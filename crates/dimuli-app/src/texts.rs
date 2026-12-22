@@ -31,6 +31,7 @@ pub(crate) const LOCATION_NOT_ALLOWED: &str = "Ortsdaten nicht erlaubt";
 pub(crate) const NO_LOCATION_DATA: &str = "Keine Ortsdaten";
 pub(crate) const NO_FAVORITES: &str = "Keine Favoriten";
 pub(crate) const NO_FACE_DATA: &str = "Keine Gesichtsdaten";
+pub(crate) const NO_SCENE_DATA: &str = "Keine Motivdaten";
 pub(crate) const STILL_ANALYSING: &str = "Wird analysiert …";
 pub(crate) const NO_MATCH: &str = "Keine passenden Fotos";
 
@@ -233,8 +234,8 @@ pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
         SuggestionTitle::GroupPhotos { year, month } => {
             format!("Gruppenfotos · {}", month_year(*year, *month))
         }
-        SuggestionTitle::ColourfulMoments { year, month } => {
-            format!("Farbige Momente · {}", month_year(*year, *month))
+        SuggestionTitle::Landscapes { year, month } => {
+            format!("Landschaften · {}", month_year(*year, *month))
         }
     }
 }
@@ -276,7 +277,8 @@ pub(crate) fn criterion_name(criterion: Criterion) -> &'static str {
         Criterion::Selfies => "Selfies",
         Criterion::Colors => "Farbthema und Schwarzweiss",
         Criterion::Orientation => "Gleiche Ausrichtung",
-        Criterion::GroupsAndLandscapes => "Gruppenfotos und farbige Momente",
+        Criterion::GroupPhotos => "Gruppenfotos",
+        Criterion::Landscapes => "Landschaften",
     }
 }
 
@@ -363,18 +365,15 @@ mod tests {
     }
 
     #[test]
-    fn colourful_moments_replace_the_landscape_wording() {
+    fn landscape_title_and_separate_criterion_names() {
         assert_eq!(
-            suggestion_title(&SuggestionTitle::ColourfulMoments {
+            suggestion_title(&SuggestionTitle::Landscapes {
                 year: 2026,
                 month: 7
             }),
-            "Farbige Momente · Juli 2026"
+            "Landschaften · Juli 2026"
         );
-        assert_eq!(
-            criterion_name(Criterion::GroupsAndLandscapes),
-            "Gruppenfotos und farbige Momente"
-        );
+        assert_eq!(criterion_name(Criterion::GroupPhotos), "Gruppenfotos");
     }
 
     #[test]
@@ -538,10 +537,12 @@ mod tests {
     }
 
     #[test]
-    fn criterion_names_cover_all_seventeen() {
+    fn criterion_names_cover_all_eighteen() {
         let names: std::collections::BTreeSet<&str> =
             Criterion::ALL.iter().map(|&c| criterion_name(c)).collect();
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 18);
+        assert!(names.contains("Gruppenfotos"));
+        assert!(names.contains("Landschaften"));
         assert!(names.iter().all(|n| !n.is_empty()));
     }
 

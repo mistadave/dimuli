@@ -24,7 +24,8 @@ normale Auswahl.
 2. **Zwei getrennte Zustimmungen:** (1) Fotozugriff, (2) Ortsdaten (GPS) als eigene, zweite Abfrage. Ohne die zweite
    Zustimmung liest dimuli kein GPS, und die Ort-Kriterien (K3, K5, K6, K10, K11) bleiben aus. Beide sind jederzeit
    in den Einstellungen widerrufbar (siehe „Zustimmungen“).
-3. **Alle Kriterien unten** kommen in den Umfang (K1–K17).
+3. **Alle Kriterien unten** kommen in den Umfang (K1–K18). Am 21.12.2026 wurde K17 in Gruppenfotos (K17) und
+   Landschaften (K18) geteilt (Phase 10.2, D-14).
 4. **Darstellung:** 2–3 automatische Vorschläge auf dem Start, die übrigen über den Kriterienkatalog.
 
 ### Während der Umsetzung (Phase 10.1)
@@ -144,11 +145,12 @@ pub struct PhotoInfo {
     pub bucket: Option<String>,     // Album/Ordner
     pub front_camera: Option<bool>, // aus LensModel, falls erkennbar
     pub faces: Option<FaceInfo>,    // { count: u8, largest_area: f32 }
+    pub scene: Option<SceneInfo>,   // { nature: f32 }, 0 bis 1
     pub colors: Option<ColorStats>, // im Rust-Code aus dem Vorschaubild berechnet
 }
 
 pub struct Suggestion {
-    pub criterion: Criterion,       // K1..K17
+    pub criterion: Criterion,       // K1..K18
     pub title: SuggestionTitle,     // Daten für den Titel; Text baut dimuli-app (texts.rs)
     pub photos: Vec<u64>,           // ausgewählte Bilder, 3..=9 (Standard, je Vorschlag stabil variiert), höchstens MAX_IMAGES
     pub group_size: usize,          // wie viele Bilder die Gruppe insgesamt hat
@@ -186,7 +188,8 @@ und Feinschliff sie ändern können.
 | K14 | **Selfies** | Frontkamera laut `LensModel` **oder** genau 1 Gesicht mit > 12 % der Bildfläche; ≥ 4 Selfies insgesamt. Die Selfies werden nach Zeit sortiert, vom ältesten Bild an in aufeinanderfolgende, überschneidungsfreie Gruppen zu 3–9 Bildern geteilt (Grösse stabil variiert wie bei der Auswahl); ein Rest unter 3 wird durch eine kleinere vorletzte Gruppe aufgefangen. Jede Gruppe wird ganz gezeigt (keine Kürzung, keine Ausrichtungsvorgabe); mehrere Vorschläge je Kriterium, auf dem Start nur einer | EXIF / Gesichter | „Selfies · Juli 2026“, „Selfies · Mai–Juli 2026“, „Selfies · Dezember 2025 – Januar 2026“ |
 | K15 | **Farbthema / Schwarzweiss** | `color_stats` auf dem Vorschaubild. Schwarzweiss bei mittlerer Sättigung < 0,05. Farbthema, wenn ein Farbton-Bereich (12 Bereiche, HSV) > 40 % der gesättigten Pixel hat (Sättigung > 0,25) **und** er mindestens 30 % des ganzen Bildes abdeckt (Anteil an den gesättigten Pixeln × Anteil gesättigter Pixel; sonst zählt eine weisse Zeichnung mit blauen Strichen als „blau“). Gruppe je Bereich, ≥ 6 Bilder | Vorschaubild | „Blautöne“, „Schwarzweiss“ |
 | K16 | **Gleiche Ausrichtung** | (a) Regel bei der Auswahl: Innerhalb jeder Gruppe wird eine einheitliche Ausrichtung bevorzugt. (b) Eigener Vorschlag: Hat eine K1/K2-Gruppe mit ≥ 8 Bildern ≥ 4 Hoch- bzw. Querformate, gibt es eine Variante nur damit (Seitenverhältnis-Toleranz ±10 % für quadratisch) | Größe | „Hochformat · 12. Juli“ |
-| K17 | **Gruppenfotos / Farbige Momente** | Gruppenfoto bei ≥ 3 Gesichtern; „Farbiger Moment“ bei 0 gefundenen Gesichtern, Querformat und Farbsättigung > 0,15 (schwach, wird getestet). Der Titel ist bewusst neutral, weil die Gesichtserkennung unzuverlässig ist: Gruppenfotos ohne erkanntes Gesicht und Reifen o. ä. landen sonst unter „Landschaften“. Je ≥ 4 Bilder, nach Zeitraum gruppiert | Gesichter | „Gruppenfotos“, „Farbige Momente“ |
+| K17 | **Gruppenfotos** | Mindestens 3 erkannte Gesichter, je mindestens 4 Bilder pro Monat. Gruppen-Selfies zählen auch für K14 | Gesichter | „Gruppenfotos · Juli 2026“ |
+| K18 | **Landschaften** | Naturwert ab 0,60, bekannte Gesichtsdaten mit 0 Gesichtern oder größter Gesichtsfläche von höchstens 2 % des Bildes. Auch Hochformat und kleine Personen. Je mindestens 4 Bilder pro Monat. Startwerte, Kalibrierung mit Besitzerfotos in Phase 10.2 | Motiv- und Gesichtsdaten | „Landschaften · Juli 2026“ |
 
 **„Zuhause“** ist der K3-Ort mit den meisten verschiedenen Tagen im Analysefenster, wenn er an ≥ 20 % der Tage mit
 Bildern vorkommt. Ohne GPS-Daten gibt es kein Zuhause, und K5 entfällt.
@@ -308,7 +311,8 @@ GPS-Werte.
 - **Laufzeit/Akku** bei großen Galerien: Analysefenster begrenzen, Ergebnisse in Paketen, Abbruch beim Wechsel in
   den Hintergrund.
 - **Unzuverlässige Daten:** Selfie-Erkennung per `LensModel` unterscheidet sich je nach Hersteller, `FaceDetector`
-  ist alt und ungenau, und K17 „Landschaft“ ist nur eine Heuristik. Kriterien, die im Test schlecht abschneiden,
+  ist alt und ungenau und wird in Phase 10.2 ersetzt. K18 „Landschaften“ nutzt den Naturwert und die Gesichtsfläche,
+  deren Schwellen mit Besitzerfotos kalibriert werden. Kriterien, die im Test schlecht abschneiden,
   werden im Katalog versteckt statt gelöscht.
 - **Datenschutz:** GPS nur nach eigener Zustimmung; GPS und Gesichtszahlen bleiben im Speicher, nichts wird gespeichert oder versendet. Der Text der
   Erlaubnis-Karte sagt das.

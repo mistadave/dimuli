@@ -422,6 +422,7 @@ impl GalleryState {
                             altitude_m: None,
                             front_camera: None,
                             faces: None,
+                            scene: None,
                             colors: None,
                         },
                     );
@@ -447,6 +448,9 @@ impl GalleryState {
                 }
                 if let Some(faces) = record.faces {
                     photo.faces = Some(faces);
+                }
+                if let Some(scene) = record.scene {
+                    photo.scene = Some(scene);
                 }
                 if let Some(thumbnail) = record.thumbnail {
                     self.thumbnails.insert(id, thumbnail);
@@ -580,6 +584,7 @@ mod tests {
             count: 1,
             largest_area: 0.18,
         });
+        let scene = Some(collage_core::suggest::SceneInfo { nature: 0.8 });
         gallery.merge(batch(BatchKind::Base, vec![record(1)]), false);
         gallery.merge(
             batch(
@@ -587,6 +592,7 @@ mod tests {
                 vec![PhotoRecord {
                     id: 1,
                     faces,
+                    scene,
                     thumbnail: Some(path.clone()),
                     ..PhotoRecord::default()
                 }],
@@ -599,12 +605,10 @@ mod tests {
             ..record(1)
         };
         gallery.merge(batch(BatchKind::Base, vec![update]), false);
-        assert!(
-            gallery
-                .photos
-                .get(&1)
-                .is_some_and(|p| p.taken_utc_ms == 9 && p.size == (800, 600) && p.faces == faces)
-        );
+        assert!(gallery.photos.get(&1).is_some_and(|p| p.taken_utc_ms == 9
+            && p.size == (800, 600)
+            && p.faces == faces
+            && p.scene == scene));
         assert_eq!(gallery.thumbnail(1), Some(path.as_path()));
     }
 

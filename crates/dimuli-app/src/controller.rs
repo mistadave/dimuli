@@ -151,7 +151,7 @@ impl Controller {
             Vec::new()
         }));
         on!(on_open_criterion, |c, number| {
-            // Criterion numbers are 1..=17 (K1..K17); anything else is ignored.
+            // Criterion numbers are 1..=18 (K1..K18); anything else is ignored.
             let criterion = usize::try_from(number)
                 .ok()
                 .and_then(|n| n.checked_sub(1))

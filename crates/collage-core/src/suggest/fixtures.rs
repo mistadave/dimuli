@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{ColorStats, Date, FaceInfo, GeoPoint, PhotoInfo};
+use super::{ColorStats, Date, FaceInfo, GeoPoint, PhotoInfo, SceneInfo};
 
 /// Returns the date used as "today" in gallery suggestion tests.
 pub(crate) const fn fixed_today() -> Date {
@@ -38,6 +38,7 @@ impl PhotoBuilder {
             bucket: None,
             front_camera: None,
             faces: None,
+            scene: None,
             colors: None,
         })
     }
@@ -99,6 +100,12 @@ impl PhotoBuilder {
             count,
             largest_area,
         });
+        self
+    }
+
+    /// Sets the available scene analysis.
+    pub(crate) fn scene(mut self, nature: f32) -> Self {
+        self.0.scene = Some(SceneInfo { nature });
         self
     }
 

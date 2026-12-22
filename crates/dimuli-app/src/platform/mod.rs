@@ -11,7 +11,7 @@ mod native_events;
 
 use std::{path::PathBuf, sync::Arc};
 
-use collage_core::suggest::{FaceInfo, GeoPoint};
+use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo};
 
 pub use desktop::{DesktopArgs, DesktopPlatform, parse_cli};
 
@@ -69,6 +69,8 @@ pub struct PhotoRecord {
     pub front_camera: Option<bool>,
     /// Available face measurements.
     pub faces: Option<FaceInfo>,
+    /// Available scene measurements.
+    pub scene: Option<SceneInfo>,
     /// Location when allowed and available.
     pub gps: Option<GeoPoint>,
     /// Altitude in metres when available.
