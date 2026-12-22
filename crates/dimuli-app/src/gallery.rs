@@ -535,9 +535,8 @@ impl GalleryState {
             self.photos.remove(&id);
             self.stamps.remove(&id);
         }
-        if self.access == GalleryAccess::Granted {
-            self.cache.retain(&self.seen);
-        }
+        // Also with partial access: results and places of deselected photos must not stay stored.
+        self.cache.retain(&self.seen);
         self.card_keys.purge_missing(&self.photos);
         self.suggestions
             .retain(|s| s.photos.iter().all(|id| self.photos.contains_key(id)));

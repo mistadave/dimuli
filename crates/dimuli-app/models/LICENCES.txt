@@ -1,6 +1,6 @@
 Model licences and provenance
 =============================
-The model weights are provisionally approved for inclusion in dimuli. The full upstream notices follow.
+The model weights are approved for inclusion in dimuli. The full upstream notices follow.
 
 YuNet (yunet.onnx)
 Unmodified weights from OpenCV Zoo revision 26cc381e4d2594bb9f47a26eb8fd96c94a13660d.

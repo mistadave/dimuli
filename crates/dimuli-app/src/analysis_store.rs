@@ -14,6 +14,7 @@ use collage_core::suggest::{ColorStats, FaceInfo, GeoPoint, HUE_BINS, SceneInfo}
 
 use crate::analysis_cache::{AnalysisEntry, LocationEntry, fnv1a64};
 use crate::atomic_file::{remove_temp, remove_with_temp, write_atomic_if};
+use crate::recognition::{MANIFEST, RECOGNITION_VERSION};
 
 const ANALYSIS_FILE: &str = "analysis.bin";
 const LOCATION_FILE: &str = "locations.bin";
@@ -37,6 +38,19 @@ const EXIF_OFFSET: u16 = 64;
 const ANALYSED: u16 = 128;
 const GPS: u8 = 1;
 const ALTITUDE: u8 = 2;
+
+/// Identifies what produced stored results: the model files and [`RECOGNITION_VERSION`]. A change of either
+/// makes them invalid.
+pub(crate) fn model_key() -> u64 {
+    key_of(MANIFEST, RECOGNITION_VERSION)
+}
+
+/// FNV-1a over the manifest text and the version.
+fn key_of(manifest: &str, version: u32) -> u64 {
+    let mut bytes = manifest.as_bytes().to_vec();
+    bytes.extend_from_slice(&version.to_le_bytes());
+    fnv1a64(&bytes)
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct AnalysisSnapshot {
@@ -920,6 +934,16 @@ mod tests {
             unreachable!()
         };
         (analysis, locations, ms)
+    }
+
+    #[test]
+    fn model_key_changes_with_a_model_hash_and_the_version() {
+        let key = key_of(MANIFEST, RECOGNITION_VERSION);
+        assert_eq!(key, model_key());
+        assert_ne!(key, key_of(MANIFEST, RECOGNITION_VERSION + 1));
+        let other = MANIFEST.replacen("ebafce4e", "ebafce4f", 1);
+        assert_ne!(other, MANIFEST);
+        assert_ne!(key, key_of(&other, RECOGNITION_VERSION));
     }
 
     #[test]

@@ -40,6 +40,8 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Run workspace tests
         run: cargo test --locked --workspace
+      - name: Test recognition comparison tool
+        run: cargo test --locked --manifest-path tools/recognition-bench/Cargo.toml
 
   apk:
     if: github.ref_type == 'tag'
