@@ -21,7 +21,9 @@ use super::native_events::{
     analysis_words, gallery_batch_event, gallery_progress_event, images_picked_event,
     pick_failed_event, read_limited, recognise_words, saved_event, shared_event,
 };
-use super::{AccessFacts, KnownPhoto, Platform, PlatformEvent, ScanWindow, post_event};
+use super::{
+    AccessFacts, KnownPhoto, MAX_THUMBNAIL_REQUEST, Platform, PlatformEvent, ScanWindow, post_event,
+};
 use crate::recognition::{Analysis, RECOGNITION_VERSION, Recognizer};
 use crate::texts;
 
@@ -460,7 +462,7 @@ impl Platform for AndroidPlatform {
         let ids: Vec<_> = ids
             .iter()
             .filter_map(|id| i64::try_from(*id).ok())
-            .take(64)
+            .take(MAX_THUMBNAIL_REQUEST)
             .collect();
         if ids.is_empty() {
             return;

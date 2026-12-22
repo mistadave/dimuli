@@ -39,6 +39,11 @@ pub(crate) fn write_atomic_if(
     result
 }
 
+/// Removes the temporary file an interrupted write of `name` left behind.
+pub(crate) fn remove_temp(dir: &Path, name: &str) -> io::Result<()> {
+    remove_if_exists(&dir.join(format!("{name}.tmp")))
+}
+
 /// Always attempts removal of both the published file and its temporary counterpart.
 pub(crate) fn remove_with_temp(dir: &Path, name: &str) -> io::Result<()> {
     let file = remove_if_exists(&dir.join(name));

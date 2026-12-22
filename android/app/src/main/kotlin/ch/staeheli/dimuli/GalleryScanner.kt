@@ -155,9 +155,13 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         }
     }
 
-    /** Prioritises thumbnails for the requested positive MediaStore IDs. Sends extra batches, never `done`. */
+    /**
+     * Prioritises thumbnails for the requested positive MediaStore IDs. Sends one extra batch, never `done`; the
+     * batch is sent even if empty, so that Rust asks for the next IDs. Ignored while [pause]d or closed; Rust
+     * asks again after the resume.
+     */
     fun prepareThumbnails(ids: LongArray, withLocation: Boolean, sink: Sink) {
-        val scanGeneration = synchronized(lock) { generation }
+        val scanGeneration = synchronized(lock) { if (closed || paused) null else generation } ?: return
         val requested = ids.asSequence().filter { it > 0 }.distinct().take(MAX_PHOTOS).toList()
         run(priorityExecutor, scanGeneration, NO_TOKEN, sink, reportDone = false) {
             // Never write a thumbnail before the start-up cleanup has finished.
@@ -169,7 +173,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                 if (known) thumbnailOnly(id, scanGeneration)?.let(results::add)
                 else analyseOnce(id, withLocation, scanGeneration)?.let(results::add)
             }
-            emit(KIND_EXTRA, results, scanGeneration, sink)
+            emit(KIND_EXTRA, results, scanGeneration, sink, keepEmpty = true)
         }
     }
 
@@ -509,8 +513,14 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         )
     }
 
-    private fun emit(kind: Int, results: List<Analysis>, scanGeneration: Long, sink: Sink) {
-        if (results.isEmpty() || !isCurrent(scanGeneration)) return
+    private fun emit(
+        kind: Int,
+        results: List<Analysis>,
+        scanGeneration: Long,
+        sink: Sink,
+        keepEmpty: Boolean = false,
+    ) {
+        if ((results.isEmpty() && !keepEmpty) || !isCurrent(scanGeneration)) return
         val dictionary = linkedMapOf<String, Long>()
         val words = LongArray(results.size * STRIDE)
         results.forEachIndexed { index, result ->

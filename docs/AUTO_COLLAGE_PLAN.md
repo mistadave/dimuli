@@ -46,7 +46,7 @@ normale Auswahl.
 | O2 | Erlaubt die Abwägung eine neue Crate für EXIF auf dem Desktop (z. B. `kamadak-exif`)? | Nein, der Desktop nutzt nur das Dateidatum. Die GPS-Logik ist über Unit-Tests mit synthetischen Daten abgedeckt. |
 | O3 | Ortsnamen? Offline gibt es keine (Android-`Geocoder` braucht Netz, dimuli hat keine `INTERNET`-Berechtigung). | Keine Ortsnamen. Titel nur aus Datum, Dauer und Höhe. |
 | O4 | Feiertagsliste | Schweiz: Neujahr, Ostern (Karfreitag–Ostermontag), Auffahrt, Pfingsten, 1. August, Weihnachten, Silvester. |
-| O5 | Sollen Analyse-Ergebnisse zwischen Starts gespeichert werden? Leitentscheidung 8 lautet „keine Persistenz“. | v1 ohne. Die Analyse läuft bei jedem Start neu im Hintergrund. Ein Cache folgt nur, wenn die Messung (A10) es verlangt. |
+| O5 | Sollen Analyse-Ergebnisse zwischen Starts gespeichert werden? Leitentscheidung 8 lautet „keine Persistenz“. | Überholt durch Phase 10.2 (D-16): Die Ergebnisse werden nach Zustimmung auf dem Gerät gespeichert, siehe „Was gespeichert wird“. |
 
 ## Datenquelle (Android)
 
@@ -64,10 +64,13 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
      - Titel: „Collagen aus deiner Galerie vorschlagen“
      - **Wofür:** „dimuli sucht Fotos, die zusammenpassen, zum Beispiel vom gleichen Tag, Wochenende oder Feiertag,
        und zeigt dir fertige Collagen als Vorschlag.“
-     - **Was gelesen wird:** „Aufnahmedatum, Bildgröße, Favoriten-Markierung, Album und kleine Vorschaubilder für
-       Farben und Gesichter (nur Anzahl, keine Personenerkennung).“
-     - **Was nicht passiert:** „Deine Fotos verlassen das Gerät nie. dimuli hat keinen Internetzugriff und speichert
-       nichts davon dauerhaft.“
+     - **Was gelesen wird:** „Aufnahmedatum, Bildgröße, Favoriten-Markierung, Album, Kameraangabe und kleine
+       Vorschaubilder für Farben, Motive und Gesichter (nur Anzahl und Größe, keine Personenerkennung).“
+     - **Was gespeichert wird:** „Die Ergebnisse dieser Analyse, damit Vorschläge beim nächsten Start schneller da
+       sind. Sie liegen nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen
+       „Vorschläge anzeigen“ aus.“
+     - **Was nicht passiert:** „Deine Fotos und die Ergebnisse verlassen das Gerät nie. dimuli hat keinen
+       Internetzugriff.“
      - **Hinweis zum nächsten Schritt:** „Android fragt dich gleich nach dem Zugriff auf Fotos. Du kannst auch nur
        ausgewählte Fotos freigeben.“
    - **„Weiter“** öffnet das Systemfenster für `READ_MEDIA_IMAGES` (mit „Alle erlauben“, „Nur ausgewählte Fotos“ ab
@@ -85,8 +88,9 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
        zusammenstellen.“
      - **Was gelesen wird:** „Die GPS-Koordinaten und Höhe, die deine Kamera in den Fotos gespeichert hat. dimuli
        fragt nicht nach deinem aktuellen Standort.“
-     - **Was nicht passiert:** „Orte bleiben auf dem Gerät und werden nicht gespeichert. Ortsnamen gibt es nicht,
-       weil dimuli nichts nachschlägt.“
+     - **Was gespeichert wird:** „Die Aufnahmeorte deiner Fotos, nur lokal auf deinem Gerät. Du kannst sie jederzeit
+       löschen: Schalte dazu in den Einstellungen „Ortsdaten nutzen“ aus.“
+     - **Was nicht passiert:** „Orte verlassen das Gerät nie. Deshalb zeigt dimuli auch keine Ortsnamen an.“
      - Knöpfe „Erlauben“ und „Nein danke“.
    - Hier ersetzt der Erklärbildschirm selbst das Systemfenster, weil `ACCESS_MEDIA_LOCATION` **kein eigenes
      Systemfenster** hat: Android erteilt sie still zusammen mit dem Fotozugriff. Deshalb gilt:
@@ -98,8 +102,21 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
    - Bei „Nein danke“ wird nicht erneut gefragt. Im Kriterienkatalog zeigen die Ort-Kriterien „Ortsdaten nicht
      erlaubt“ und einen Knopf „Erlauben“, der wieder zuerst den Erklärbildschirm öffnet.
 3. **Widerruf in den Einstellungen:** Die Schalter „Vorschläge anzeigen“ und „Ortsdaten nutzen“. Ausschalten der
-   Ortsdaten löscht alle GPS-Werte und Ort-Vorschläge sofort aus dem Speicher. Der Fotozugriff selbst lässt sich nur
-   in den Android-Einstellungen entziehen; ein Knopf „App-Berechtigungen öffnen“ führt dorthin.
+   Ortsdaten löscht alle GPS-Werte und Ort-Vorschläge sofort, auch die gespeicherten; Ausschalten der Vorschläge
+   löscht alle gespeicherten Ergebnisse. Unter den Schaltern steht: „Ausschalten löscht die gespeicherten Daten sofort.
+   Deine Fotos bleiben erhalten.“ Der Fotozugriff selbst lässt sich nur in den Android-Einstellungen entziehen (das
+   löscht die gespeicherten Ergebnisse ebenfalls); ein Knopf „App-Berechtigungen öffnen“ führt dorthin.
+4. **Was gespeichert wird und erneute Erklärung** (Phase 10.2):
+   - Gespeichert werden je Foto Gesichtszahl und -fläche, Motivwert, Farbwerte und Kameraangabe (`analysis.bin`) und
+     nur mit Ortszustimmung der Aufnahmeort (`locations.bin`), ausschliesslich im App-Speicher, ohne Backup.
+   - Bestehende Installationen sehen die neue Foto-Erklärung einmal ohne den Satz zum Systemfenster und mit dem
+     Hinweis „Ohne Speicherung funktionieren die Vorschläge weiter. dimuli analysiert deine Fotos dann aber bei jedem
+     Start neu. Das dauert länger und braucht mehr Akku.“ Vor der Antwort wird nichts gespeichert. War der Ort schon
+     erlaubt, folgt nach „Weiter“ die neue Erklärung zu den Ortsdaten.
+   - **Ablehnung Fotos** („Nicht jetzt“): Vorschläge laufen ohne Speicherung weiter; in den Einstellungen stehen der
+     Hinweis und der Knopf „Speicherung erlauben“. Andere Erklärungen zeigen dann unter „Was gespeichert wird“:
+     „Nichts, weil du die Speicherung nicht erlaubt hast. Du kannst sie in den Einstellungen erlauben.“
+   - **Ablehnung Ortsdaten** („Nein danke“ oder Zurück): wie der Schalter „Ortsdaten nutzen“, also keine Ortsnutzung.
 
 ### Berechtigungen und Scan
 
@@ -314,5 +331,6 @@ GPS-Werte.
   ist alt und ungenau und wird in Phase 10.2 ersetzt. K18 „Landschaften“ nutzt den Naturwert und die Gesichtsfläche,
   deren Schwellen mit Besitzerfotos kalibriert werden. Kriterien, die im Test schlecht abschneiden,
   werden im Katalog versteckt statt gelöscht.
-- **Datenschutz:** GPS nur nach eigener Zustimmung; GPS und Gesichtszahlen bleiben im Speicher, nichts wird gespeichert oder versendet. Der Text der
+- **Datenschutz:** GPS nur nach eigener Zustimmung; Analyse-Ergebnisse und GPS werden nur nach Zustimmung und nur im
+  App-Speicher abgelegt, sind jederzeit löschbar und werden nie versendet. Der Text der
   Erlaubnis-Karte sagt das.

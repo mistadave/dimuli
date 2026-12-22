@@ -18,8 +18,10 @@ use crate::gallery::{GalleryAccess, GalleryState, Permission};
 use crate::images::ImageStore;
 use crate::licenses;
 use crate::platform::AccessFacts;
-use crate::settings::{LocationConsent, MAX_JPEG_QUALITY, MIN_JPEG_QUALITY};
-use crate::state::{AppState, Busy, FULL_INTENSITY, FilterChoice, Gesture, MessageKind};
+use crate::settings::{LocationConsent, MAX_JPEG_QUALITY, MIN_JPEG_QUALITY, StorageConsent};
+use crate::state::{
+    AppState, Busy, ExplainPurpose, FULL_INTENSITY, FilterChoice, Gesture, MessageKind,
+};
 use crate::ui::{
     AppWindow, Backend, CellView, CriterionView, DividerView, FilterSliderView, LicenseEntry,
     MessageStyle, Screen, SuggestionView, TemplateRect, TemplateView,
@@ -392,6 +394,10 @@ pub(crate) struct Snapshot {
     start_suggestions: Vec<SuggestionView>,
     /// Explainer variant: location, rationale sentence, permanently denied.
     explain: (bool, bool, bool),
+    /// The photo explainer asks only for storing; its text says it is refused; the settings offer it.
+    explain_storage: bool,
+    explain_storage_declined: bool,
+    storage_declined: bool,
     /// Photos are readable: the catalogue shows its rows.
     catalog_access: bool,
     /// The catalogue rows; filled only while the catalogue is shown.
@@ -800,6 +806,11 @@ impl Models {
             suggestions_partial: gallery.access == GalleryAccess::Partial,
             start_suggestions,
             explain: explainer_flags(state.screen, gallery.access, gallery.facts),
+            explain_storage: state.screen == crate::state::Screen::Explain(Permission::Photos)
+                && state.explain_purpose == ExplainPurpose::Storage,
+            explain_storage_declined: state.settings.gallery.storage == StorageConsent::Declined
+                && state.explain_purpose != ExplainPurpose::Storage,
+            storage_declined: state.storage_declined(),
             catalog_access: gallery.access.readable(),
             catalog,
             criterion_title,
@@ -931,6 +942,9 @@ impl Models {
         backend.set_explain_location(snapshot.explain.0);
         backend.set_explain_rationale(snapshot.explain.1);
         backend.set_explain_permanent(snapshot.explain.2);
+        backend.set_explain_storage(snapshot.explain_storage);
+        backend.set_explain_storage_declined(snapshot.explain_storage_declined);
+        backend.set_storage_declined(snapshot.storage_declined);
         backend.set_catalog_access(snapshot.catalog_access);
         backend.set_criterion_title(snapshot.criterion_title.into());
         backend.set_suggestions_enabled(snapshot.suggestions_enabled);
@@ -2140,5 +2154,29 @@ mod tests {
         assert!(snapshot.location_enabled && !snapshot.suggestions_enabled);
         state.settings.gallery.location = LocationConsent::Declined;
         assert!(!models.snapshot(&state).location_enabled);
+    }
+
+    #[test]
+    fn view_storage_hint_shows_only_after_a_refusal() {
+        let models = Models::new();
+        for (suggestions, access, storage, shown) in [
+            (true, GalleryAccess::Granted, StorageConsent::Declined, true),
+            (true, GalleryAccess::Partial, StorageConsent::Declined, true),
+            (
+                false,
+                GalleryAccess::Granted,
+                StorageConsent::Declined,
+                false,
+            ),
+            (true, GalleryAccess::Denied, StorageConsent::Declined, false),
+            (true, GalleryAccess::Granted, StorageConsent::Allowed, false),
+            (true, GalleryAccess::Granted, StorageConsent::Unasked, false),
+        ] {
+            let mut state = AppState::new();
+            state.settings.gallery.suggestions = suggestions;
+            state.settings.gallery.storage = storage;
+            state.gallery.access = access;
+            assert_eq!(models.snapshot(&state).storage_declined, shown);
+        }
     }
 }

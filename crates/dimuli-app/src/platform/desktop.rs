@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use image::{ImageDecoder, codecs::jpeg::JpegEncoder, metadata::Orientation};
 
 use super::{
-    AccessFacts, BatchKind, GalleryBatch, KnownPhoto, PhotoRecord, Platform, PlatformEvent,
-    ScanWindow, post_event,
+    AccessFacts, BatchKind, GalleryBatch, KnownPhoto, MAX_THUMBNAIL_REQUEST, PhotoRecord, Platform,
+    PlatformEvent, ScanWindow, post_event,
 };
 use crate::recognition::{Analysis, RECOGNITION_VERSION, Recognizer};
 use crate::texts;
@@ -575,7 +575,7 @@ impl Platform for DesktopPlatform {
             let current = state_lock(&self.gallery_state);
             let files: Vec<_> = ids
                 .iter()
-                .take(64)
+                .take(MAX_THUMBNAIL_REQUEST)
                 .filter_map(|id| current.files.get(id).map(|path| (*id, path.clone())))
                 .collect();
             (current.generation, files)

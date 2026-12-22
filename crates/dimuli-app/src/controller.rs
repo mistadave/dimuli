@@ -5,6 +5,7 @@
 //! another callback or `invoke_from_event_loop`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -14,13 +15,15 @@ use collage_core::suggest::Criterion;
 use collage_core::{CoreError, render};
 use slint::ComponentHandle;
 
-use crate::analysis_store::{StoreEvent, StoreHandle};
+use crate::analysis_cache::{AnalysisEntry, LocationEntry};
+use crate::analysis_store::{AnalysisSnapshot, LocationSnapshot, StoreEvent, StoreHandle};
 use crate::gallery::{
     AnalyzeResult, GalleryCommand, Permission, PreviewResult, SUGGEST_DEBOUNCE_MS, SuggestResult,
     analysis_window, run_analyze, run_preview, run_suggest, today_from,
 };
 use crate::images;
 use crate::platform::{Platform, PlatformEvent};
+use crate::recognition;
 use crate::settings;
 use crate::state::{
     AfterSave, AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult,
@@ -39,6 +42,116 @@ const MESSAGE_HIDE_AFTER: Duration = Duration::from_secs(3);
 thread_local! {
     /// The controller of this (UI) thread, so events from other threads can find it.
     static CURRENT: RefCell<Weak<Controller>> = const { RefCell::new(Weak::new()) };
+}
+
+/// How often a running scan writes its results to the storage.
+const SAVE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Stored results are read once, before the first gallery scan of the process.
+#[derive(Debug, Default)]
+enum StoredLoad {
+    #[default]
+    Pending,
+    Running {
+        gallery_version: String,
+        /// The token and location flag of the scan that waits for the results.
+        scan: Option<(u64, bool)>,
+        /// Cleared by a deletion meanwhile: what was read before it must not come back.
+        analysis: bool,
+        locations: bool,
+    },
+    Done,
+}
+
+impl StoredLoad {
+    /// Takes over a scan command. `true` if the scan has to wait for the stored results.
+    fn defer_scan(
+        &mut self,
+        store: Option<&StoreHandle>,
+        state: &AppState,
+        token: u64,
+        with_location: bool,
+    ) -> bool {
+        match self {
+            Self::Running { scan, .. } => {
+                *scan = Some((token, with_location));
+                true
+            }
+            Self::Done => false,
+            Self::Pending => {
+                let version = state.gallery.cache.gallery_version.clone();
+                if let (Some(store), Some(version)) = (store, version)
+                    && state.stored_rights().analysis
+                    && store.load(recognition::model_key(), version.clone())
+                {
+                    *self = Self::Running {
+                        gallery_version: version,
+                        scan: Some((token, with_location)),
+                        analysis: true,
+                        locations: true,
+                    };
+                    true
+                } else {
+                    *self = Self::Done;
+                    false
+                }
+            }
+        }
+    }
+
+    fn running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+
+    fn cancel_scan(&mut self) {
+        if let Self::Running { scan, .. } = self {
+            *scan = None;
+        }
+    }
+
+    fn deleted(&mut self, drop_analysis: bool, drop_locations: bool) {
+        if let Self::Running {
+            analysis,
+            locations,
+            ..
+        } = self
+        {
+            *analysis &= !drop_analysis;
+            *locations &= !drop_locations;
+        }
+    }
+
+    /// Installs what was read (empty maps after a failure) and returns the scan to start now, if it is
+    /// still the current one.
+    fn finish(
+        &mut self,
+        state: &mut AppState,
+        mut analysis: BTreeMap<u64, AnalysisEntry>,
+        mut locations: BTreeMap<u64, LocationEntry>,
+    ) -> Option<(u64, bool)> {
+        if !self.running() {
+            return None;
+        }
+        let Self::Running {
+            gallery_version,
+            scan,
+            analysis: keep_analysis,
+            locations: keep_locations,
+        } = std::mem::replace(self, Self::Done)
+        else {
+            return None;
+        };
+        if !keep_analysis {
+            analysis.clear();
+        }
+        if !keep_locations {
+            locations.clear();
+        }
+        state.install_stored(&gallery_version, analysis, locations);
+        scan.filter(|&(token, _)| {
+            state.gallery.pending.is_some() && state.gallery.scan_token == token
+        })
+    }
 }
 
 /// Runs `action` with the controller in the UI thread. May be called from any thread.
@@ -68,6 +181,11 @@ pub(crate) struct Controller {
     platform: Rc<dyn Platform>,
     /// `None` without a data directory or worker thread: then nothing is stored.
     store: Option<StoreHandle>,
+    load: RefCell<StoredLoad>,
+    /// Limits the writes of a running scan to one per [`SAVE_INTERVAL`].
+    save_timer: slint::Timer,
+    /// Photos and locations in the files written last, for the log.
+    saved_counts: Cell<(usize, usize)>,
     state: RefCell<AppState>,
     models: Models,
     /// Hides success messages; restarted when a new success message appears.
@@ -92,6 +210,9 @@ impl Controller {
             window: window.as_weak(),
             platform,
             store,
+            load: RefCell::default(),
+            save_timer: slint::Timer::default(),
+            saved_counts: Cell::new((0, 0)),
             state: RefCell::new(AppState::new()),
             models: Models::new(),
             message_timer: slint::Timer::default(),
@@ -165,6 +286,7 @@ impl Controller {
                 });
             }
         });
+        on!(on_allow_storage, |c| c.update(AppState::allow_storage));
         on!(on_allow_location, |c| c.update(|s| {
             s.open_explainer(Permission::Location);
         }));
@@ -520,6 +642,7 @@ impl Controller {
                 self.update(|state| state.gallery_batch(batch));
                 self.schedule_analyze();
                 self.schedule_suggest();
+                self.schedule_save();
             }
             PlatformEvent::GalleryProgress { token, done, total } => {
                 self.update(|state| state.gallery_progress(token, done, total));
@@ -556,27 +679,26 @@ impl Controller {
     }
 
     fn back(&self, from_system: bool) {
-        let (outcome, location_explainer, commands) = {
+        let (outcome, commands) = {
             let mut state = self.state.borrow_mut();
-            let location_explainer = state.screen == Screen::Explain(Permission::Location);
             let outcome = state.request_back();
-            (outcome, location_explainer, state.take_back_commands())
+            (outcome, state.take_back_commands())
         };
-        if location_explainer {
-            self.save_pending_settings();
-        }
+        // Leaving an explainer is an answer; a no-op otherwise.
+        self.save_pending_settings();
         self.refresh();
         // After saving: if the app dies in between, the next start deletes.
         self.run_gallery_commands(commands);
-        if from_system {
-            if outcome == BackOutcome::NotHandled {
-                self.platform.close_app();
-            }
-        } else {
-            self.schedule_filter();
-            self.schedule_thumbnails();
-            self.schedule_preview();
+        // Like the decline button: a refusal can change the suggestions.
+        self.schedule_suggest();
+        if from_system && outcome == BackOutcome::NotHandled {
+            self.platform.close_app();
+            return;
         }
+        // The system gesture can return to suggestions too.
+        self.schedule_filter();
+        self.schedule_thumbnails();
+        self.schedule_preview();
     }
 
     /// Applies one gallery transition and makes platform calls after releasing the state.
@@ -592,7 +714,9 @@ impl Controller {
         self.schedule_preview();
     }
 
-    fn run_gallery_commands(&self, commands: Vec<GalleryCommand>) {
+    fn run_gallery_commands(&self, mut commands: Vec<GalleryCommand>) {
+        // Deletions first: a scan reads the stored results and must not find anything forbidden.
+        commands.sort_by_key(|command| !matches!(command, GalleryCommand::DeleteStored { .. }));
         for command in commands {
             match command {
                 GalleryCommand::RequestPhotos => self.platform.request_gallery_access(),
@@ -608,13 +732,15 @@ impl Controller {
                     self.first_preview_started.set(Some(started));
                     let version = self.platform.gallery_version();
                     self.state.borrow_mut().sync_gallery_version(version);
-                    let known = self.state.borrow().known_photos(with_location);
-                    self.platform.scan_gallery(
+                    let deferred = self.load.borrow_mut().defer_scan(
+                        self.store.as_ref(),
+                        &self.state.borrow(),
                         token,
                         with_location,
-                        analysis_window(now_ms()),
-                        &known,
                     );
+                    if !deferred {
+                        self.start_platform_scan(token, with_location);
+                    }
                 }
                 GalleryCommand::ReadLocations { token } => {
                     self.gallery_started.set(Some(Instant::now()));
@@ -627,15 +753,110 @@ impl Controller {
                 }
                 GalleryCommand::OpenPhotos { ids } => self.platform.open_photos(&ids),
                 GalleryCommand::CancelScan => {
+                    self.load.borrow_mut().cancel_scan();
                     self.first_suggestions_started.set(None);
                     self.first_preview_started.set(None);
                     self.platform.cancel_gallery_scan();
                 }
-                command @ GalleryCommand::DeleteStored { .. } => match &self.store {
-                    Some(store) => run_store_command(store, &command),
-                    None => log::error!("no gallery store: cannot delete stored results"),
-                },
+                command @ GalleryCommand::DeleteStored {
+                    analysis,
+                    locations,
+                } => {
+                    self.load.borrow_mut().deleted(analysis, locations);
+                    match &self.store {
+                        Some(store) => run_store_command(store, &command, &self.state.borrow()),
+                        None => log::error!("no gallery store: cannot delete stored results"),
+                    }
+                }
+                command @ GalleryCommand::SaveStored => {
+                    if self.load.borrow().running() {
+                        // Writing now would replace the files with less than they hold.
+                        self.state.borrow_mut().gallery.cache.changed = true;
+                    } else if let Some(store) = &self.store {
+                        run_store_command(store, &command, &self.state.borrow());
+                    }
+                }
             }
+        }
+    }
+
+    fn start_platform_scan(&self, token: u64, with_location: bool) {
+        let known = self.state.borrow().known_photos(with_location);
+        self.platform
+            .scan_gallery(token, with_location, analysis_window(now_ms()), &known);
+    }
+
+    /// Writes changed results after [`SAVE_INTERVAL`], unless a write is already due.
+    fn schedule_save(&self) {
+        let due = {
+            let state = self.state.borrow();
+            state.gallery.cache.changed && state.stored_rights().analysis
+        };
+        if due && !self.save_timer.running() {
+            self.save_timer
+                .start(slint::TimerMode::SingleShot, SAVE_INTERVAL, || {
+                    if let Some(controller) = CURRENT.with(|current| current.borrow().upgrade()) {
+                        controller.save_now();
+                    }
+                });
+        }
+    }
+
+    fn save_now(&self) {
+        let command = self.state.borrow_mut().save_command();
+        self.run_gallery_commands(command.into_iter().collect());
+    }
+
+    fn handle_store_event(&self, event: StoreEvent) {
+        match event {
+            StoreEvent::Loaded {
+                analysis,
+                locations,
+                ms,
+            } => {
+                log::info!(
+                    "store: loaded photos={} locations={} ms={ms}",
+                    analysis.len(),
+                    locations.len()
+                );
+                self.finish_load(analysis, locations);
+            }
+            StoreEvent::Saved { locations, count } => {
+                let (mut photos, mut places) = self.saved_counts.get();
+                if locations {
+                    places = count;
+                } else {
+                    photos = count;
+                }
+                self.saved_counts.set((photos, places));
+                log::info!("store: saved photos={photos} locations={places}");
+            }
+            event => {
+                if let StoreEvent::Deleted { locations } = event {
+                    let (photos, places) = self.saved_counts.get();
+                    self.saved_counts
+                        .set(if locations { (photos, 0) } else { (0, places) });
+                }
+                // Without its worker the store never answers: scan without stored results.
+                if event == StoreEvent::Failed {
+                    self.finish_load(BTreeMap::new(), BTreeMap::new());
+                }
+                self.update(|s| s.store_event(&event));
+            }
+        }
+    }
+
+    fn finish_load(
+        &self,
+        analysis: BTreeMap<u64, AnalysisEntry>,
+        locations: BTreeMap<u64, LocationEntry>,
+    ) {
+        let scan = self
+            .load
+            .borrow_mut()
+            .finish(&mut self.state.borrow_mut(), analysis, locations);
+        if let Some((token, with_location)) = scan {
+            self.start_platform_scan(token, with_location);
         }
     }
 
@@ -704,6 +925,15 @@ impl Controller {
         self.state.borrow_mut().finish_analyze(result);
         self.schedule_analyze();
         self.schedule_suggest();
+        let idle = {
+            let gallery = &self.state.borrow().gallery;
+            !gallery.scanning && !gallery.analyze_in_flight
+        };
+        if idle {
+            self.save_now();
+        } else {
+            self.schedule_save();
+        }
     }
 
     fn finish_suggest(&self, result: SuggestResult) {
@@ -879,8 +1109,7 @@ impl Controller {
 
 /// Starts the storage worker; its events come back to the UI thread.
 fn spawn_store(dir: PathBuf) -> Option<StoreHandle> {
-    let done =
-        |event: StoreEvent| post(move |controller| controller.update(|s| s.store_event(&event)));
+    let done = |event: StoreEvent| post(move |controller| controller.handle_store_event(event));
     match StoreHandle::spawn(dir, done) {
         Ok(store) => Some(store),
         Err(error) => {
@@ -890,20 +1119,43 @@ fn spawn_store(dir: PathBuf) -> Option<StoreHandle> {
     }
 }
 
-/// Hands a deletion to the store; every other command is the platform's business. Without a window, so
-/// that tests can check the state transitions against real files.
-fn run_store_command(store: &StoreHandle, command: &GalleryCommand) {
-    if let GalleryCommand::DeleteStored {
-        analysis,
-        locations,
-    } = *command
-    {
-        if analysis {
-            store.delete_analysis();
+/// Hands a storage command to the store; every other command is the platform's business. Without a window,
+/// so that tests check the state transitions against real files. The rights are read here, at the last moment.
+fn run_store_command(store: &StoreHandle, command: &GalleryCommand, state: &AppState) {
+    match *command {
+        GalleryCommand::DeleteStored {
+            analysis,
+            locations,
+        } => {
+            if analysis {
+                store.delete_analysis();
+            }
+            if locations {
+                store.delete_locations();
+            }
         }
-        if locations {
-            store.delete_locations();
+        GalleryCommand::SaveStored => {
+            let rights = state.stored_rights();
+            let Some(gallery_version) = state.gallery.cache.gallery_version.clone() else {
+                return;
+            };
+            if !rights.analysis {
+                return;
+            }
+            let (entries, locations) = state.gallery.cache.complete_results();
+            store.save_analysis(AnalysisSnapshot {
+                model_key: recognition::model_key(),
+                gallery_version: gallery_version.clone(),
+                entries,
+            });
+            if rights.locations {
+                store.save_locations(LocationSnapshot {
+                    gallery_version,
+                    entries: locations,
+                });
+            }
         }
+        _ => {}
     }
 }
 
@@ -943,16 +1195,13 @@ fn thumbnail_job(job: ThumbnailJob) -> ThumbnailResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use std::error::Error;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use collage_core::suggest::GeoPoint;
+    use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo};
 
-    use crate::analysis_cache::{AnalysisEntry, LocationEntry};
-    use crate::analysis_store::{AnalysisSnapshot, LocationSnapshot};
     use crate::gallery::{GalleryAccess, StoredRights};
     use crate::platform::{AccessFacts, BatchKind, GalleryBatch, PhotoRecord};
     use crate::settings::{CONSENT_TEXT_VERSION, LocationConsent, StorageConsent};
@@ -1084,7 +1333,7 @@ mod tests {
 
     fn run(store: &StoreHandle, commands: &[GalleryCommand]) {
         for command in commands {
-            run_store_command(store, command);
+            run_store_command(store, command, &AppState::new());
         }
     }
 
@@ -1403,6 +1652,270 @@ mod tests {
         fs::write(dir.0.join("analysis.bin"), b"left over")?;
         run_on_disk(&dir, &consented().start_gallery(facts(false, false)))?;
         assert!(dir.is_empty_of_store_files());
+        Ok(())
+    }
+
+    // --- the real write path ---
+
+    fn photo(id: u64, stamp: i64, location: bool) -> PhotoRecord {
+        PhotoRecord {
+            id,
+            change_stamp: Some(stamp),
+            taken_utc_ms: Some(100),
+            size: Some((400, 300)),
+            analysed: true,
+            faces: Some(FaceInfo {
+                count: 1,
+                largest_area: 0.1,
+            }),
+            scene: Some(SceneInfo { nature: 0.5 }),
+            thumbnail: Some(PathBuf::from("unused.jpg")),
+            location_read: location,
+            gps: location.then_some(GeoPoint {
+                lat: LATITUDE,
+                lon: LONGITUDE,
+            }),
+            ..PhotoRecord::default()
+        }
+    }
+
+    /// Base rows, analysis results and colours of the photos 1 to 3, as a scan reports them.
+    fn report_photos(state: &mut AppState) {
+        state.sync_gallery_version(Some(VERSION.to_owned()));
+        for kind in [BatchKind::Base, BatchKind::Extra] {
+            state.gallery_batch(GalleryBatch {
+                kind,
+                photos: (1..=3).map(|id| photo(id, 1, true)).collect(),
+            });
+        }
+        if let Some(job) = state.begin_analyze() {
+            state.finish_analyze(AnalyzeResult {
+                seq: job.seq,
+                colors: Vec::new(),
+                failed: job.items.iter().map(|(id, _)| *id).collect(),
+            });
+        }
+    }
+
+    fn scan_token(commands: &[GalleryCommand]) -> Option<u64> {
+        commands.iter().find_map(|command| match command {
+            GalleryCommand::Scan { token, .. } => Some(*token),
+            _ => None,
+        })
+    }
+
+    fn run_with(store: &StoreHandle, state: &AppState, commands: &[GalleryCommand]) {
+        for command in commands {
+            run_store_command(store, command, state);
+        }
+    }
+
+    /// One complete app run that scans three photos, writing into `dir`.
+    fn first_run(dir: &TestDir, settings: settings::AppSettings) -> TestResult {
+        let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+        let mut state = AppState::new();
+        state.settings = settings;
+        let commands = state.start_gallery(facts(true, true));
+        run_with(&store, &state, &commands);
+        let token = scan_token(&commands).ok_or("no scan")?;
+        report_photos(&mut state);
+        let commands = state.gallery_scan_done(token, true);
+        run_with(&store, &state, &commands);
+        Ok(())
+    }
+
+    /// The start of the next run up to the scan: loads through the same gate as the app.
+    fn second_run(
+        dir: &TestDir,
+        settings: settings::AppSettings,
+    ) -> Result<AppState, Box<dyn Error>> {
+        let (tx, rx) = mpsc::channel();
+        let store = StoreHandle::spawn(dir.0.clone(), move |event| {
+            let _ = tx.send(event);
+        })?;
+        let mut state = AppState::new();
+        state.settings = settings;
+        let token = scan_token(&state.start_gallery(facts(true, true))).ok_or("no scan")?;
+        state.sync_gallery_version(Some(VERSION.to_owned()));
+        let mut load = StoredLoad::default();
+        if load.defer_scan(Some(&store), &state, token, true) {
+            let StoreEvent::Loaded {
+                analysis,
+                locations,
+                ..
+            } = rx.recv_timeout(WAIT)?
+            else {
+                return Err("expected the loaded event".into());
+            };
+            let scan = load.finish(&mut state, analysis, locations);
+            assert_eq!(scan, Some((token, true)));
+        }
+        Ok(state)
+    }
+
+    fn known_ids(state: &AppState) -> Vec<u64> {
+        let mut ids: Vec<_> = state.known_photos(true).iter().map(|p| p.id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    #[test]
+    fn stored_restart_makes_every_unchanged_photo_known() -> TestResult {
+        let dir = TestDir::new()?;
+        first_run(&dir, consented().settings)?;
+        assert!(dir.has("analysis.bin") && dir.has("locations.bin"));
+
+        let mut state = second_run(&dir, consented().settings)?;
+        assert_eq!(known_ids(&state), [1, 2, 3]);
+        state.gallery_batch(GalleryBatch {
+            kind: BatchKind::Base,
+            photos: vec![photo(1, 1, false), photo(2, 9, false), photo(3, 1, false)],
+        });
+        assert_eq!(known_ids(&state), [1, 3]);
+        let restored = state.gallery.photos.get(&1).ok_or("photo 1")?;
+        assert!(restored.faces.is_some() && restored.scene.is_some() && restored.gps.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn stored_restart_with_the_old_consent_leaves_no_file() -> TestResult {
+        let dir = TestDir::new()?;
+        fs::write(
+            dir.0.join("settings.txt"),
+            "version=1\nsuggestions=on\ngallery_location=granted\ngallery_asked=true\n",
+        )?;
+        first_run(&dir, settings::load(&dir.0))?;
+        let state = second_run(&dir, settings::load(&dir.0))?;
+        assert!(known_ids(&state).is_empty());
+        let files: Vec<_> = fs::read_dir(&dir.0)?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(files, ["settings.txt"]);
+        Ok(())
+    }
+
+    #[test]
+    fn consent_locations_stay_out_until_their_text_is_answered() -> TestResult {
+        let dir = TestDir::new()?;
+        let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+        let mut state = AppState::new();
+        state.settings.gallery.location = LocationConsent::Granted;
+        state.start_gallery(facts(true, true));
+        report_photos(&mut state);
+        let commands = state.explainer_continue();
+        assert_eq!(state.screen, Screen::Explain(Permission::Location));
+        run_with(&store, &state, &commands);
+        drop(store);
+        assert!(dir.has("analysis.bin") && !dir.has("locations.bin"));
+        Ok(())
+    }
+
+    #[test]
+    fn consent_locations_are_stored_only_with_the_current_location_consent() -> TestResult {
+        for (version, stored) in [(0, false), (CONSENT_TEXT_VERSION, true)] {
+            let dir = TestDir::new()?;
+            let mut settings = consented().settings;
+            settings.gallery.location_consent_version = version;
+            first_run(&dir, settings)?;
+            assert!(dir.has("analysis.bin"));
+            assert_eq!(dir.has("locations.bin"), stored);
+            let bytes = fs::read(dir.0.join("analysis.bin"))?;
+            for coordinate in [LATITUDE, LONGITUDE] {
+                assert!(!bytes.windows(8).any(|b| b == coordinate.to_le_bytes()));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_during_the_load_keeps_the_results_out() -> TestResult {
+        let dir = TestDir::new()?;
+        first_run(&dir, consented().settings)?;
+        let (tx, rx) = mpsc::channel();
+        let store = StoreHandle::spawn(dir.0.clone(), move |event| {
+            let _ = tx.send(event);
+        })?;
+        let mut state = consented();
+        let token = scan_token(&state.start_gallery(facts(true, true))).ok_or("no scan")?;
+        state.sync_gallery_version(Some(VERSION.to_owned()));
+        let mut load = StoredLoad::default();
+        assert!(load.defer_scan(Some(&store), &state, token, true));
+        let StoreEvent::Loaded {
+            analysis,
+            locations,
+            ..
+        } = rx.recv_timeout(WAIT)?
+        else {
+            return Err("expected the loaded event".into());
+        };
+        // Switched off and on again while the answer is on its way.
+        state.set_suggestions_enabled(false);
+        load.cancel_scan();
+        load.deleted(true, true);
+        let token = scan_token(&state.set_suggestions_enabled(true)).ok_or("no scan")?;
+        state.sync_gallery_version(Some(VERSION.to_owned()));
+        assert!(load.defer_scan(Some(&store), &state, token, true));
+        assert_eq!(
+            load.finish(&mut state, analysis, locations),
+            Some((token, true))
+        );
+        assert!(state.gallery.cache.entries.is_empty());
+        assert!(state.gallery.cache.locations.is_empty());
+        Ok(())
+    }
+
+    /// A consented running scan whose real write is held just before publication.
+    fn blocked_save(
+        dir: &TestDir,
+    ) -> Result<(AppState, GalleryCommand, BlockedStore), Box<dyn Error>> {
+        let mut state = scanning();
+        report_photos(&mut state);
+        let command = state.save_command().ok_or("nothing to save")?;
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (resume, resume_rx): (Sender<()>, Receiver<()>) = mpsc::channel();
+        let store = StoreHandle::spawn_with_hook(
+            dir.0.clone(),
+            |_| {},
+            move || {
+                let _ = ready_tx.send(());
+                let _ = resume_rx.recv_timeout(WAIT);
+            },
+        )?;
+        run_store_command(&store, &command, &state);
+        ready_rx.recv_timeout(WAIT)?;
+        Ok((state, command, BlockedStore { store, resume }))
+    }
+
+    #[test]
+    fn deletion_suggestions_off_wins_over_the_real_save() -> TestResult {
+        let dir = TestDir::new()?;
+        let (mut state, save, blocked) = blocked_save(&dir)?;
+        let commands = state.set_suggestions_enabled(false);
+        run_with(&blocked.store, &state, &commands);
+        state.gallery_batch(GalleryBatch {
+            kind: BatchKind::Extra,
+            photos: vec![photo(1, 1, true)],
+        });
+        run_store_command(&blocked.store, &save, &state);
+        blocked.finish()?;
+        assert!(dir.is_empty_of_store_files());
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_location_off_wins_over_the_real_save() -> TestResult {
+        let dir = TestDir::new()?;
+        let (mut state, save, blocked) = blocked_save(&dir)?;
+        let commands = state.set_location_enabled(false);
+        run_with(&blocked.store, &state, &commands);
+        state.gallery_batch(GalleryBatch {
+            kind: BatchKind::Extra,
+            photos: vec![photo(1, 1, true)],
+        });
+        run_store_command(&blocked.store, &save, &state);
+        blocked.finish()?;
+        assert!(dir.has("analysis.bin"));
+        assert!(!dir.has("locations.bin") && !dir.has("locations.bin.tmp"));
         Ok(())
     }
 }

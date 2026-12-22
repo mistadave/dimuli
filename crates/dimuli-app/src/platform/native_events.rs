@@ -366,6 +366,15 @@ mod tests {
     }
 
     #[test]
+    fn gallery_batch_without_photos_is_reported() {
+        // A thumbnail request in which every photo failed still answers, so that the next one follows.
+        assert!(matches!(
+            gallery_batch_event(KIND_EXTRA, &[], &[], ""),
+            Some(PlatformEvent::GalleryBatch(batch)) if batch.photos.is_empty()
+        ));
+    }
+
+    #[test]
     fn gallery_batch_reads_the_change_stamp() {
         assert_eq!(
             records(KIND_BASE, &base(&[(field::CHANGE_STAMP, 123)]), &[], "")

@@ -212,6 +212,23 @@ export component SettingsScreen inherits Rectangle {
                         }
                     }
                 }
+                Label {
+                    text: Texts.settings-delete-note;
+                    wrap: word-wrap;
+                }
+                if Backend.storage-declined: VerticalLayout {
+                    spacing: Theme.spacing-s;
+                    Label {
+                        text: Texts.explain-storage-hint;
+                        wrap: word-wrap;
+                    }
+                    AppButton {
+                        text: Texts.allow-storage;
+                        clicked => {
+                            Backend.allow-storage();
+                        }
+                    }
+                }
                 AppButton {
                     text: Texts.open-permissions;
                     clicked => {

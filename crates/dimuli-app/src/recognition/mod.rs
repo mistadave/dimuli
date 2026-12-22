@@ -22,12 +22,35 @@ use scenes::SceneModels;
 /// Bumped when preprocessing, thresholds or result meanings change.
 /// This includes every change of [`SCENE_PREFILTER`].
 pub const RECOGNITION_VERSION: u32 = 2;
+/// The manifest the app was built with; its hashes identify the model files.
+const MANIFEST: &str = include_str!("../../models/manifest.tsv");
 const FACE_INPUT: usize = 320;
 const FACE_SCORE: f32 = 0.60;
 /// Share of the small scene model from which the cascade asks the large one.
 const SCENE_PREFILTER: f32 = 0.200;
 /// Longest edge of a preview that can be analysed.
 pub(crate) const MAX_ANALYSIS_EDGE: u32 = 512;
+
+/// Identifies what produced stored results: the model files and [`RECOGNITION_VERSION`]. A change of either
+/// makes them invalid.
+#[allow(
+    dead_code,
+    reason = "the comparison program shares this module and stores nothing"
+)]
+pub(crate) fn model_key() -> u64 {
+    key_of(MANIFEST, RECOGNITION_VERSION)
+}
+
+/// FNV-1a over the manifest text and the version.
+#[allow(dead_code, reason = "only used by `model_key`")]
+fn key_of(manifest: &str, version: u32) -> u64 {
+    manifest
+        .bytes()
+        .chain(version.to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
 
 #[derive(Debug)]
 pub enum RecognitionError {
@@ -220,6 +243,16 @@ impl Recognizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_key_changes_with_a_model_hash_and_the_version() {
+        let key = key_of(MANIFEST, RECOGNITION_VERSION);
+        assert_eq!(key, model_key());
+        assert_ne!(key, key_of(MANIFEST, RECOGNITION_VERSION + 1));
+        let other = MANIFEST.replacen("ebafce4e", "ebafce4f", 1);
+        assert_ne!(other, MANIFEST);
+        assert_ne!(key, key_of(&other, RECOGNITION_VERSION));
+    }
     use std::{
         fs,
         path::PathBuf,

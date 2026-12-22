@@ -32,9 +32,48 @@ pub(crate) struct AnalysisCache {
     pub(crate) entries: BTreeMap<u64, AnalysisEntry>,
     pub(crate) locations: BTreeMap<u64, LocationEntry>,
     pub(crate) gallery_version: Option<String>,
+    /// Something changed since the results were last handed to the storage.
+    pub(crate) changed: bool,
 }
 
 impl AnalysisCache {
+    /// Takes over stored results; what this run already measured wins.
+    pub(crate) fn install(
+        &mut self,
+        analysis: BTreeMap<u64, AnalysisEntry>,
+        locations: BTreeMap<u64, LocationEntry>,
+    ) {
+        for (id, entry) in analysis {
+            self.entries.entry(id).or_insert(entry);
+        }
+        for (id, location) in locations {
+            self.locations.entry(id).or_insert(location);
+        }
+    }
+
+    /// The results worth storing: only photos with both faces and scene, and locations only of those.
+    pub(crate) fn complete_results(
+        &self,
+    ) -> (BTreeMap<u64, AnalysisEntry>, BTreeMap<u64, LocationEntry>) {
+        let entries: BTreeMap<_, _> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.analysed && entry.faces.is_some() && entry.scene.is_some())
+            .map(|(&id, entry)| (id, entry.clone()))
+            .collect();
+        let locations = self
+            .locations
+            .iter()
+            .filter(|(id, location)| {
+                entries.get(id).is_some_and(|entry| {
+                    entry.stamp == location.stamp && entry.size == location.size
+                })
+            })
+            .map(|(&id, location)| (id, location.clone()))
+            .collect();
+        (entries, locations)
+    }
+
     pub(crate) fn apply_to(
         &self,
         photo: &mut PhotoInfo,
@@ -86,12 +125,14 @@ impl AnalysisCache {
             entry.exif_offset_min = record.utc_offset_min;
         }
         entry.analysed |= record.analysed;
+        self.changed = true;
     }
 
     pub(crate) fn store_colors(&mut self, id: u64, colors: Option<ColorStats>) {
         if let Some(entry) = self.entries.get_mut(&id) {
             entry.colors = colors;
             entry.colors_failed = colors.is_none();
+            self.changed = true;
         }
     }
 
@@ -105,6 +146,7 @@ impl AnalysisCache {
                 altitude_m: photo.altitude_m,
             },
         );
+        self.changed = true;
     }
 
     pub(crate) fn known(&self, with_location: bool, limit: usize) -> Vec<KnownPhoto> {
@@ -130,13 +172,16 @@ impl AnalysisCache {
     }
 
     pub(crate) fn remove(&mut self, id: u64) {
-        self.entries.remove(&id);
-        self.locations.remove(&id);
+        let entry = self.entries.remove(&id);
+        let location = self.locations.remove(&id);
+        self.changed |= entry.is_some() || location.is_some();
     }
 
     pub(crate) fn retain(&mut self, seen: &BTreeSet<u64>) {
+        let before = (self.entries.len(), self.locations.len());
         self.entries.retain(|id, _| seen.contains(id));
         self.locations.retain(|id, _| seen.contains(id));
+        self.changed |= before != (self.entries.len(), self.locations.len());
     }
 
     pub(crate) fn clear_locations(&mut self) {

@@ -75,6 +75,12 @@ export global Backend {
     in property <bool> explain-rationale;
     // Access is denied for good: the explainer's button leads to the system settings.
     in property <bool> explain-permanent;
+    // The photo explainer asks only for storing the results: no system request follows.
+    in property <bool> explain-storage;
+    // Storing was declined and this explainer does not ask for it again.
+    in property <bool> explain-storage-declined;
+    // Settings: storing was declined and can be allowed.
+    in property <bool> storage-declined;
     // Photo access is readable (the catalogue shows its rows).
     in property <bool> catalog-access;
     // One row per criterion in K1..K18 order, disabled rows last.
@@ -185,6 +191,7 @@ export global Backend {
     callback explain-dismiss();
     // Criterion number 1..18 (`CriterionView.criterion`).
     callback open-criterion(int);
+    callback allow-storage();
     callback allow-location();
     callback suggestions-toggled(bool);
     callback location-toggled(bool);

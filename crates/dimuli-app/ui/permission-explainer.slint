@@ -65,10 +65,20 @@ export component PermissionExplainer inherits Rectangle {
                     body: Backend.explain-location ? Texts.explain-location-read : Texts.explain-photos-read;
                 }
                 Block {
+                    heading: Texts.explain-stored-heading;
+                    body: Backend.explain-storage-declined ? Texts.explain-stored-declined : Backend.explain-location ? Texts.explain-location-stored : Texts.explain-photos-stored;
+                }
+                Block {
                     heading: Texts.explain-not-heading;
                     body: Backend.explain-location ? Texts.explain-location-not : Texts.explain-photos-not;
                 }
-                if !Backend.explain-location && !Backend.explain-permanent: Text {
+                if Backend.explain-storage: Text {
+                    text: Texts.explain-storage-hint;
+                    wrap: word-wrap;
+                    font-size: Theme.font-m;
+                    color: Theme.notice;
+                }
+                if !Backend.explain-location && !Backend.explain-permanent && !Backend.explain-storage: Text {
                     text: Texts.explain-photos-next;
                     wrap: word-wrap;
                     font-size: Theme.font-m;

@@ -13,7 +13,7 @@ use std::time::Instant;
 use collage_core::suggest::{ColorStats, FaceInfo, GeoPoint, HUE_BINS, SceneInfo};
 
 use crate::analysis_cache::{AnalysisEntry, LocationEntry, fnv1a64};
-use crate::atomic_file::{remove_with_temp, write_atomic_if};
+use crate::atomic_file::{remove_temp, remove_with_temp, write_atomic_if};
 
 const ANALYSIS_FILE: &str = "analysis.bin";
 const LOCATION_FILE: &str = "locations.bin";
@@ -536,13 +536,14 @@ impl StoreHandle {
         })
     }
 
-    pub(crate) fn load(&self, model_key: u64, gallery_version: String) {
+    /// `false` if the worker is gone and no answer will come.
+    pub(crate) fn load(&self, model_key: u64, gallery_version: String) -> bool {
         self.send(Command::Load {
             model_key,
             gallery_version,
             analysis_generation: self.generations.analysis.load(Ordering::SeqCst),
             location_generation: self.generations.locations.load(Ordering::SeqCst),
-        });
+        })
     }
 
     pub(crate) fn save_analysis(&self, snapshot: AnalysisSnapshot) {
@@ -577,14 +578,15 @@ impl StoreHandle {
         self.send(Command::Delete { locations });
     }
 
-    fn send(&self, command: Command) {
-        if self
+    fn send(&self, command: Command) -> bool {
+        let sent = self
             .sender
             .as_ref()
-            .is_none_or(|sender| sender.send(command).is_err())
-        {
+            .is_some_and(|sender| sender.send(command).is_ok());
+        if !sent {
             log::error!("gallery store worker unavailable");
         }
+        sent
     }
 }
 
@@ -712,6 +714,12 @@ fn process_barrier(
             location_generation,
         } => {
             let start = Instant::now();
+            // Left behind if the process died during a write. Only this thread writes, so none is running.
+            for name in [ANALYSIS_FILE, LOCATION_FILE] {
+                if let Err(error) = remove_temp(dir, name) {
+                    log::warn!("cannot remove left over store file: {}", error.kind());
+                }
+            }
             let mut analysis = if generations.analysis.load(Ordering::SeqCst) == analysis_generation
             {
                 read_file(dir, ANALYSIS_FILE, MAX_ANALYSIS_BYTES, |bytes| {
@@ -1106,6 +1114,20 @@ mod tests {
         );
         drop(store);
         assert!(!dir.0.join(ANALYSIS_FILE).exists() && !dir.0.join("analysis.bin.tmp").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn analysis_store_load_removes_left_over_temp_files() -> io::Result<()> {
+        let dir = TestDir::new()?;
+        for name in ["analysis.bin.tmp", "locations.bin.tmp"] {
+            fs::write(dir.0.join(name), b"left over")?;
+        }
+        let (store, rx) = channel_store(&dir)?;
+        store.load(MODEL, VERSION.into());
+        next_matching(&rx, |event| matches!(event, StoreEvent::Loaded { .. }));
+        assert!(!dir.0.join("analysis.bin.tmp").exists());
+        assert!(!dir.0.join("locations.bin.tmp").exists());
         Ok(())
     }
 

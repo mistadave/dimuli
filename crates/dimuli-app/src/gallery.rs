@@ -76,6 +76,8 @@ pub(crate) enum GalleryCommand {
         ids: Vec<u64>,
     },
     CancelScan,
+    /// Store the current results, as far as [`StoredRights`] allow it when the command runs.
+    SaveStored,
     /// Remove the stored results that are not allowed to exist; at least one flag is set.
     DeleteStored {
         analysis: bool,

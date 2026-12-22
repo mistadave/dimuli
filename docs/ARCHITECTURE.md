@@ -32,7 +32,7 @@ Problem sie verlangt.
 | 5 | Layout als **Binärbaum aus Splits** | Jede Trennlinie = ein `ratio`; Vorlagen und Ziehen werden trivial |
 | 6 | Hintergrundarbeit nur in **kurzlebigen Threads** mit eigenen Daten | Kein Shared State, kein Async-Runtime nötig |
 | 7 | Plattform hinter **einem Trait** + Ergebnis als `PlatformEvent` | Desktop zum Entwickeln, Android nur als dünne Hülle |
-| 8 | Keine Persistenz in v1 | Collage lebt nur während der Sitzung; spart Speicherformat und Migration |
+| 8 | Collagen werden in v1 nicht gespeichert; gespeichert werden nur Einstellungen und, nach Zustimmung, die Ergebnisse der Galerie-Analyse (D-16) | Collage lebt nur während der Sitzung; die Analyse muss nicht bei jedem Start neu laufen |
 | 9 | **Genau drei Medien-Berechtigungen, nur auf Wunsch** (D-20): `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION`. Das Systemfenster kommt erst nach dem eigenen Erklärbildschirm, GPS wird erst nach einer zweiten Zustimmung gelesen. Keine `INTERNET`-Berechtigung | Auto-Collage braucht die Galerie; ohne Erlaubnis funktioniert alles andere weiter (Photo Picker, MediaStore). `check-apk.sh` prüft die genaue Menge |
 
 ## collage-core
@@ -148,7 +148,7 @@ pub fn apply_adjustments(rgba: &mut [u8], width: u32, height: u32, luts: &Filter
 | `settings.rs` | `AppSettings` (Standardwerte des Benutzers, `Default` = Werkseinstellung): Format, Abstand, Rand, Ecken, Hintergrund (Preset-Index oder eigene Farbe), Export-Langkante (`EXPORT_SIZE_PRESETS` 2000/3000/4000/6000 px) und JPEG-Qualität (`JPEG_QUALITY_PRESETS` 75/85/95 plus „Eigene“ 25–100 in 1er-Schritten, `set_jpeg_quality`); Setter liefern „geändert“ (= Speichern nötig); `to_text`/`parse` (tolerant, nie Fehler); `load`/`save` (atomar: Temp-Datei + `rename`); Details siehe „Einstellungen“ unten |
 | `recognition/` | Lokale Bilderkennung (tract: Gesichter mit YuNet, Naturwert mit den Szenenmodellen) ohne UI und Plattform-I/O, auch vom Vergleichsprogramm `tools/recognition-bench` eingebunden: `Recognizer::load` liest `manifest.tsv` und die Modelle über eine Lesefunktion der Plattform, `analyse` nimmt RGBA-Pixel (Kante höchstens 512 px); Gesichter und Motiv sind unabhängig voneinander „unbekannt“, als analysiert gilt ein Foto nur mit beidem. Fehlen oder scheitern die Szenenmodelle beim Laden, bleiben die Gesichter (`scene_load_error`); den ersten Fehlschlag einer Analyse holt die Plattform mit `take_failure` ab und loggt ihn. `scenes.rs`: die Rollen im Manifest wählen die Variante (Kaskade, nur MobileNetV4, nur TinyCLIP); in der Kaskade läuft das grosse Modell erst ab dem Vorfilterwert `SCENE_PREFILTER` (0,200), sonst ist der Naturwert 0; `large_runs` zählt seine Aufrufe. Jede Änderung an Vorverarbeitung oder Schwellen erhöht `RECOGNITION_VERSION` |
 | `gallery.rs` | Auto-Collage-Zustand `GalleryState` (Zugriff, Fotos, Vorschläge, Start-Auswahl, Vorschauen, Scan- und Job-Merker), Einwilligungsmodell (`GalleryConsent`, `classify_access`), `GalleryCommand`s für die Plattform und die reinen Job-Funktionen `run_suggest`, `run_analyze`, `run_preview`. Die Übergänge stehen in `state.rs` (`gallery_*`, `begin_*`/`finish_*`), die Threads startet `controller.rs` |
-| `analysis_store.rs` | Versioniertes Speicherformat für Analyse- (`analysis.bin`) und Ortsergebnisse (`locations.bin`) mit einem Schreib-Thread (`StoreHandle`); Löschen entwertet ältere Schreib- und Ladeaufträge und entfernt auch die Temp-Datei. Die App nutzt davon bisher nur das Löschen (siehe „Gespeicherte Ergebnisse“) |
+| `analysis_store.rs` | Versioniertes Speicherformat für Analyse- (`analysis.bin`) und Ortsergebnisse (`locations.bin`) mit einem Schreib-Thread (`StoreHandle`); Löschen entwertet ältere Schreib- und Ladeaufträge und entfernt auch die Temp-Datei. Wann geladen, geschrieben und gelöscht wird, steht unter „Gespeicherte Ergebnisse“ |
 | `texts.rs` | Vom Rust-Code erzeugte deutsche Meldungen (Texte der `.slint`-Dateien: `ui/texts.slint`) |
 | `ui/` | `app.slint` (Einstieg), `backend.slint` (`global Backend`: alle Properties/Callbacks zwischen UI und Rust), `theme.slint`, `texts.slint`, `types.slint` (Structs), je eine Komponente pro Datei |
 | `platform/mod.rs` | `trait Platform`, `enum PlatformEvent`, `post_event()` |
@@ -374,15 +374,40 @@ jede andere als `#RRGGBB`.
 
 ### Einstellungen (App-Standardwerte)
 
-**Gespeicherte Ergebnisse (Löschen, D-18/D-26):** `AppState::stored_rights() -> StoredRights { analysis, locations }` ist die
+**Gespeicherte Ergebnisse (D-16, D-18, D-26):** `AppState::stored_rights() -> StoredRights { analysis, locations }` ist die
 einzige Regel, was auf dem Gerät liegen darf: `analysis` nur bei eingeschalteten Vorschlägen, lesbarem Zugriff und
 `storage_allowed()`; `locations` nur zusätzlich mit erlaubten Orten (Zustimmung und Systemrecht) und
 `location_storage_allowed()`. Was nicht erlaubt ist, liefern die Übergänge als `GalleryCommand::DeleteStored`: Vorschläge aus,
 Ortsdaten aus oder abgelehnt (auch über Zurück, `take_back_commands`), entzogener Foto- oder Ortszugriff und jeder Start
 (`start_gallery`; das wiederholt auch ein fehlgeschlagenes Löschen). Der Controller speichert zuerst die Einstellungen und
 führt das Kommando dann mit `run_store_command` aus; scheitert das Löschen (`StoreEvent::DeleteFailed`), erscheint
-`texts::STORE_DELETE_FAILED`. Geschrieben oder geladen wird noch nicht. Android schliesst alle App-Daten von
-Cloud-Backup und Geräteübertragung aus (`res/xml/data_extraction_rules.xml`, `allowBackup="false"`).
+`texts::STORE_DELETE_FAILED`. In einem Kommandopaket laufen Löschungen zuerst.
+
+*Laden:* einmal, beim ersten `Scan`-Kommando nach dem Start und nur mit `stored_rights().analysis`. Der Controller
+(`StoredLoad`) hält den Scan zurück, bis `StoreEvent::Loaded` da ist, übernimmt die Ergebnisse mit
+`AppState::install_stored` und übergibt danach `known_photos` an die Plattform; bekannte, unveränderte Fotos werden nicht neu
+analysiert und zählen in der Fortschrittszeile als erledigt. Was während des Ladens gelöscht wurde, wird verworfen; ein Fehler
+führt zum Scan ohne Speicher. Die Dateien sind ungültig, wenn sich die Galerie-Version oder `recognition::model_key()`
+(FNV-1a über `models/manifest.tsv` mit den SHA-256 der Modelle und `RECOGNITION_VERSION`) ändert; Ortsdaten hängen nur an der
+Galerie-Version. Mit `DIMULI_MODELS_DIR` (nur Desktop) zählt weiterhin das Manifest, mit dem die App gebaut wurde.
+
+Beim Laden werden liegengebliebene `*.tmp`-Dateien entfernt.
+
+*Vorschaubilder:* Ein `PrepareThumbnails` nennt höchstens `MAX_THUMBNAIL_REQUEST` (64) Fotos, der Rest folgt, sobald
+Antworten eintreffen (auch leere). Ein neuer Scan und jede Zugriffsmeldung (Resume) vergessen offene Anfragen, weil die
+Plattform sie dabei abbrechen kann; während der Pause nimmt sie keine an.
+
+*Schreiben:* `GalleryCommand::SaveStored`, nur bei Änderungen (`AnalysisCache::changed`): während des Scans höchstens alle 5 s,
+am Scan-Ende (auch abgebrochen), nach der Farbanalyse und nach einer neuen Zustimmung. `run_store_command` prüft die Rechte im
+Moment des Schreibens. Gespeichert werden nur Fotos mit Gesichtern und Motiv; Orte nur in `locations.bin`.
+
+*Zustimmung (D-22, D-25, D-28):* `ExplainPurpose::Storage` zeigt installierten Versionen die neuen Texte einmal, ohne
+Systemdialog (Fotos, danach bei erlaubtem Ort die Ortsdaten); bis zur Antwort kommt die Erklärung bei jedem Start wieder.
+„Nicht jetzt“ zu den Fotos lehnt nur das Speichern ab (`Speicherung erlauben` in den Einstellungen), „Nein danke“ zu den
+Ortsdaten wirkt wie der Schalter. Die `*_consent_version` wird nur gesetzt, wenn der gezeigte Text das Speichern nannte.
+
+Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`res/xml/data_extraction_rules.xml`,
+`allowBackup="false"`).
 
 `AppState.settings: AppSettings` gilt für **neue** Collagen (`finish_loading` setzt Format und Stil) und für **jeden
 Export** (`begin_export` kopiert Langkante und Qualität als `ExportJob.options`). Eine geöffnete Collage ändert sich

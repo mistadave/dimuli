@@ -48,6 +48,9 @@ pub enum BatchKind {
     Locations,
 }
 
+/// Most photos one [`Platform::prepare_thumbnails`] request may name.
+pub(crate) const MAX_THUMBNAIL_REQUEST: usize = 64;
+
 /// Identity and change stamp of a previously analysed photo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownPhoto {

@@ -94,8 +94,11 @@ die offizielle Play-Console-Hilfe prüfen.
   - Zugriff nur auf Wunsch, nach einem eigenen Erklärbildschirm; die App funktioniert auch ohne.
   - Gelesen werden Aufnahmezeit, Größe, Favoriten-Markierung, Albumname, Objektivname und kleine Vorschaubilder für Farben und die Anzahl Gesichter
     (keine Personenerkennung). GPS wird nur nach einer zweiten, getrennten Zustimmung gelesen.
-  - Analyse-Ergebnisse und GPS bleiben im Arbeitsspeicher. Vorschaubilder liegen vorübergehend im App-Cache; sie werden beim nächsten App-Start und beim
-    Ausschalten der Vorschläge gelöscht. Dauerhaft gespeichert werden nur die Einstellungen und die Zustimmungen.
+  - Nach Zustimmung werden Gesichtszahl und -fläche, Motivwert, Farbwerte und Kameraangabe in `analysis.bin` und
+    Aufnahmeorte (nur mit Ortszustimmung) in `locations.bin` gespeichert, nur im App-Speicher, ohne Backup und
+    Geräteübertragung, jederzeit löschbar. Daneben bleiben Einstellungen und Zustimmungen gespeichert. Vorschaubilder
+    liegen vorübergehend im App-Cache; sie werden beim nächsten App-Start und beim Ausschalten der Vorschläge gelöscht.
+  - „Datensicherheit“ bleibt „keine Daten erhoben oder geteilt“, weil nichts das Gerät verlässt.
 - **Foto- und Video-Berechtigungen:** Erklärung in der Play Console ausfüllen, warum `READ_MEDIA_IMAGES` nötig ist (Vorschläge brauchen die ganze
   Galerie, der Photo Picker reicht dafür nicht). Aktuelle Regel vorher prüfen.
 - **Inhaltseinstufung** (IARC-Fragebogen): ohne problematische Inhalte → niedrigste Stufe.

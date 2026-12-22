@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # D-19 measurement: gallery scan timings, peak memory (VmHWM) and ANR check on an emulator.
-# Usage: android/scripts/measure-gallery.sh [-s SERIAL] [-r RUNS]
+# Usage: android/scripts/measure-gallery.sh [-s SERIAL] [-r RUNS] [-k]
+# -k: after each run, stop the app, start it again with its data kept and print one `RESTART ...` line: the
+# stored results should make this start analyse (nearly) nothing: at most 1 % of the known photos.
 # Prerequisites: debuggable debug APK installed, test gallery pushed (push-test-gallery.sh).
 # Each run: force-stop, pm clear, preset the consent in the private settings file (run-as), grant the
 # gallery permissions, start the app, wait for the scan to finish, read the numbers.
@@ -21,11 +23,16 @@ MAX_SCAN_MS=180000
 MAX_VMHWM_KB=409600
 WAIT_SECONDS=600
 
-usage() { echo "usage: $0 [-s SERIAL] [-r RUNS]" >&2; exit 2; }
-while getopts "s:r:" opt; do
+KEEP=""
+# The stored results count as written once no further `store: saved` line appears for this long.
+SETTLE_SECONDS=10
+
+usage() { echo "usage: $0 [-s SERIAL] [-r RUNS] [-k]" >&2; exit 2; }
+while getopts "s:r:k" opt; do
     case "$opt" in
         s) SERIAL="$OPTARG" ;;
         r) RUNS="$OPTARG" ;;
+        k) KEEP=yes ;;
         *) usage ;;
     esac
 done
@@ -42,7 +49,51 @@ ADB=(adb -s "$SERIAL")
 
 # Same format as AppSettings::to_text; the app reads it from <internal data path>/settings.txt.
 # Unknown or missing keys keep their defaults, so only the consent keys are written.
-PRESET='version=1\nsuggestions=on\ngallery_location=granted\ngallery_asked=true\n'
+PRESET='version=1\nsuggestions=on\ngallery_location=granted\ngallery_asked=true\nphotos_consent_version=1\nlocation_consent_version=1\ngallery_storage=allowed\n'
+
+# Waits until the writes of the finished run are done: the colour analysis can outlast the scan.
+wait_for_store() {
+    local count previous=-1 quiet=0
+    for _ in $(seq 1 "$WAIT_SECONDS"); do
+        count="$("${ADB[@]}" logcat -d -s dimuli 2>/dev/null | grep -c 'store: saved' || true)"
+        if [ "$count" = "$previous" ] && ((count > 0)); then
+            quiet=$((quiet + 1))
+            ((quiet < SETTLE_SECONDS)) || return 0
+        else
+            quiet=0
+        fi
+        previous="$count"
+        sleep 1
+    done
+    return 1
+}
+
+# Second start with the data kept: prints the RESTART line.
+measure_restart() {
+    local run="$1" logs="" done_line="" stage2_line="" first scan analysed known
+    wait_for_store || fail "run $run: no 'store: saved' line"
+    "${ADB[@]}" shell am force-stop "$PKG"
+    "${ADB[@]}" logcat -c
+    "${ADB[@]}" shell am start -W -n "$PKG/.MainActivity" >/dev/null || fail "relaunch"
+    for _ in $(seq 1 "$WAIT_SECONDS"); do
+        logs="$("${ADB[@]}" logcat -d -s dimuli 2>/dev/null || true)"
+        done_line="$(grep 'gallery: scan done complete=true' <<<"$logs" | head -n 1 || true)"
+        stage2_line="$(grep 'scan: stage2 analysed=' <<<"$logs" | head -n 1 || true)"
+        first="$(sed -n 's/.*gallery: first suggestions after \([0-9]*\) ms.*/\1/p' <<<"$logs" | head -n 1)"
+        [ -z "$done_line" ] || [ -z "$stage2_line" ] || [ -z "$first" ] || break
+        sleep 1
+    done
+    scan="$(sed -n 's/.*gallery: scan done .* after \([0-9]*\) ms.*/\1/p' <<<"$done_line")"
+    analysed="$(sed -n 's/.*scan: stage2 analysed=\([0-9]*\).*/\1/p' <<<"$stage2_line")"
+    known="$(sed -n 's/.*scan: stage2 .* known=\([0-9]*\).*/\1/p' <<<"$stage2_line")"
+    [[ "$first" =~ ^[0-9]+$ && "$scan" =~ ^[0-9]+$ && "$analysed" =~ ^[0-9]+$ && "$known" =~ ^[0-9]+$ ]] \
+        || fail "run $run: incomplete restart log"
+    echo "RESTART first_suggestions_ms=$first scan_ms=$scan analysed=$analysed known=$known"
+    ((first < MAX_FIRST_MS)) || failures+=("run $run restart first suggestions $first ms >= $MAX_FIRST_MS")
+    ((known > 0)) || failures+=("run $run restart knows no photo")
+    ((analysed * 100 <= known)) \
+        || failures+=("run $run restart analysed $analysed, more than 1 % of $known known photos")
+}
 
 failures=()
 for run in $(seq 1 "$RUNS"); do
@@ -111,6 +162,7 @@ for run in $(seq 1 "$RUNS"); do
     fi
     ((vmhwm < MAX_VMHWM_KB)) || failures+=("run $run VmHWM $vmhwm kB >= $MAX_VMHWM_KB")
     [ "$anr" = "no" ] || failures+=("run $run ANR")
+    [ -z "$KEEP" ] || measure_restart "$run"
 done
 
 if [ "${#failures[@]}" -gt 0 ]; then

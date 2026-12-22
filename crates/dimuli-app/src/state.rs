@@ -10,8 +10,10 @@ use collage_core::{
     Vec2, templates_for,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::analysis_cache::{AnalysisEntry, LocationEntry};
 use crate::analysis_store::StoreEvent;
 use crate::gallery::{
     ANALYZE_BATCH, AnalyzeJob, AnalyzeResult, GalleryAccess, GalleryCommand, GalleryState,
@@ -19,8 +21,10 @@ use crate::gallery::{
     SuggestJob, SuggestResult, classify_access,
 };
 use crate::images::{ImageStore, LoadedImage, preview_max_edge, previews_over_budget};
-use crate::platform::{AccessFacts, GalleryBatch};
-use crate::settings::{AppSettings, JPEG_QUALITY_PRESETS, LocationConsent};
+use crate::platform::{AccessFacts, GalleryBatch, MAX_THUMBNAIL_REQUEST};
+use crate::settings::{
+    AppSettings, CONSENT_TEXT_VERSION, JPEG_QUALITY_PRESETS, LocationConsent, StorageConsent,
+};
 use crate::texts;
 use crate::view::{self, BACKGROUND_PRESETS, SwapHighlight};
 
@@ -267,11 +271,23 @@ struct Ingested {
     too_large: usize,
 }
 
+/// Why the permission explainer is open.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExplainPurpose {
+    /// Before asking for a permission or a consent.
+    #[default]
+    Request,
+    /// Access or consent exists already; only storing the results is asked for.
+    Storage,
+}
+
 /// Everything the UI shows.
 pub(crate) struct AppState {
     pub(crate) screen: Screen,
     pub(crate) gallery: GalleryState,
     explain_return: Screen,
+    /// Meaningful only while an explainer is open.
+    pub(crate) explain_purpose: ExplainPurpose,
     pub(crate) collage: Option<Collage>,
     pub(crate) images: ImageStore,
     /// `Some` while a background task runs; the overlay then blocks all input.
@@ -342,6 +358,7 @@ impl AppState {
             screen: Screen::Start,
             gallery: GalleryState::default(),
             explain_return: Screen::Start,
+            explain_purpose: ExplainPurpose::Request,
             collage: None,
             images: ImageStore::default(),
             busy: None,
@@ -1076,7 +1093,35 @@ impl AppState {
         })
     }
 
-    /// Reports a failed deletion of stored results; other store events need no reaction yet.
+    /// The command storing the results, if they may be stored and something changed since the last one.
+    pub(crate) fn save_command(&mut self) -> Option<GalleryCommand> {
+        if !self.stored_rights().analysis || !self.gallery.cache.changed {
+            return None;
+        }
+        self.gallery.cache.changed = false;
+        Some(GalleryCommand::SaveStored)
+    }
+
+    /// Takes over the loaded results, unless the rights or the gallery changed meanwhile.
+    pub(crate) fn install_stored(
+        &mut self,
+        gallery_version: &str,
+        analysis: BTreeMap<u64, AnalysisEntry>,
+        mut locations: BTreeMap<u64, LocationEntry>,
+    ) {
+        let rights = self.stored_rights();
+        if !rights.analysis
+            || self.gallery.cache.gallery_version.as_deref() != Some(gallery_version)
+        {
+            return;
+        }
+        if !rights.locations {
+            locations.clear();
+        }
+        self.gallery.cache.install(analysis, locations);
+    }
+
+    /// Reports a failed deletion of stored results; other store events need no reaction here.
     pub(crate) fn store_event(&mut self, event: &StoreEvent) {
         if matches!(event, StoreEvent::DeleteFailed { .. }) {
             self.show_error(texts::STORE_DELETE_FAILED);
@@ -1088,7 +1133,51 @@ impl AppState {
     pub(crate) fn start_gallery(&mut self, facts: AccessFacts) -> Vec<GalleryCommand> {
         let mut commands = self.apply_gallery_access(facts, true);
         commands.extend(self.stored_deletion());
+        self.offer_renewal();
         commands
+    }
+
+    /// Existing installations answered older texts: shows the current explainer once, without a system
+    /// request. It counts as shown only with its answer, so it returns after a restart without one.
+    fn offer_renewal(&mut self) {
+        let consent = self.settings.gallery;
+        if !consent.suggestions || !self.gallery.access.readable() {
+            return;
+        }
+        if consent.photos_consent_version != CONSENT_TEXT_VERSION {
+            self.open_storage_explainer(Permission::Photos);
+        } else if consent.storage == StorageConsent::Allowed
+            && self.location_allowed()
+            && consent.location_consent_version != CONSENT_TEXT_VERSION
+        {
+            self.open_storage_explainer(Permission::Location);
+        }
+    }
+
+    fn open_storage_explainer(&mut self, permission: Permission) {
+        if self.open_explainer(permission) {
+            self.explain_purpose = ExplainPurpose::Storage;
+        }
+    }
+
+    /// Whether the user declined storing and can see what that means (D-25).
+    pub(crate) fn storage_declined(&self) -> bool {
+        self.settings.gallery.suggestions
+            && self.gallery.access.readable()
+            && self.settings.gallery.storage == StorageConsent::Declined
+    }
+
+    /// "Speicherung erlauben" in the settings (D-28).
+    pub(crate) fn allow_storage(&mut self) {
+        if self.screen == Screen::Settings && self.storage_declined() {
+            self.open_storage_explainer(Permission::Photos);
+        }
+    }
+
+    fn answer_storage(&mut self, storage: StorageConsent) {
+        self.settings.gallery.photos_consent_version = CONSENT_TEXT_VERSION;
+        self.settings.gallery.storage = storage;
+        self.settings_unsaved = true;
     }
 
     fn cancel_pending_suggestion(&mut self) {
@@ -1117,10 +1206,13 @@ impl AppState {
         if access_lost || (had_location && !facts.location) {
             commands.extend(self.stored_deletion());
         }
+        self.offer_renewal();
         commands
     }
 
     fn apply_gallery_access(&mut self, facts: AccessFacts, initial: bool) -> Vec<GalleryCommand> {
+        // Leaving the app cancels thumbnail requests without an answer; ask again.
+        self.gallery.requested_thumbs.clear();
         let previous = self.gallery.access;
         let allowed_before = self.location_allowed();
         let access = classify_access(facts, self.settings.gallery.photos_asked);
@@ -1402,7 +1494,10 @@ impl AppState {
                 break;
             }
             for id in ids {
-                if self.gallery.thumbnail(id).is_none() && self.gallery.requested_thumbs.insert(id)
+                // The platform drops the rest of a longer request; they follow with the next call.
+                if missing.len() < MAX_THUMBNAIL_REQUEST
+                    && self.gallery.thumbnail(id).is_none()
+                    && self.gallery.requested_thumbs.insert(id)
                 {
                     missing.push(id);
                 }
@@ -1475,6 +1570,12 @@ impl AppState {
         let Some(kind) = self.gallery.pending.take() else {
             return Vec::new();
         };
+        let mut commands = self.finish_scan(kind, complete);
+        commands.extend(self.save_command());
+        commands
+    }
+
+    fn finish_scan(&mut self, kind: ScanKind, complete: bool) -> Vec<GalleryCommand> {
         self.gallery.scanning = false;
         self.gallery.progress = None;
         if !complete {
@@ -1518,6 +1619,8 @@ impl AppState {
         self.gallery.scan_token = self.gallery.scan_token.wrapping_add(1);
         self.gallery.resume_seen = false;
         self.gallery.progress = None;
+        // A new pass cancels running thumbnail requests without an answer.
+        self.gallery.requested_thumbs.clear();
         self.gallery.scan_token
     }
 
@@ -1591,6 +1694,7 @@ impl AppState {
             return false;
         }
         self.explain_return = self.screen;
+        self.explain_purpose = ExplainPurpose::Request;
         self.screen = Screen::Explain(permission);
         true
     }
@@ -1599,25 +1703,48 @@ impl AppState {
         let Screen::Explain(permission) = self.screen else {
             return Vec::new();
         };
+        let purpose = self.explain_purpose;
         self.screen = self.explain_return;
+        // An explainer opened for another reason never changes a declined storage.
+        let stores = purpose == ExplainPurpose::Storage
+            || self.settings.gallery.storage != StorageConsent::Declined;
+        let mut commands = Vec::new();
         match permission {
             Permission::Photos => {
-                if !self.settings.gallery.photos_asked {
-                    self.settings.gallery.photos_asked = true;
-                    self.settings_unsaved = true;
+                if stores {
+                    self.answer_storage(StorageConsent::Allowed);
+                    self.gallery.cache.changed = true;
                 }
-                self.gallery.awaiting_photo_answer = true;
-                if self.gallery.access == GalleryAccess::DeniedPermanently {
-                    vec![GalleryCommand::OpenAppSettings]
+                if purpose == ExplainPurpose::Storage {
+                    self.offer_renewal();
                 } else {
-                    vec![GalleryCommand::RequestPhotos]
+                    if !self.settings.gallery.photos_asked {
+                        self.settings.gallery.photos_asked = true;
+                        self.settings_unsaved = true;
+                    }
+                    self.gallery.awaiting_photo_answer = true;
+                    commands.push(if self.gallery.access == GalleryAccess::DeniedPermanently {
+                        GalleryCommand::OpenAppSettings
+                    } else {
+                        GalleryCommand::RequestPhotos
+                    });
                 }
             }
             Permission::Location => {
                 self.set_location_consent(LocationConsent::Granted);
-                vec![GalleryCommand::RequestLocation]
+                // Set only when the text shown said that locations are stored.
+                if stores {
+                    self.settings.gallery.location_consent_version = CONSENT_TEXT_VERSION;
+                    self.settings_unsaved = true;
+                    self.gallery.cache.changed = true;
+                }
+                if purpose == ExplainPurpose::Request {
+                    commands.push(GalleryCommand::RequestLocation);
+                }
             }
         }
+        commands.extend(self.save_command());
+        commands
     }
 
     pub(crate) fn explainer_dismiss(&mut self) -> Vec<GalleryCommand> {
@@ -1625,12 +1752,15 @@ impl AppState {
             return Vec::new();
         };
         self.screen = self.explain_return;
-        if permission != Permission::Location {
-            return Vec::new();
+        match permission {
+            Permission::Photos if self.explain_purpose == ExplainPurpose::Storage => {
+                self.answer_storage(StorageConsent::Declined);
+                self.stored_deletion().into_iter().collect()
+            }
+            Permission::Photos => Vec::new(),
+            // "Nein danke" means the same as the switch, also for a consent given to the old text.
+            Permission::Location => self.set_location_enabled(false),
         }
-        self.set_location_consent(LocationConsent::Declined);
-        self.drop_gallery_locations();
-        self.stored_deletion().into_iter().collect()
     }
 
     /// Takes the commands of the last back step.
@@ -1655,7 +1785,9 @@ impl AppState {
             return commands;
         }
         if self.gallery.access.readable() {
-            return self.start_gallery_scan();
+            let commands = self.start_gallery_scan();
+            self.offer_renewal();
+            return commands;
         }
         Vec::new()
     }
@@ -2623,11 +2755,21 @@ fn load_notice(unreadable: usize, too_large: usize, truncated: bool) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::{BatchKind, GalleryBatch, PhotoRecord};
     use collage_core::collage::MAX_SPACING;
+    use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo};
     use slint::{Rgba8Pixel, SharedPixelBuffer};
+    use std::collections::BTreeSet;
+
+    /// An installation that answered the current photo explainer, so no renewal opens.
+    fn answered_state() -> AppState {
+        let mut state = AppState::new();
+        state.settings.gallery.photos_consent_version = CONSENT_TEXT_VERSION;
+        state
+    }
 
     fn incremental_state(location: bool) -> AppState {
-        let mut state = AppState::new();
+        let mut state = answered_state();
         if location {
             state.settings.gallery.location = LocationConsent::Granted;
         }
@@ -2803,7 +2945,7 @@ mod tests {
     }
 
     fn analyze_state(photos: u64, with_thumbnail: impl Fn(u64) -> bool) -> AppState {
-        let mut state = AppState::new();
+        let mut state = answered_state();
         state.start_gallery(readable_gallery(false));
         for id in 1..=photos {
             state.gallery.photos.insert(id, analyze_photo(id));
@@ -3015,7 +3157,7 @@ mod tests {
 
     #[test]
     fn gallery_access_granted_starts_one_scan() {
-        let mut s = AppState::new();
+        let mut s = answered_state();
         assert_eq!(
             s.start_gallery(readable_gallery(false)),
             [
@@ -3037,7 +3179,7 @@ mod tests {
             (LocationConsent::Declined, true, false),
             (LocationConsent::Unasked, true, false),
         ] {
-            let mut s = AppState::new();
+            let mut s = answered_state();
             s.settings.gallery.location = consent;
             assert_eq!(
                 s.start_gallery(readable_gallery(location)),
@@ -3084,7 +3226,7 @@ mod tests {
 
     #[test]
     fn superseded_scan_done_does_not_end_the_replacing_scan() {
-        let mut s = AppState::new();
+        let mut s = answered_state();
         s.settings.gallery.location = LocationConsent::Granted;
         assert_eq!(
             s.start_gallery(readable_gallery(true)),
@@ -3288,7 +3430,7 @@ mod tests {
 
     #[test]
     fn gallery_partial_rescans_when_idle() {
-        let mut s = AppState::new();
+        let mut s = answered_state();
         let partial = AccessFacts {
             selected: true,
             ..AccessFacts::default()
@@ -3389,7 +3531,7 @@ mod tests {
         suggestions: Vec<collage_core::suggest::Suggestion>,
         start: Vec<usize>,
     ) -> AppState {
-        let mut state = AppState::new();
+        let mut state = answered_state();
         state.start_gallery(readable_gallery(false));
         state.gallery.start_cards = start
             .iter()
@@ -3668,6 +3810,7 @@ mod tests {
     fn gallery_open_suggestion_with_retained_collage_asks_first() {
         let retained = || {
             let mut s = retained_editor();
+            s.settings.gallery.photos_consent_version = CONSENT_TEXT_VERSION;
             s.request_back();
             s.start_gallery(readable_gallery(false));
             s.gallery.suggestions = vec![suggestion(Criterion::Event, &[7, 8], 1)];
@@ -3927,10 +4070,10 @@ mod tests {
 
     #[test]
     fn gallery_location_explainer_is_only_automatic_after_photo_request() {
-        let mut s = AppState::new();
+        let mut s = answered_state();
         s.start_gallery(readable_gallery(false));
         assert_eq!(s.screen, Screen::Start);
-        let mut s = AppState::new();
+        let mut s = answered_state();
         s.open_explainer(Permission::Photos);
         s.explainer_continue();
         s.gallery_access_changed(readable_gallery(false));
@@ -3953,7 +4096,7 @@ mod tests {
 
     #[test]
     fn gallery_declined_location_is_not_read_after_scan() {
-        let mut s = AppState::new();
+        let mut s = answered_state();
         s.open_explainer(Permission::Location);
         s.explainer_dismiss();
         assert_eq!(s.settings.gallery.location, LocationConsent::Declined);
@@ -7383,5 +7526,367 @@ mod tests {
             assert_eq!(same.path, source.path);
         }
         assert_eq!(after.len(), 11);
+    }
+
+    /// An installation that consented to the old texts and has full access.
+    fn old_installation(location: LocationConsent) -> AppState {
+        let mut state = AppState::new();
+        state.settings.gallery.photos_asked = true;
+        state.settings.gallery.location = location;
+        state
+    }
+
+    fn saves(commands: &[GalleryCommand]) -> bool {
+        commands.contains(&GalleryCommand::SaveStored)
+    }
+
+    /// Starts the app and reports one fully analysed photo, like a scan would.
+    fn scan_one(state: &mut AppState, location: bool) -> Vec<GalleryCommand> {
+        let mut commands = state.start_gallery(readable_gallery(location));
+        state.sync_gallery_version(Some("gallery-1".to_owned()));
+        for kind in [BatchKind::Base, BatchKind::Extra] {
+            state.gallery_batch(GalleryBatch {
+                kind,
+                photos: vec![PhotoRecord {
+                    id: 1,
+                    change_stamp: Some(1),
+                    taken_utc_ms: Some(100),
+                    size: Some((640, 480)),
+                    analysed: true,
+                    faces: Some(FaceInfo {
+                        count: 1,
+                        largest_area: 0.1,
+                    }),
+                    scene: Some(SceneInfo { nature: 0.5 }),
+                    location_read: location,
+                    gps: location.then_some(GeoPoint {
+                        lat: 46.0,
+                        lon: 8.0,
+                    }),
+                    ..PhotoRecord::default()
+                }],
+            });
+        }
+        commands.extend(state.gallery_scan_done(state.gallery.scan_token, true));
+        commands
+    }
+
+    #[test]
+    fn consent_existing_installation_sees_the_photo_explainer_once() {
+        let mut state = old_installation(LocationConsent::Unasked);
+        let commands = state.start_gallery(readable_gallery(false));
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c, GalleryCommand::Scan { .. }))
+        );
+        assert!(!commands.contains(&GalleryCommand::RequestPhotos));
+        assert_eq!(state.screen, Screen::Explain(Permission::Photos));
+        assert_eq!(state.explain_purpose, ExplainPurpose::Storage);
+        state.explainer_continue();
+        state.gallery_access_changed(readable_gallery(false));
+        assert_eq!(state.screen, Screen::Start);
+    }
+
+    #[test]
+    fn consent_nothing_is_stored_before_the_answer() {
+        let mut state = old_installation(LocationConsent::Granted);
+        let commands = scan_one(&mut state, true);
+        assert!(!saves(&commands));
+        assert!(state.save_command().is_none());
+    }
+
+    #[test]
+    fn consent_continue_without_a_system_dialog() {
+        let mut state = old_installation(LocationConsent::Unasked);
+        scan_one(&mut state, false);
+        let commands = state.explainer_continue();
+        assert_eq!(commands, [GalleryCommand::SaveStored]);
+        assert_eq!(state.settings.gallery.storage, StorageConsent::Allowed);
+        assert!(state.take_unsaved_settings());
+    }
+
+    #[test]
+    fn consent_decline_keeps_suggestions_and_stores_nothing() {
+        for by_back in [false, true] {
+            let mut state = old_installation(LocationConsent::Granted);
+            scan_one(&mut state, true);
+            let commands = if by_back {
+                state.request_back();
+                state.take_back_commands()
+            } else {
+                state.explainer_dismiss()
+            };
+            assert!(!saves(&commands), "by back: {by_back}");
+            assert_eq!(state.screen, Screen::Start);
+            assert!(state.settings.gallery.suggestions);
+            assert_eq!(state.settings.gallery.storage, StorageConsent::Declined);
+            assert_eq!(state.settings.gallery.location, LocationConsent::Granted);
+            assert_eq!(state.settings.gallery.location_consent_version, 0);
+            state.set_suggestions_enabled(false);
+            state.set_suggestions_enabled(true);
+            let commands = scan_one(&mut state, true);
+            assert!(!saves(&commands));
+            assert_eq!(state.screen, Screen::Start);
+        }
+    }
+
+    #[test]
+    fn consent_new_installation_asks_the_system_after_continue() {
+        let mut state = AppState::new();
+        assert!(state.open_explainer(Permission::Photos));
+        assert_eq!(state.explainer_continue(), [GalleryCommand::RequestPhotos]);
+        assert_eq!(state.settings.gallery.storage, StorageConsent::Allowed);
+        state.gallery_access_changed(readable_gallery(true));
+        assert_eq!(state.screen, Screen::Explain(Permission::Location));
+        assert_eq!(state.explain_purpose, ExplainPurpose::Request);
+        let commands = state.explainer_continue();
+        assert!(commands.contains(&GalleryCommand::RequestLocation));
+        assert_eq!(
+            state.settings.gallery.location_consent_version,
+            CONSENT_TEXT_VERSION
+        );
+        assert_eq!(state.screen, Screen::Start);
+    }
+
+    #[test]
+    fn consent_change_selection_does_not_change_a_declined_storage() {
+        let mut state = old_installation(LocationConsent::Declined);
+        state.start_gallery(readable_gallery(false));
+        state.explainer_dismiss();
+        assert!(state.open_explainer(Permission::Photos));
+        state.explainer_continue();
+        assert_eq!(state.settings.gallery.storage, StorageConsent::Declined);
+        // The location text then says that nothing is stored, so it is no consent to storing.
+        state.settings.gallery.location = LocationConsent::Unasked;
+        assert!(state.open_explainer(Permission::Location));
+        state.explainer_continue();
+        assert_eq!(state.settings.gallery.location_consent_version, 0);
+        assert_eq!(state.settings.gallery.storage, StorageConsent::Declined);
+    }
+
+    #[test]
+    fn consent_location_explainer_follows_only_after_storage_is_allowed() {
+        let mut allowed = old_installation(LocationConsent::Granted);
+        allowed.start_gallery(readable_gallery(true));
+        allowed.explainer_continue();
+        assert_eq!(allowed.screen, Screen::Explain(Permission::Location));
+        assert_eq!(allowed.explain_purpose, ExplainPurpose::Storage);
+
+        // Without an answer it comes back with the next start.
+        let mut restarted = AppState::new();
+        restarted.settings = allowed.settings;
+        restarted.start_gallery(readable_gallery(true));
+        assert_eq!(restarted.screen, Screen::Explain(Permission::Location));
+        assert!(
+            !restarted
+                .explainer_continue()
+                .contains(&GalleryCommand::RequestLocation)
+        );
+
+        let mut declined = old_installation(LocationConsent::Granted);
+        declined.start_gallery(readable_gallery(true));
+        declined.explainer_dismiss();
+        assert_eq!(declined.screen, Screen::Start);
+    }
+
+    #[test]
+    fn consent_location_refusal_on_the_new_text_ends_location_use() {
+        for by_back in [false, true] {
+            let mut state = old_installation(LocationConsent::Granted);
+            state.start_gallery(readable_gallery(true));
+            state.sync_gallery_version(Some("gallery-1".to_owned()));
+            state.gallery_batch(GalleryBatch {
+                kind: BatchKind::Base,
+                photos: vec![PhotoRecord {
+                    id: 1,
+                    change_stamp: Some(1),
+                    taken_utc_ms: Some(100),
+                    size: Some((640, 480)),
+                    gps: Some(GeoPoint {
+                        lat: 46.0,
+                        lon: 8.0,
+                    }),
+                    location_read: true,
+                    ..PhotoRecord::default()
+                }],
+            });
+            state.explainer_continue();
+            let commands = if by_back {
+                state.request_back();
+                state.take_back_commands()
+            } else {
+                state.explainer_dismiss()
+            };
+            assert_eq!(state.settings.gallery.location, LocationConsent::Declined);
+            assert_eq!(state.settings.gallery.storage, StorageConsent::Allowed);
+            assert!(state.gallery.photos.values().all(|p| p.gps.is_none()));
+            assert!(matches!(
+                commands.as_slice(),
+                [
+                    GalleryCommand::Scan {
+                        with_location: false,
+                        ..
+                    },
+                    GalleryCommand::DeleteStored {
+                        analysis: false,
+                        locations: true
+                    }
+                ]
+            ));
+            state.gallery_batch(GalleryBatch {
+                kind: BatchKind::Extra,
+                photos: vec![PhotoRecord {
+                    id: 1,
+                    location_read: true,
+                    gps: Some(GeoPoint {
+                        lat: 46.0,
+                        lon: 8.0,
+                    }),
+                    ..PhotoRecord::default()
+                }],
+            });
+            assert!(state.gallery.photos.values().all(|p| p.gps.is_none()));
+            state.set_location_enabled(true);
+            assert_eq!(state.screen, Screen::Explain(Permission::Location));
+            state.explainer_continue();
+            assert!(state.location_allowed());
+        }
+    }
+
+    #[test]
+    fn consent_allow_storage_from_the_settings_returns_there() {
+        let mut state = old_installation(LocationConsent::Granted);
+        scan_one(&mut state, true);
+        state.explainer_dismiss();
+        state.allow_storage();
+        assert_eq!(state.screen, Screen::Start, "only from the settings");
+        assert!(state.open_settings());
+        state.allow_storage();
+        assert_eq!(state.screen, Screen::Explain(Permission::Photos));
+        assert_eq!(state.explain_purpose, ExplainPurpose::Storage);
+        assert!(saves(&state.explainer_continue()));
+        assert_eq!(state.screen, Screen::Explain(Permission::Location));
+        state.explainer_continue();
+        assert_eq!(state.screen, Screen::Settings);
+        assert!(state.stored_rights().locations);
+    }
+
+    #[test]
+    fn consent_loaded_results_make_photos_known() {
+        let mut first = answered_state();
+        first.settings.gallery.storage = StorageConsent::Allowed;
+        scan_one(&mut first, false);
+        first.gallery.cache.store_colors(1, None);
+        let (analysis, locations) = first.gallery.cache.complete_results();
+
+        let mut second = answered_state();
+        second.settings.gallery.storage = StorageConsent::Allowed;
+        second.start_gallery(readable_gallery(false));
+        second.sync_gallery_version(Some("gallery-1".to_owned()));
+        second.install_stored("gallery-1", analysis.clone(), locations.clone());
+        assert_eq!(second.known_photos(false).len(), 1);
+        assert!(second.save_command().is_none(), "nothing changed");
+
+        let mut other_version = answered_state();
+        other_version.settings = second.settings;
+        other_version.start_gallery(readable_gallery(false));
+        other_version.sync_gallery_version(Some("gallery-2".to_owned()));
+        other_version.install_stored("gallery-1", analysis, locations);
+        assert!(other_version.known_photos(false).is_empty());
+    }
+
+    #[test]
+    fn consent_late_load_after_switch_off_is_dropped() {
+        let mut first = answered_state();
+        first.settings.gallery.storage = StorageConsent::Allowed;
+        scan_one(&mut first, false);
+        let (analysis, locations) = first.gallery.cache.complete_results();
+        first.set_suggestions_enabled(false);
+        first.install_stored("gallery-1", analysis, locations);
+        assert!(first.gallery.cache.entries.is_empty());
+    }
+
+    #[test]
+    fn consent_only_completely_analysed_photos_are_stored() {
+        let mut state = answered_state();
+        state.settings.gallery.storage = StorageConsent::Allowed;
+        scan_one(&mut state, false);
+        if let Some(entry) = state.gallery.cache.entries.get_mut(&1) {
+            entry.scene = None;
+        }
+        assert!(state.gallery.cache.complete_results().0.is_empty());
+    }
+
+    /// The ids of the next thumbnail request, empty if there is none.
+    fn requested(state: &mut AppState) -> Vec<u64> {
+        state
+            .begin_preview()
+            .1
+            .into_iter()
+            .flat_map(|command| match command {
+                GalleryCommand::PrepareThumbnails { ids } => ids,
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn preview_requests_are_capped_and_eventually_cover_every_missing_thumbnail() {
+        let suggestions: Vec<_> = (0..30_u64)
+            .map(|n| {
+                let ids: Vec<u64> = (n * 5 + 1..=n * 5 + 5).collect();
+                suggestion(Criterion::Event, &ids, 1)
+            })
+            .collect();
+        let mut state = suggestion_state(suggestions, vec![]);
+        state.screen = Screen::CatalogCriterion(Criterion::Event);
+        let mut all = BTreeSet::new();
+        for _ in 0..10 {
+            let ids = requested(&mut state);
+            assert!(ids.len() <= 64, "{} ids in one command", ids.len());
+            all.extend(ids);
+        }
+        assert_eq!(all, (1..=150).collect());
+        // Failed thumbnails never arrive; they are not asked for again and again.
+        assert!(requested(&mut state).is_empty());
+    }
+
+    #[test]
+    fn preview_request_is_repeated_after_a_new_scan() {
+        let mut state = suggestion_state(vec![suggestion(Criterion::Event, &[1, 2], 1)], vec![0]);
+        assert_eq!(requested(&mut state), [1, 2]);
+        assert!(requested(&mut state).is_empty());
+        state.start_gallery_scan();
+        assert_eq!(requested(&mut state), [1, 2]);
+    }
+
+    #[test]
+    fn preview_request_is_repeated_after_resume_without_a_scan() {
+        let mut state = suggestion_state(vec![suggestion(Criterion::Event, &[1, 2], 1)], vec![0]);
+        let token = state.gallery.scan_token;
+        state.gallery.seen.extend([1, 2]);
+        state.gallery_scan_done(token, true);
+        assert_eq!(requested(&mut state), [1, 2]);
+        let commands = state.gallery_access_changed(readable_gallery(false));
+        assert!(commands.is_empty(), "no scan needed: {commands:?}");
+        assert_eq!(requested(&mut state), [1, 2]);
+    }
+
+    #[test]
+    fn consent_texts_match_the_decision() {
+        let texts = include_str!("../ui/texts.slint");
+        for text in [
+            "Aufnahmedatum, Bildgröße, Favoriten-Markierung, Album, Kameraangabe und kleine Vorschaubilder für Farben, Motive und Gesichter (nur Anzahl und Größe, keine Personenerkennung).",
+            "Was gespeichert wird",
+            "Die Ergebnisse dieser Analyse, damit Vorschläge beim nächsten Start schneller da sind. Sie liegen nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen \u{201e}Vorschläge anzeigen\u{201c} aus.",
+            "Deine Fotos und die Ergebnisse verlassen das Gerät nie. dimuli hat keinen Internetzugriff.",
+            "Die Aufnahmeorte deiner Fotos, nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen \u{201e}Ortsdaten nutzen\u{201c} aus.",
+            "Orte verlassen das Gerät nie. Deshalb zeigt dimuli auch keine Ortsnamen an.",
+            "Ausschalten löscht die gespeicherten Daten sofort. Deine Fotos bleiben erhalten.",
+            "Ohne Speicherung funktionieren die Vorschläge weiter. dimuli analysiert deine Fotos dann aber bei jedem Start neu. Das dauert länger und braucht mehr Akku.",
+        ] {
+            assert!(texts.contains(&format!("@tr(\"{text}\")")), "{text}");
+        }
     }
 }
