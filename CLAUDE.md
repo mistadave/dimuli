@@ -27,7 +27,9 @@ und einhalten; die Checkliste am Ende vor jedem Abschluss abarbeiten.
 ```text
 crates/collage-core/   # Logik ohne UI-/Android-Abhängigkeit: Vorlagen, Geometrie, Decode, Export (host-testbar)
 crates/dimuli-app/     # Slint-UI (`ui/*.slint`), Zustand, Controller, Plattform-Schicht (`src/platform/`);
+                       # Bilderkennung (`src/recognition/`, Modelle in `models/`);
                        # lib `dimuli` (cdylib für Android) + bin (Desktop)
+tools/recognition-bench/   # Vergleichsprogramm für Modelle, eigenes Cargo-Projekt, nicht Teil der App
 android/               # Gradle-Projekt: Manifest, Kotlin `MainActivity`/`ShareProvider`,
                        # `scripts/` (check-apk.sh, smoke.sh)
 docs/                  # PLAN.md, ARCHITECTURE.md, CODING_GUIDELINES.md
@@ -45,17 +47,20 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 scripts/update-licenses.sh          # Lizenzliste (crates/dimuli-app/licenses/rust-crates.txt) neu erzeugen; braucht cargo-about
 scripts/update-licenses.sh --check  # schlägt fehl, wenn die eingecheckte Lizenzliste veraltet ist
+scripts/check-models.sh             # Modelle der Bilderkennung gegen Manifest und Prüfsummen prüfen
+cargo test --release --manifest-path tools/recognition-bench/Cargo.toml   # Vergleichsprogramm der Bilderkennung (eigenes Cargo-Projekt)
 
 # Android-Lint bei Änderungen an Android-Code; `-A ...`: Fehlalarm bei `thread_local!` in controller.rs
 ANDROID_JAR=$ANDROID_HOME/platforms/android-37.0/android.jar cargo ndk -t x86_64 --platform 33 clippy -p dimuli-app --lib -- -D warnings -A clippy::missing_const_for_thread_local
 
 emulator -avd dimuli_api36                  # Emulator im eigenen Terminal; Seriennummer emulator-5554
 android/gradlew -p android assembleDebug    # Debug-APK für arm64-v8a und x86_64; buildRust ruft cargo ndk
-android/scripts/check-apk.sh                # 16-KB-Alignment, genau die drei Medien-Berechtigungen, SDK-Stufen; braucht beide ABIs
+android/scripts/check-apk.sh                # 16-KB-Alignment, genau die drei Medien-Berechtigungen, SDK-Stufen, Modelle, APK-Grösse; braucht beide ABIs (anderes APK als Argument)
 android/gradlew -p android assembleDebug -PrustAbis=x86_64   # schneller: nur Emulator-ABI (Gerät: arm64-v8a)
 android/scripts/smoke.sh -s emulator-5554   # installieren, starten, Start-Log prüfen, Zurück schließt die App
 android/scripts/push-test-gallery.sh -s emulator-5554 <ordner>   # Testgalerie in den Emulator laden (nie aufs Telefon)
-android/scripts/measure-gallery.sh -s emulator-5554   # Zeiten und Speicher des Galerie-Scans messen; löscht die App-Daten
+android/scripts/make-recognition-gallery.sh --out <ordner>   # Testgalerie mit echten Beispielbildern für die Bilderkennung
+android/scripts/measure-gallery.sh -s emulator-5554   # Zeiten und Speicher des Galerie-Scans messen; löscht die App-Daten; -k misst auch den Neustart
 adb -s emulator-5554 install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb -s emulator-5554 shell am start -n ch.staeheli.dimuli/.MainActivity
 adb -s emulator-5554 logcat -s dimuli       # App-Logs
