@@ -142,7 +142,8 @@ Die Version folgt den Meilensteinen und dem, was umgesetzt wurde (Besitzer, 18.1
 - `versionCode` steigt bei jeder neuen Version um 1.
 
 Vorgesehen: 0.2.0 nach Meilenstein 14, 0.3.0 nach 15, 0.4.0 nach 16, 1.0.0 für den Play Store. Die Version steht in `Cargo.toml`
-(Info-Bildschirm) und in `android/app/build.gradle.kts` (`versionName`, `versionCode`); beide werden zusammen geändert.
+(Info-Bildschirm) und in `android/app/build.gradle.kts` (`versionName`, `versionCode`); beide werden zusammen geändert. 0.3.0 wurde am 22.12.2026 auf Wunsch des Besitzers vor der Abnahme von Meilenstein 15
+gesetzt, um das Update der App zu prüfen.
 
 ## Wichtige Abhängigkeiten
 `slint` (+ `slint-build`), `image`, `tiny-skia`, `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.
