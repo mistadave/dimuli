@@ -112,6 +112,9 @@ export global Backend {
     // The two gallery switches of the settings screen.
     in property <bool> suggestions-enabled;
     in property <bool> location-enabled;
+    // Settings: "analyse again" is offered, and no scan runs so it can be tapped.
+    in property <bool> reanalyse-visible;
+    in property <bool> reanalyse-enabled;
 
     // --- actions to Rust ---
     callback pick-images();
@@ -223,4 +226,5 @@ export global Backend {
     callback suggestions-toggled(bool);
     callback location-toggled(bool);
     callback open-permissions();
+    callback reanalyse();
 }

@@ -1859,6 +1859,37 @@ impl AppState {
         commands
     }
 
+    /// Whether the settings offer to analyse all photos again: suggestions are on, the photo explainer
+    /// was answered and the photos are readable.
+    pub(crate) fn can_reanalyse(&self) -> bool {
+        self.settings.gallery.suggestions
+            && self.settings.gallery.photos_consent_version == CONSENT_TEXT_VERSION
+            && self.gallery.access.readable()
+    }
+
+    /// "Fotos neu analysieren": drops every result, in memory and stored, and scans from scratch. Ignored
+    /// while a scan runs, so repeated taps do nothing. Settings and consents stay as they are.
+    pub(crate) fn reanalyse_photos(&mut self) -> Vec<GalleryCommand> {
+        if self.screen != Screen::Settings
+            || !self.gallery_can_navigate()
+            || !self.can_reanalyse()
+            || self.gallery.scanning
+        {
+            return Vec::new();
+        }
+        self.clear_gallery();
+        // The deletion also covers results that may not be stored (any more).
+        let mut commands = vec![
+            GalleryCommand::CancelScan,
+            GalleryCommand::DeleteStored {
+                analysis: true,
+                locations: true,
+            },
+        ];
+        commands.extend(self.start_gallery_scan());
+        commands
+    }
+
     fn set_location_consent(&mut self, consent: LocationConsent) {
         if self.settings.gallery.location != consent {
             self.settings.gallery.location = consent;

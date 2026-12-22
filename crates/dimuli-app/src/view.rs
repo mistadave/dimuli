@@ -386,10 +386,14 @@ pub(crate) struct Snapshot {
     suggestions_visible: bool,
     /// The gallery is scanned or analysed right now.
     suggestions_scanning: bool,
-    /// Progress line of the running scan on the start screen and in the catalogue, else empty.
+    /// Progress line of the running scan where suggestions are listed and in the settings, else empty.
     scan_status: String,
     /// Share of the running scan that is done, 0 to 1.
     scan_progress: f32,
+    /// The settings offer "analyse again".
+    reanalyse_visible: bool,
+    /// No scan runs, so "analyse again" can be tapped.
+    reanalyse_enabled: bool,
     /// Only selected photos are readable.
     suggestions_partial: bool,
     /// The start picks as cards; filled only while the start screen shows the section.
@@ -750,7 +754,10 @@ impl Models {
         } else {
             Vec::new()
         };
+        let reanalyse_visible =
+            state.screen == crate::state::Screen::Settings && state.can_reanalyse();
         let shows_scan_status = suggestions_visible
+            || reanalyse_visible
             || (matches!(
                 state.screen,
                 crate::state::Screen::Catalog | crate::state::Screen::CatalogCriterion(_)
@@ -831,6 +838,8 @@ impl Models {
             suggestions_scanning: gallery_working(gallery),
             scan_status,
             scan_progress,
+            reanalyse_visible,
+            reanalyse_enabled: !gallery.scanning,
             suggestions_partial: gallery.access == GalleryAccess::Partial,
             start_suggestions,
             explain: explainer_flags(state.screen, gallery.access, gallery.facts),
@@ -968,6 +977,8 @@ impl Models {
         backend.set_suggestions_scanning(snapshot.suggestions_scanning);
         backend.set_scan_status(snapshot.scan_status.into());
         backend.set_scan_progress(snapshot.scan_progress);
+        backend.set_reanalyse_visible(snapshot.reanalyse_visible);
+        backend.set_reanalyse_enabled(snapshot.reanalyse_enabled);
         backend.set_suggestions_partial(snapshot.suggestions_partial);
         backend.set_explain_location(snapshot.explain.0);
         backend.set_explain_rationale(snapshot.explain.1);
@@ -1876,6 +1887,30 @@ mod tests {
         state.screen = crate::state::Screen::Start;
         state.settings.gallery.suggestions = false;
         assert_eq!(models.snapshot(&state).scan_status, "");
+    }
+
+    #[test]
+    fn view_reanalyse_needs_consent_and_access_and_locks_while_scanning() {
+        let models = Models::new();
+        let mut state = gallery_with_start_picks(GalleryAccess::Granted);
+        state.screen = crate::state::Screen::Settings;
+        assert!(!models.snapshot(&state).reanalyse_visible);
+        state.settings.gallery.photos_consent_version = crate::settings::CONSENT_TEXT_VERSION;
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.reanalyse_visible && snapshot.reanalyse_enabled);
+        state.gallery.scanning = true;
+        state.gallery.progress = Some((1, 4));
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.reanalyse_visible && !snapshot.reanalyse_enabled);
+        assert_eq!(snapshot.scan_status, "Fotos werden analysiert … 1 von 4");
+        state.gallery.access = GalleryAccess::Partial;
+        assert!(models.snapshot(&state).reanalyse_visible);
+        state.gallery.access = GalleryAccess::Denied;
+        let snapshot = models.snapshot(&state);
+        assert!(!snapshot.reanalyse_visible && snapshot.scan_status.is_empty());
+        state.gallery.access = GalleryAccess::Granted;
+        state.settings.gallery.suggestions = false;
+        assert!(!models.snapshot(&state).reanalyse_visible);
     }
 
     #[test]

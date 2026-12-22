@@ -525,6 +525,9 @@ Zwei Dateien im App-Verzeichnis (`Platform::data_dir`), feste Satzlängen, alle 
   Ladeaufträge, sodass nichts Gelöschtes zurückkommt.
 - **Löschregeln:** „Vorschläge anzeigen“ aus oder Fotozugriff entzogen → beide Dateien; „Ortsdaten nutzen“ aus, abgelehnt oder
   Ortsrecht entzogen → `locations.bin`; Deinstallation entfernt alles.
+  „Fotos neu analysieren“ (Einstellungen; nur mit Vorschlägen, beantworteter Erklärung und lesbarem Zugriff, gesperrt
+  während eines Scans) löscht beide Dateien und alle Ergebnisse im Speicher (`reanalyse_photos`: `CancelScan`,
+  `DeleteStored`, neuer `Scan` ohne bekannte Fotos); Zustimmungen und Einstellungen bleiben.
 - **Teilzugriff** (Android 14+, „Nur ausgewählte Fotos“): Die Dateien bleiben, ein Wechsel dorthin löscht sie nicht. Nach dem
   nächsten vollständigen Scan enthalten sie nur noch die ausgewählten Fotos; Ergebnisse und Orte abgewählter Fotos werden
   entfernt.

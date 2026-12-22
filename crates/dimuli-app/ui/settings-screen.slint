@@ -8,6 +8,7 @@ import { SliderRow } from "slider-row.slint";
 import { ChoiceRow } from "choice-row.slint";
 import { SwatchRow } from "swatch-row.slint";
 import { Separator } from "separator.slint";
+import { ScanStatus } from "scan-status.slint";
 import { ValueSlider } from "value-slider.slint";
 
 component Heading inherits Text {
@@ -215,6 +216,30 @@ export component SettingsScreen inherits Rectangle {
                 Label {
                     text: Texts.settings-delete-note;
                     wrap: word-wrap;
+                }
+                if Backend.reanalyse-visible: VerticalLayout {
+                    spacing: Theme.spacing-xs;
+                    AppButton {
+                        text: Texts.reanalyse;
+                        enabled: Backend.reanalyse-enabled;
+                        accessible-role: button;
+                        accessible-label: Texts.reanalyse;
+                        accessible-description: Texts.reanalyse-hint;
+                        accessible-enabled: self.enabled;
+                        accessible-action-default => {
+                            if (self.enabled) {
+                                Backend.reanalyse();
+                            }
+                        }
+                        clicked => {
+                            Backend.reanalyse();
+                        }
+                    }
+                    Label {
+                        text: Texts.reanalyse-hint;
+                        wrap: word-wrap;
+                    }
+                    ScanStatus { }
                 }
                 if Backend.storage-declined: VerticalLayout {
                     spacing: Theme.spacing-s;
