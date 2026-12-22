@@ -9,8 +9,8 @@ use super::super::tests::{
 use super::super::{AppState, BackOutcome, Busy, Screen};
 use super::PreviewOrigin;
 use crate::gallery::GalleryCommand;
-use crate::large_preview::{LargeCommand, run_large};
-use crate::platform::{AccessFacts, LargePixels};
+use crate::large_preview::{LargeCommand, LargeStep, run_large};
+use crate::platform::{AccessFacts, BatchKind, GalleryBatch, LargePixels, PhotoRecord};
 use crate::settings::CONSENT_TEXT_VERSION;
 
 fn cards() -> Vec<Suggestion> {
@@ -70,11 +70,14 @@ fn load_of(commands: &[LargeCommand]) -> Option<(u64, Vec<u64>)> {
 /// Answers the load with every photo and composes it.
 fn complete(state: &mut AppState, commands: &[LargeCommand]) -> Vec<u64> {
     let (token, ids) = load_of(commands).unwrap();
-    let mut job = None;
+    let mut step = LargeStep::Wait;
     for id in &ids {
-        job = state.large_image(token, *id, Some(pixels()));
+        step = state.large_image(token, *id, Some(pixels()));
     }
-    state.finish_large(run_large(job.unwrap()));
+    let LargeStep::Compose(job) = step else {
+        panic!("the load is not complete");
+    };
+    state.finish_large(run_large(job));
     ids
 }
 
@@ -389,8 +392,14 @@ fn paging_away_replaces_the_load_and_drops_its_late_answers() {
     let (new, ids) = load_of(&state.plan_large()).unwrap();
     assert_eq!(ids, [5, 6]);
     assert_ne!(old, new);
-    assert!(state.large_image(old, 3, Some(pixels())).is_none());
-    assert!(state.large_image(new, 3, Some(pixels())).is_none());
+    assert!(matches!(
+        state.large_image(old, 3, Some(pixels())),
+        LargeStep::Wait
+    ));
+    assert!(matches!(
+        state.large_image(new, 3, Some(pixels())),
+        LargeStep::Wait
+    ));
 }
 
 #[test]
@@ -409,7 +418,10 @@ fn leaving_cancels_the_load_and_frees_the_images() {
 fn an_unreadable_photo_is_not_retried_and_the_next_one_follows() {
     let mut state = viewing();
     let (token, _) = load_of(&state.plan_large()).unwrap();
-    assert!(state.large_image(token, 3, None).is_none());
+    assert!(matches!(
+        state.large_image(token, 3, None),
+        LargeStep::Abort
+    ));
     let (_, ids) = load_of(&state.plan_large()).unwrap();
     assert_eq!(ids, [5, 6]);
 }
@@ -434,4 +446,151 @@ fn small_previews_of_the_shown_neighbourhood_come_first() {
     assert_eq!(job.ids, [5, 6]);
     state.finish_preview(preview_ok(&state, &[5, 6]));
     assert_eq!(state.begin_preview().0.map(|job| job.ids), Some(vec![3, 4]));
+}
+
+fn partial() -> AccessFacts {
+    AccessFacts {
+        selected: true,
+        ..AccessFacts::default()
+    }
+}
+
+fn base_batch(ids: &[u64]) -> GalleryBatch {
+    GalleryBatch {
+        kind: BatchKind::Base,
+        photos: ids
+            .iter()
+            .map(|id| PhotoRecord {
+                id: *id,
+                change_stamp: Some(1),
+                taken_utc_ms: Some(100),
+                size: Some((640, 480)),
+                ..PhotoRecord::default()
+            })
+            .collect(),
+    }
+}
+
+/// Like [`viewing`], with only selected photos readable and the scan of them finished.
+fn viewing_partial() -> AppState {
+    let mut state = suggestion_state(cards(), vec![0, 1, 2]);
+    state.gallery_access_changed(partial());
+    state.gallery_batch(base_batch(&[1, 2, 3, 4, 5, 6]));
+    state.gallery_scan_done(state.gallery.scan_token, true);
+    state.gallery.suggestions = cards();
+    state.gallery.start_cards = cards();
+    state.gallery.refresh_card_keys();
+    state.screen = Screen::CatalogCriterion(Criterion::Event);
+    let middle = key(&state, &[3, 4]);
+    assert!(state.view_suggestion(middle));
+    state
+}
+
+/// The app comes back: the access report, then the new scan with the photos that are still selected.
+fn resume_partial(state: &mut AppState, selected: &[u64]) {
+    state.gallery_access_changed(partial());
+    state.validate_viewer();
+    assert!(state.viewer.is_some(), "closed before the scan ended");
+    state.gallery_batch(base_batch(selected));
+    state.validate_viewer();
+    state.gallery_scan_done(state.gallery.scan_token, true);
+    state.validate_viewer();
+}
+
+#[test]
+fn partial_access_keeps_the_preview_over_a_resume() {
+    let mut state = viewing_partial();
+    let commands = state.plan_large();
+    complete(&mut state, &commands);
+    state.gallery_access_changed(partial());
+    state.validate_viewer();
+    // Nothing is loaded for photos the new scan has not confirmed yet, the shown sharp image stays.
+    assert!(load_of(&state.plan_large()).is_none());
+    assert_eq!(state.large.done.len(), 1);
+    resume_partial(&mut state, &[1, 2, 3, 4, 5, 6]);
+    assert_eq!(state.screen, Screen::Preview);
+    assert_eq!(current(&state), [3, 4]);
+    assert_eq!(state.viewer.as_ref().unwrap().items.len(), 3);
+}
+
+#[test]
+fn partial_access_keeps_the_way_back_from_the_editor() {
+    let mut state = viewing_partial();
+    state.edit_preview();
+    finish_open(&mut state, 2);
+    resume_partial(&mut state, &[1, 2, 3, 4, 5, 6]);
+    assert_eq!(state.request_back(), BackOutcome::Handled);
+    assert_eq!(state.screen, Screen::Preview);
+}
+
+#[test]
+fn a_photo_no_longer_selected_closes_the_preview_after_the_scan() {
+    let mut state = viewing_partial();
+    let commands = state.plan_large();
+    complete(&mut state, &commands);
+    resume_partial(&mut state, &[1, 2, 3, 5, 6]);
+    assert!(state.viewer.is_none());
+    assert_eq!(state.screen, Screen::CatalogCriterion(Criterion::Event));
+    state.plan_large();
+    assert!(state.large.done.is_empty());
+}
+
+#[test]
+fn a_deselected_neighbour_loses_its_entry_and_sharp_image() {
+    let mut state = viewing_partial();
+    state.gallery.scanning = false;
+    for _ in 0..3 {
+        let commands = state.plan_large();
+        complete(&mut state, &commands);
+    }
+    resume_partial(&mut state, &[2, 3, 4, 5, 6]);
+    assert_eq!(state.viewer.as_ref().unwrap().items.len(), 2);
+    assert!(state.large.image(&[1, 2]).is_none());
+}
+
+#[test]
+fn a_running_scan_loads_no_sharp_version_of_a_very_large_suggestion() {
+    let ids: Vec<u64> = (1..=10).collect();
+    let mut state = suggestion_state(vec![suggestion(Criterion::Event, &ids, 1)], vec![0]);
+    let card = key(&state, &ids);
+    assert!(state.view_suggestion(card));
+    state.gallery.scanning = true;
+    assert!(state.plan_large().is_empty());
+    state.gallery.scanning = false;
+    assert!(load_of(&state.plan_large()).is_some());
+}
+
+#[test]
+fn only_an_unreadable_photo_of_the_running_load_aborts_it() {
+    let mut state = viewing();
+    let (token, _) = load_of(&state.plan_large()).unwrap();
+    assert!(matches!(
+        state.large_image(token.wrapping_add(1), 3, None),
+        LargeStep::Wait
+    ));
+    assert!(matches!(
+        state.large_image(token, 3, None),
+        LargeStep::Abort
+    ));
+    assert!(matches!(state.large_image(token, 4, None), LargeStep::Wait));
+}
+
+#[test]
+fn a_collage_without_all_photos_is_not_the_same_collage() {
+    let mut state = viewing();
+    state.edit_preview();
+    let request = state.begin_loading(paths(2)).unwrap();
+    state.finish_loading(
+        request,
+        vec![
+            Ok(loaded_at("img-0", 10, 10)),
+            Err(collage_core::CoreError::NoImages),
+        ],
+        0,
+    );
+    assert_eq!(state.screen, Screen::Editor);
+    state.request_back();
+    assert_eq!(state.screen, Screen::Preview);
+    assert!(state.edit_preview().is_empty());
+    assert!(state.confirm_new_collage);
 }

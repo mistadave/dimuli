@@ -41,6 +41,16 @@ pub(crate) enum LargeCommand {
     Cancel,
 }
 
+/// What a delivered photo means for the running load.
+pub(crate) enum LargeStep {
+    /// More photos are to come, or the answer belongs to no running load.
+    Wait,
+    /// All photos are there.
+    Compose(LargeJob),
+    /// A photo cannot be read: the platform is to stop the rest of the load.
+    Abort,
+}
+
 /// The load the platform is working on.
 #[derive(Debug)]
 pub(crate) struct LargeLoad {

@@ -809,7 +809,8 @@ impl AppState {
                 collage.set_style(self.settings.style());
                 log::info!("collage ready: {} images", collage.cells().len());
                 self.collage = Some(collage);
-                self.collage_source = self.opening.take();
+                // Only a collage with every photo of the suggestion counts as made from it.
+                self.collage_source = self.opening.take().filter(|ids| ids.len() == metas.len());
                 self.templates = templates;
                 self.template_index = Some(0);
                 self.screen = Screen::Editor;

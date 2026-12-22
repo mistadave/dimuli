@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use super::{Controller, post};
-use crate::large_preview::{LargeCommand, LargeResult, run_large};
+use crate::large_preview::{LargeCommand, LargeResult, LargeStep, run_large};
 use crate::platform::LargePixels;
 
 impl Controller {
@@ -22,14 +22,17 @@ impl Controller {
     }
 
     pub(super) fn large_image(&self, token: u64, id: u64, image: Option<LargePixels>) {
-        let unreadable = image.is_none();
-        let job = self.state.borrow_mut().large_image(token, id, image);
-        let Some(job) = job else {
-            // A photo that cannot be read ends the load; the next suggestion follows.
-            if unreadable {
+        // The borrow ends with this statement; the platform calls below run without it.
+        let step = self.state.borrow_mut().large_image(token, id, image);
+        let job = match step {
+            LargeStep::Wait => return,
+            LargeStep::Compose(job) => job,
+            LargeStep::Abort => {
+                // The platform would go on decoding the rest; the next suggestion follows.
+                self.platform.cancel_large_images();
                 self.schedule_large();
+                return;
             }
-            return;
         };
         let spawned = std::thread::Builder::new()
             .name("large-preview".into())

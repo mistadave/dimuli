@@ -6,8 +6,10 @@ use std::time::Instant;
 use collage_core::suggest::{Criterion, SuggestionTitle};
 
 use super::{AppState, Busy, Screen};
-use crate::gallery::GalleryCommand;
-use crate::large_preview::{LargeCommand, LargeJob, LargeLoad, LargeResult, source_edge};
+use crate::gallery::{GalleryAccess, GalleryCommand};
+use crate::large_preview::{
+    LargeCommand, LargeJob, LargeLoad, LargeResult, LargeStep, source_edge,
+};
 use crate::platform::LargePixels;
 use crate::view;
 
@@ -16,6 +18,10 @@ const SWIPE_SHARE: f32 = 0.35;
 /// A quick flick pages from this movement in pixels on, if it is at least this fast (pixels per millisecond).
 const FLICK_MIN_PX: f32 = 24.0;
 const FLICK_SPEED: f32 = 0.4;
+
+/// While a scan runs, suggestions with more photos than this get no sharp version: the scan's memory peak
+/// leaves little room. The engine makes at most this many today.
+const SCAN_MAX_SHARP_PHOTOS: usize = 9;
 
 /// The list the preview was opened from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,16 +202,19 @@ impl AppState {
             .as_ref()
             .and_then(Viewer::current)
             .map(|item| item.photos.clone())
-            .filter(|ids| self.photos_known(ids))
         else {
             return Vec::new();
         };
+        // Continuing needs no gallery photo, so it also works while a scan has not listed them yet.
+        if self.collage.is_some() && self.collage_source.as_ref() == Some(&ids) {
+            self.screen = Screen::Editor;
+            self.message = None;
+            return Vec::new();
+        }
+        if !self.photos_known(&ids) {
+            return Vec::new();
+        }
         if self.collage.is_some() {
-            if self.collage_source.as_ref() == Some(&ids) {
-                self.screen = Screen::Editor;
-                self.message = None;
-                return Vec::new();
-            }
             self.pending_open = Some(ids);
             self.confirm_new_collage = true;
             return Vec::new();
@@ -232,7 +241,8 @@ impl AppState {
 
     /// Drops suggestions whose photos are gone from the fixed list; if the shown one is among them, or
     /// suggestions are off or unreadable, the preview closes. Waits while a photo open is running, so its
-    /// answer finds the preview.
+    /// answer finds the preview, and while a new scan of a partial selection has not finished: it starts from
+    /// an empty list on every return to the app.
     pub(crate) fn validate_viewer(&mut self) {
         if self.busy.is_some() {
             return;
@@ -243,6 +253,12 @@ impl AppState {
         let current_valid = viewer
             .current()
             .is_some_and(|item| self.photos_known(&item.photos));
+        if self.suggestions_usable()
+            && self.gallery.access == GalleryAccess::Partial
+            && !self.gallery.scan_complete
+        {
+            return;
+        }
         if !self.suggestions_usable() || !current_valid {
             self.close_viewer();
             return;
@@ -255,6 +271,10 @@ impl AppState {
         if keep.iter().all(|keep| *keep) {
             return;
         }
+        let photos = &self.gallery.photos;
+        self.large
+            .done
+            .retain(|(ids, _)| ids.iter().all(|id| photos.contains_key(id)));
         if let Some(viewer) = &mut self.viewer {
             viewer.index = keep.iter().take(viewer.index).filter(|keep| **keep).count();
             let mut flags = keep.into_iter();
@@ -302,9 +322,11 @@ impl AppState {
         }
         if self.busy.is_none()
             && !self.large.composing
-            && let Some(ids) = targets
-                .into_iter()
-                .find(|ids| !self.large.has_or_failed(ids))
+            && let Some(ids) = targets.into_iter().find(|ids| {
+                !self.large.has_or_failed(ids)
+                    && self.photos_known(ids)
+                    && !(self.gallery.scanning && ids.len() > SCAN_MAX_SHARP_PHOTOS)
+            })
         {
             self.large.last_token = self.large.last_token.wrapping_add(1);
             let token = self.large.last_token;
@@ -326,29 +348,30 @@ impl AppState {
         token: u64,
         id: u64,
         pixels: Option<LargePixels>,
-    ) -> Option<LargeJob> {
-        let load = self
+    ) -> LargeStep {
+        let Some(load) = self
             .large
             .load
             .as_mut()
-            .filter(|load| load.token == token)?;
-        if !load.ids.contains(&id) {
-            return None;
-        }
+            .filter(|load| load.token == token && load.ids.contains(&id))
+        else {
+            return LargeStep::Wait;
+        };
         let Some(pixels) = pixels else {
             let ids = load.ids.clone();
             self.large.load = None;
             self.large.failed.insert(ids);
-            return None;
+            return LargeStep::Abort;
         };
         load.images.insert(id, pixels);
         if !load.ids.iter().all(|id| load.images.contains_key(id)) {
-            return None;
+            return LargeStep::Wait;
         }
-        let load = self.large.load.take()?;
-        let (aspect, style) = self.large.stamp?;
+        let (Some(load), Some((aspect, style))) = (self.large.load.take(), self.large.stamp) else {
+            return LargeStep::Wait;
+        };
         self.large.composing = true;
-        Some(LargeJob {
+        LargeStep::Compose(LargeJob {
             ids: load.ids,
             images: load.images,
             aspect,

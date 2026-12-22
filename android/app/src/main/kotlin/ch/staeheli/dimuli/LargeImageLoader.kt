@@ -3,10 +3,13 @@ package ch.staeheli.dimuli
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.graphics.Bitmap
+import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import android.os.SystemClock
 import android.provider.MediaStore
-import android.util.Size
+import android.util.Log
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
@@ -38,14 +41,30 @@ internal class LargeImageLoader(private val resolver: ContentResolver, private v
         }
         if (edge !in 1..MAX_EDGE) return
         try {
-            executor.execute {
-                for (id in ids) {
-                    if (id >= 0 && !loadOne(mine, token, id, edge)) return@execute
-                }
-            }
+            executor.execute { run(mine, token, ids, edge) }
         } catch (_: RejectedExecutionException) {
             // Shutting down.
         }
+    }
+
+    /** One photo after the other; logs only counts, the time and the range of the long edges. */
+    private fun run(mine: Long, token: Long, ids: LongArray, edge: Int) {
+        val started = SystemClock.elapsedRealtime()
+        var delivered = 0
+        var smallest = Int.MAX_VALUE
+        var largest = 0
+        for (id in ids) {
+            if (id < 0) continue
+            val longEdge = loadOne(mine, token, id, edge) ?: return
+            if (longEdge > 0) {
+                delivered++
+                smallest = minOf(smallest, longEdge)
+                largest = maxOf(largest, longEdge)
+            }
+        }
+        val elapsed = SystemClock.elapsedRealtime() - started
+        val edges = if (delivered > 0) " long_edge=$smallest..$largest" else ""
+        Log.i(TAG, "large preview: $delivered of ${ids.size} photos in $elapsed ms$edges")
     }
 
     fun cancel() = synchronized(lock) { invalidate() }
@@ -68,24 +87,25 @@ internal class LargeImageLoader(private val resolver: ContentResolver, private v
         signal = null
     }
 
-    /** False once the load is cancelled or replaced. */
-    private fun loadOne(mine: Long, token: Long, id: Long, edge: Int): Boolean {
+    /**
+     * Delivers one photo and returns its long edge, 0 if it cannot be read; null once the load is cancelled
+     * or replaced.
+     */
+    private fun loadOne(mine: Long, token: Long, id: Long, edge: Int): Int? {
         val own = synchronized(lock) {
-            if (mine != generation) return false
+            if (mine != generation) return null
             CancellationSignal().also { signal = it }
         }
         var width = 0
         var height = 0
         var rgba: ByteArray? = null
         try {
-            val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-            val loaded = resolver.loadThumbnail(uri, Size(edge, edge), own)
-            var bitmap = loaded
+            var bitmap = decode(id, edge, own)
             try {
-                bitmap = fit(loaded, edge)
+                // A wide gamut or 10-bit photo may decode into another layout than Rust reads.
                 if (bitmap.config != Bitmap.Config.ARGB_8888 || bitmap.rowBytes != bitmap.width * 4) {
                     val converted = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: throw IOException()
-                    if (bitmap !== loaded) bitmap.recycle()
+                    bitmap.recycle()
                     bitmap = converted
                 }
                 if (bitmap.rowBytes == bitmap.width * 4) {
@@ -96,11 +116,10 @@ internal class LargeImageLoader(private val resolver: ContentResolver, private v
                     rgba = pixels
                 }
             } finally {
-                if (bitmap !== loaded) bitmap.recycle()
-                loaded.recycle()
+                bitmap.recycle()
             }
         } catch (_: OperationCanceledException) {
-            return false
+            return null
         } catch (_: IOException) {
             // Missing or unreadable: reported below without pixels.
         } catch (_: RuntimeException) {
@@ -108,25 +127,37 @@ internal class LargeImageLoader(private val resolver: ContentResolver, private v
         } catch (_: OutOfMemoryError) {
             // Keep the app alive; the small preview stays.
         }
-        synchronized(lock) { if (mine != generation) return false }
+        synchronized(lock) { if (mine != generation) return null }
         sink.image(token, id, width, height, rgba)
-        return true
+        return maxOf(width, height)
     }
 
-    /** MediaStore can return a bitmap larger than requested. */
-    private fun fit(bitmap: Bitmap, edge: Int): Bitmap {
-        val longest = maxOf(bitmap.width, bitmap.height)
-        if (longest <= edge) return bitmap
-        val scale = edge.toDouble() / longest
-        return Bitmap.createScaledBitmap(
-            bitmap,
-            (bitmap.width * scale).roundToInt().coerceAtLeast(1),
-            (bitmap.height * scale).roundToInt().coerceAtLeast(1),
-            true,
-        )
+    /**
+     * Decodes the original, not MediaStore's thumbnail (`loadThumbnail` stops at the provider's own thumbnail
+     * size, about half the display width). Upright (ImageDecoder applies the EXIF orientation), sRGB, long
+     * edge at most [edge] and never larger than the photo. ImageDecoder cannot be interrupted, so the signal
+     * is checked before the pixels are decoded.
+     */
+    private fun decode(id: Long, edge: Int, signal: CancellationSignal): Bitmap {
+        signal.throwIfCanceled()
+        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+            signal.throwIfCanceled()
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+            val longest = maxOf(info.size.width, info.size.height)
+            if (longest > edge) {
+                val scale = edge.toDouble() / longest
+                decoder.setTargetSize(
+                    (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                    (info.size.height * scale).roundToInt().coerceAtLeast(1),
+                )
+            }
+        }
     }
 
     private companion object {
+        const val TAG = "dimuli"
         /** Mirrors MAX_LARGE_EDGE in platform/large_event.rs. */
         const val MAX_EDGE = 2048
     }

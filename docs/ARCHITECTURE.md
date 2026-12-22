@@ -267,9 +267,11 @@ bewusst hingenommen, D-07): dort funktionieren Pinch-Zoom und das Ablegen beim T
      betrifft es den gezeigten (oder sind Vorschläge aus bzw. der Zugriff weg), geht es zurück zur Liste. „Als Collage bearbeiten“ nutzt `OpenPhotos`; die Rückfrage
      zum Verwerfen kommt erst hier, und die aus demselben Vorschlag erstellte, unveränderte Auswahl wird ohne Rückfrage fortgesetzt. Zurück: Editor → Vorschau →
      Herkunft; das Raster merkt sich seine Scrollstelle (`remembered-scroll-view.slint`) und hält die zuletzt gezeigte Karte sichtbar.
-     Zuerst steht die Mini-Vorschau da, dann eine scharfe Fassung (lange Kante 1280 px, Fotos höchstens 1024 px): Android `LargeImageLoader.kt` (MediaStore
-     `loadThumbnail`, Pixel per JNI, keine Dateien), erst der gezeigte Vorschlag, dann die Nachbarn (nicht während eines Scans). `onStop` bricht ab, die nächste
-     Zugriffsmeldung fordert neu an.
+     Zuerst steht die Mini-Vorschau da, dann eine scharfe Fassung (lange Kante 1280 px, Fotos höchstens 1024 px): Android `LargeImageLoader.kt` (`ImageDecoder`
+     auf der MediaStore-URI, nie hochskaliert, Pixel per JNI, keine Dateien; `loadThumbnail` endet bei der Größe des MediaProvider-Vorschaubilds), erst der gezeigte
+     Vorschlag, dann die Nachbarn (nicht während eines Scans; während eines Scans auch keiner mit mehr als 9 Fotos). Ein unlesbares Foto bricht den Auftrag ab.
+     `onStop` bricht ab, die nächste Zugriffsmeldung fordert neu an. Bei Teilzugriff beginnt jede Rückkehr mit einem neuen Scan ab leerer Liste; die Vorschau
+     wartet dessen Ende ab, bevor sie Einträge verwirft oder schließt.
      Zurück: Raster → Katalog → Start.
    - **Einstellungen:** „Vorschläge anzeigen“, „Ortsdaten nutzen“, „App-Berechtigungen öffnen“. Die Einwilligungen stehen in `settings.txt`
      (`suggestions`, `gallery_location`, `gallery_asked`); „Zurücksetzen“ behält sie.
