@@ -9,6 +9,7 @@ pub mod collage;
 pub mod crop;
 pub mod decode;
 pub mod error;
+pub mod exif;
 pub mod filter;
 pub mod geometry;
 pub mod layout;
@@ -20,6 +21,7 @@ pub use collage::{AspectRatio, Cell, CellPlacement, Collage, ImageId, ImageMeta,
 pub use crop::{CellTransform, MAX_ZOOM, source_crop};
 pub use decode::{DECODE_MAX_PIXELS, decode_image, decode_unoriented};
 pub use error::CoreError;
+pub use exif::{EXIF_HEAD_BYTES, front_camera};
 pub use filter::{
     Adjustments, DETAIL_SIGMA_REL, FilterLuts, FilterSlider, Preset, SLIDER_MAX, apply_adjustments,
     detail_px_for_crop,

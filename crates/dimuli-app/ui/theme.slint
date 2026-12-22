@@ -52,8 +52,10 @@ export global Theme {
     out property <length> suggestion-card-max-width: 140px;
     // Inner padding of a card around the preview and the texts.
     out property <length> suggestion-card-padding: 8px;
-    // Texts below the (square) preview: two title lines, the count line and the gaps between the lines.
-    out property <length> suggestion-text-height: 3 * font-s * 1.3 + 2 * spacing-xs;
+    // Texts below the (square) preview: three title lines (a span of months across years needs them on a
+    // narrow phone), the count line and the gaps between the lines.
+    out property <length> suggestion-title-height: 3 * font-s * 1.3;
+    out property <length> suggestion-text-height: suggestion-title-height + font-s * 1.3 + 2 * spacing-xs;
     // The one place that computes the card width: `screen` is the window width, the start screen's
     // side padding is deducted. The card height follows from the width (square preview plus texts).
     public pure function suggestion-card-width(screen: length) -> length {
@@ -101,6 +103,9 @@ export global Theme {
     out property <length> font-xl: 34px;
     // Height reserved for a one-line status text, also while it is empty.
     out property <length> status-line-height: font-s * 1.5;
+
+    // Progress bar below the scan status line.
+    out property <length> scan-bar-height: 4px;
 
     // Timing
     out property <duration> long-press: 500ms;

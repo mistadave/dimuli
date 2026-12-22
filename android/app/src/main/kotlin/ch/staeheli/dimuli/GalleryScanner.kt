@@ -16,6 +16,7 @@ import android.provider.MediaStore.Images.Media
 import android.util.Log
 import android.util.Size
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.TimeZone
@@ -30,7 +31,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-/** Image recognition on the native side; [GalleryScanner] itself has no JNI. */
+/** Photo analysis on the native side; [GalleryScanner] itself has no JNI. */
 internal interface Recognizer {
     /**
      * Analyses tightly packed RGBA [pixels] on the calling thread. Returns the face count, the largest
@@ -41,6 +42,12 @@ internal interface Recognizer {
 
     /** How often the large scene model has run so far in this process; only for the log. */
     fun largeRuns(): Long
+
+    /**
+     * Reads the lens name from the first [length] bytes of a photo file. Returns 0 if unknown, 1 for
+     * another camera and 2 for the front camera.
+     */
+    fun frontCamera(head: ByteArray, length: Int): Int
 }
 
 /**
@@ -59,7 +66,8 @@ internal interface Recognizer {
  * | 5, 6 | Raw width, height in pixels |
  * | 7 | Orientation in degrees |
  * | 8 | Flags: bit 0 favourite, bit 1 thumbnail written, bit 2 offset from EXIF, bit 3 analysed, bit 4 GPS read |
- * | 9, 10 | Bucket, lens dictionary indices (-1 if absent) |
+ * | 9 | Bucket dictionary index (-1 if absent) |
+ * | 10 | Front camera by the EXIF lens name: 1 yes, 0 no, -1 unknown |
  * | 11, 12 | Latitude, longitude in degrees times 10⁷ |
  * | 13 | Altitude in decimetres |
  * | 14 | Detected faces (-1 if unknown) |
@@ -98,6 +106,9 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
     /** Pixel buffer of each analysing thread; replaced only when the preview size changes. */
     private val pixelBuffer = ThreadLocal<ByteArray>()
 
+    /** Start of the file of each analysing thread, for the lens name. */
+    private val headBuffer = ThreadLocal<ByteArray>()
+
     /** Counted down when the start-up cleanup of old thumbnails is over. */
     private val cleanupDone = CountDownLatch(1)
 
@@ -121,7 +132,6 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
     private data class PhotoRow(val id: Long, val timeMs: Long, val stamp: Long)
     private class Analysis(id: Long) {
         val words = emptyWords(id)
-        var lens: String? = null
         var exifNs = 0L
         var thumbNs = 0L
         var facesNs = 0L
@@ -396,7 +406,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                     words[offset + FLAGS] = if (cursor.getInt(indices[7]) == 1) FAVORITE else 0L
                     words[offset + BUCKET] = if (bucket.isNullOrEmpty()) -1L
                     else dictionary.getOrPut(bucket) { dictionary.size.toLong() }
-                    words[offset + LENS] = -1
+                    words[offset + FRONT_CAMERA] = -1
                     words[offset + FACES] = -1
                     words[offset + FACE_AREA] = -1
                     words[offset + NATURE] = -1
@@ -445,6 +455,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         val largeRunsBefore = recognizer.largeRuns()
         var offsets = 0
         var lenses = 0
+        var front = 0
         var gps = 0
         var lastFlush = start
         // Known photos count as finished from the start.
@@ -483,7 +494,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                         if (result.words[FACES] < 0 || result.words[NATURE] < 0) unknown++
                         if (result.words[NATURE] >= 0) natureKnown++
                         if (result.words[UTC_OFFSET] != ABSENT) offsets++
-                        if (result.lens != null) lenses++
+                        if (result.words[FRONT_CAMERA] >= 0) lenses++
+                        if (result.words[FRONT_CAMERA] == 1L) front++
                         if (result.words[LATITUDE] != ABSENT) gps++
                         batch.add(result)
                     }
@@ -509,7 +521,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                 "location=$locationAllowed ms=$ms exif_ms=${exifNs / 1_000_000} " +
                 "thumb_ms=${thumbNs / 1_000_000} faces_ms=${facesNs / 1_000_000} " +
                 "faces_found=$faces unknown=$unknown nature_known=$natureKnown large_runs=$largeRuns " +
-                "offsets=$offsets lenses=$lenses gps=$gps",
+                "offsets=$offsets lenses=$lenses gps=$gps front=$front",
         )
     }
 
@@ -521,13 +533,9 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         keepEmpty: Boolean = false,
     ) {
         if ((results.isEmpty() && !keepEmpty) || !isCurrent(scanGeneration)) return
-        val dictionary = linkedMapOf<String, Long>()
         val words = LongArray(results.size * STRIDE)
-        results.forEachIndexed { index, result ->
-            result.lens?.let { result.words[LENS] = dictionary.getOrPut(it) { dictionary.size.toLong() } }
-            result.words.copyInto(words, index * STRIDE)
-        }
-        if (isCurrent(scanGeneration)) sink.batch(kind, words, dictionary.keys.toTypedArray(), thumbnailDir.absolutePath)
+        results.forEachIndexed { index, result -> result.words.copyInto(words, index * STRIDE) }
+        if (isCurrent(scanGeneration)) sink.batch(kind, words, emptyArray(), thumbnailDir.absolutePath)
     }
 
     private fun analyseOnce(id: Long, withLocation: Boolean, scanGeneration: Long): Analysis? {
@@ -641,24 +649,48 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
     private fun mayReadLocation(withLocation: Boolean) = withLocation &&
         app.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-    private inline fun withExif(uri: Uri, signal: CancellationSignal, read: (ExifInterface) -> Unit) {
+    /** [head] sees the file before the parser; it must not move the position of the stream. */
+    private inline fun withExif(
+        uri: Uri,
+        signal: CancellationSignal,
+        head: (FileInputStream, Long) -> Unit = { _, _ -> },
+        read: (ExifInterface) -> Unit,
+    ) {
         resolver.openAssetFileDescriptor(uri, "r", signal)?.use { asset ->
-            asset.createInputStream().use { input -> read(ExifInterface(input)) }
+            asset.createInputStream().use { input ->
+                head(input, asset.startOffset)
+                read(ExifInterface(input))
+            }
+        }
+    }
+
+    /**
+     * `android.media.ExifInterface` does not know the lens name, so the native side reads it from the start
+     * of the file. Reads by position, which leaves the stream where the parser expects it.
+     */
+    private fun readFrontCamera(input: FileInputStream, start: Long, words: LongArray) {
+        try {
+            val head = headBuffer.get() ?: ByteArray(EXIF_HEAD_BYTES).also(headBuffer::set)
+            val target = ByteBuffer.wrap(head)
+            while (target.hasRemaining()) {
+                if (input.channel.read(target, start + target.position()) <= 0) break
+            }
+            words[FRONT_CAMERA] = recognizer.frontCamera(head, target.position()) - 1L
+        } catch (_: IOException) {
+            // The camera stays unknown; the other EXIF values are still read.
         }
     }
 
     private fun readExif(uri: Uri, withLocation: Boolean, signal: CancellationSignal, result: Analysis) {
         val original = mayReadLocation(withLocation)
         val source = if (original) MediaStore.setRequireOriginal(uri) else uri
-        withExif(source, signal) { exif ->
+        withExif(source, signal, { input, start -> readFrontCamera(input, start, result.words) }) { exif ->
             val offset = exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
             val minutes = parseOffset(offset)
             if (minutes != null) {
                 result.words[UTC_OFFSET] = minutes
                 result.words[FLAGS] = result.words[FLAGS] or OFFSET_FROM_EXIF
             }
-            result.lens = exif.getAttribute(TAG_LENS_MODEL)?.takeIf(String::isNotBlank)
-                ?: exif.getAttribute(ExifInterface.TAG_MAKE)?.takeIf(String::isNotBlank)
             if (original && mayReadLocation(withLocation)) {
                 readGps(exif, result.words)
                 result.words[FLAGS] = result.words[FLAGS] or LOCATION_READ
@@ -739,8 +771,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         private const val THUMB_EDGE = 256
         // Faces are detected on a larger bitmap than the stored thumbnail: small faces vanish at 256 px.
         private const val DETECT_EDGE = 512
-        // The framework parser recognizes this EXIF tag without exposing it as a constant.
-        private const val TAG_LENS_MODEL = "LensModel"
+        // Same value as `EXIF_HEAD_BYTES` in collage-core; a longer buffer is rejected there.
+        private const val EXIF_HEAD_BYTES = 128 * 1024
         private val THUMBNAIL_NAME = Regex("t-\\d+\\.jpg(?:\\.[A-Za-z0-9_-]+\\.tmp)?")
         private val OFFSET = Regex("([+-])([0-9]{2}):([0-9]{2})")
         private const val TAG = "dimuli"
@@ -754,7 +786,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         private const val ORIENTATION = 7
         private const val FLAGS = 8
         private const val BUCKET = 9
-        private const val LENS = 10
+        private const val FRONT_CAMERA = 10
         private const val LATITUDE = 11
         private const val LONGITUDE = 12
         private const val ALTITUDE = 13
@@ -772,7 +804,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
             this[ID] = id
             this[FLAGS] = 0
             this[BUCKET] = -1
-            this[LENS] = -1
+            this[FRONT_CAMERA] = -1
             this[FACES] = -1
             this[FACE_AREA] = -1
             this[NATURE] = -1

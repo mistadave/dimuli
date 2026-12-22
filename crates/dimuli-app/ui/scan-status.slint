@@ -1,0 +1,33 @@
+import { Theme } from "theme.slint";
+import { Backend } from "backend.slint";
+
+// The progress of the running gallery scan: a line of text and a thin bar. Always there with a fixed height,
+// so that the content below stays in place when the scan ends.
+export component ScanStatus inherits VerticalLayout {
+    spacing: Theme.spacing-xs;
+
+    Text {
+        height: Theme.status-line-height;
+        text: Backend.scan-status;
+        overflow: elide;
+        font-size: Theme.font-s;
+        color: Theme.on-surface-muted;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        height: Theme.scan-bar-height;
+
+        if Backend.scan-status != "": Rectangle {
+            background: Theme.surface-raised;
+            border-radius: self.height / 2;
+
+            Rectangle {
+                x: 0;
+                width: parent.width * clamp(Backend.scan-progress, 0, 1);
+                height: parent.height;
+                background: Theme.primary;
+                border-radius: self.height / 2;
+            }
+        }
+    }
+}

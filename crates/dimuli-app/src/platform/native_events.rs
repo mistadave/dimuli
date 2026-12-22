@@ -6,6 +6,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use collage_core::front_camera;
 use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo};
 
 use super::{AccessFacts, BatchKind, GalleryBatch, PhotoRecord, PlatformEvent};
@@ -62,6 +63,19 @@ pub(super) fn access_facts(bits: i32) -> AccessFacts {
     }
 }
 
+/// What `native_front_camera` returns for the first `length` bytes of a file: 0 unknown, 1 not the front
+/// camera, 2 front camera. Unknown is 0 because that is what a failed native call yields.
+pub(super) fn front_camera_code(head: &[u8], length: i32) -> i32 {
+    let head = usize::try_from(length)
+        .ok()
+        .and_then(|length| head.get(..length));
+    match head.and_then(front_camera) {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    }
+}
+
 /// Builds the progress event of a scan pass; negative numbers are invalid.
 pub(super) fn gallery_progress_event(token: i64, done: i32, total: i32) -> Option<PlatformEvent> {
     Some(PlatformEvent::GalleryProgress {
@@ -86,7 +100,7 @@ mod field {
     pub(super) const ORIENTATION: usize = 7;
     pub(super) const FLAGS: usize = 8;
     pub(super) const BUCKET: usize = 9;
-    pub(super) const LENS: usize = 10;
+    pub(super) const FRONT_CAMERA: usize = 10;
     pub(super) const LATITUDE: usize = 11;
     pub(super) const LONGITUDE: usize = 12;
     pub(super) const ALTITUDE: usize = 13;
@@ -158,7 +172,7 @@ fn gallery_record(
     let orientation = row[field::ORIENTATION];
     let flags = row[field::FLAGS];
     let bucket = row[field::BUCKET];
-    let lens = row[field::LENS];
+    let front_camera = row[field::FRONT_CAMERA];
     let latitude = row[field::LATITUDE];
     let longitude = row[field::LONGITUDE];
     let altitude = row[field::ALTITUDE];
@@ -214,7 +228,11 @@ fn gallery_record(
         if flags & EXIF_OFFSET != 0 {
             photo.utc_offset_min = offset;
         }
-        photo.front_camera = lookup(lens).and_then(|model| is_front_lens(model));
+        photo.front_camera = match front_camera {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
         photo.faces = face_info(face_count, face_area);
         photo.scene = scene_info(nature);
         photo.analysed = flags & ANALYSED != 0 && photo.faces.is_some() && photo.scene.is_some();
@@ -235,14 +253,6 @@ fn coordinates(lat: i64, lon: i64) -> Option<GeoPoint> {
     (lat != 0 || lon != 0).then(|| GeoPoint {
         lat: f64::from(lat) / 10_000_000.0,
         lon: f64::from(lon) / 10_000_000.0,
-    })
-}
-
-fn is_front_lens(model: &str) -> Option<bool> {
-    let model = model.trim();
-    (!model.is_empty()).then(|| {
-        let ascii = model.to_ascii_lowercase();
-        ascii.contains("front") || ascii.contains("selfie")
     })
 }
 
@@ -505,16 +515,11 @@ mod tests {
             (field::ID, 7),
             (field::UTC_OFFSET, 60),
             (field::FLAGS, 6),
-            (field::LENS, 0),
+            (field::FRONT_CAMERA, 1),
             (field::FACES, 2),
             (field::FACE_AREA, 125_000),
         ]);
-        let photos = records(
-            KIND_EXTRA,
-            &data,
-            &["Pixel 7 FRONT lens".into()],
-            &dir.to_string_lossy(),
-        );
+        let photos = records(KIND_EXTRA, &data, &[], &dir.to_string_lossy());
         assert_eq!(
             photos,
             [PhotoRecord {
@@ -785,16 +790,36 @@ mod tests {
     }
 
     #[test]
-    fn is_front_lens_matches_common_models() {
-        for (model, expected) in [
-            ("iPhone front camera", Some(true)),
-            ("Galaxy S21 FRONT", Some(true)),
-            ("selfie", Some(true)),
-            ("Pixel back camera", Some(false)),
-            ("  ", None),
+    fn front_camera_word_distinguishes_unknown_from_another_camera() {
+        for (word, expected) in [
+            (1, Some(true)),
+            (0, Some(false)),
+            (-1, None),
+            (2, None),
+            (i64::MIN, None),
         ] {
-            assert_eq!(is_front_lens(model), expected);
+            let data = row(&[(field::ID, 7), (field::FRONT_CAMERA, word)]);
+            let photos = records(KIND_EXTRA, &data, &[], "");
+            assert_eq!(
+                photos.first().and_then(|photo| photo.front_camera),
+                expected
+            );
         }
+    }
+
+    #[test]
+    fn lens_code_rejects_lengths_outside_the_buffer() {
+        let head = b"II\x2a\0\x08\0\0\0\x01\0\x34\xa4\x02\0\x06\0\0\0\x1a\0\0\0\0\0\0\0front\0";
+        let length = i32::try_from(head.len()).unwrap();
+        assert_eq!(front_camera_code(head, length), 2);
+        for length in [-1, 0, 10, length + 1, i32::MAX] {
+            assert_eq!(front_camera_code(head, length), 0, "{length}");
+        }
+        let other = b"II\x2a\0\x08\0\0\0\x01\0\x34\xa4\x02\0\x05\0\0\0\x1a\0\0\0\0\0\0\0back\0";
+        assert_eq!(
+            front_camera_code(other, i32::try_from(other.len()).unwrap()),
+            1
+        );
     }
 
     #[test]

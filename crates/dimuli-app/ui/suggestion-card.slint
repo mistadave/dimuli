@@ -36,9 +36,9 @@ export component SuggestionCard inherits Rectangle {
                 image-fit: cover;
             }
         }
-        // Always two lines high; a one-line title is centred vertically within it.
+        // Always three lines high; a shorter title is centred vertically within it.
         Rectangle {
-            height: 2 * Theme.font-s * 1.3;
+            height: Theme.suggestion-title-height;
 
             if root.loading: Rectangle {
                 width: parent.width * 0.8;
@@ -52,7 +52,7 @@ export component SuggestionCard inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 text: root.item.title;
-                // Two lines at most; longer titles end in an ellipsis.
+                // Three lines at most; longer titles end in an ellipsis.
                 wrap: word-wrap;
                 overflow: elide;
                 horizontal-alignment: center;

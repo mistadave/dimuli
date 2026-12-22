@@ -51,6 +51,10 @@ const MONTHS: [&str; 12] = [
     "November",
     "Dezember",
 ];
+/// For spans on the narrow suggestion cards.
+const SHORT_MONTHS: [&str; 12] = [
+    "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez.",
+];
 /// Monday first, like [`Date::weekday`].
 const WEEKDAYS: [&str; 7] = [
     "Montag",
@@ -139,27 +143,39 @@ fn month_year(year: i32, month: u8) -> String {
     format!("{} {year}", month_name(month))
 }
 
-/// A span of months: "Juli 2026", "Mai–Juli 2026" within a year, "Dezember 2025 – Januar 2026" across years.
+/// A span of months with short names, so that it fits on a card: "Juli 2026", "Mai – Juli 2026" within a
+/// year, "Apr. 2025 – Dez. 2026" across years.
 fn month_span(first: Date, last: Date) -> String {
-    if first.year == last.year && first.month == last.month {
-        month_year(last.year, last.month)
-    } else if first.year == last.year {
-        format!(
-            "{}–{}",
-            month_name(first.month),
-            month_year(last.year, last.month)
-        )
+    let short = |month: u8| {
+        usize::from(month)
+            .checked_sub(1)
+            .and_then(|i| SHORT_MONTHS.get(i))
+            .copied()
+            .unwrap_or("")
+    };
+    let end = format!("{} {}", short(last.month), last.year);
+    if first.year != last.year {
+        format!("{} {} – {end}", short(first.month), first.year)
+    } else if first.month != last.month {
+        format!("{} – {end}", short(first.month))
     } else {
-        format!(
-            "{} – {}",
-            month_year(first.year, first.month),
-            month_year(last.year, last.month)
-        )
+        end
     }
 }
 
 fn plural(n: u16, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The title of a card in the list of one criterion, whose heading already names the criterion.
+pub(crate) fn criterion_card_title(title: &SuggestionTitle) -> String {
+    match title {
+        SuggestionTitle::Selfies { first, last } => month_span(*first, *last),
+        SuggestionTitle::GroupPhotos { year, month }
+        | SuggestionTitle::Landscapes { year, month } => month_year(*year, *month),
+        SuggestionTitle::Place { first, .. } => month_year(first.year, first.month),
+        other => suggestion_title(other),
+    }
 }
 
 /// The German title of a suggestion card.
@@ -393,20 +409,55 @@ mod tests {
     }
 
     #[test]
-    fn selfie_titles_name_the_month_span() {
+    fn selfie_titles_name_the_month_span_with_short_months() {
         let t = |first, last| suggestion_title(&SuggestionTitle::Selfies { first, last });
         assert_eq!(
             t(date(2026, 7, 2), date(2026, 7, 28)),
             "Selfies · Juli 2026"
         );
         assert_eq!(
-            t(date(2026, 5, 30), date(2026, 7, 1)),
-            "Selfies · Mai–Juli 2026"
+            t(date(2026, 3, 30), date(2026, 9, 1)),
+            "Selfies · März – Sept. 2026"
         );
         assert_eq!(
-            t(date(2025, 12, 24), date(2026, 1, 3)),
-            "Selfies · Dezember 2025 – Januar 2026"
+            t(date(2025, 4, 2), date(2026, 12, 5)),
+            "Selfies · Apr. 2025 – Dez. 2026"
         );
+    }
+
+    #[test]
+    fn criterion_list_titles_do_not_repeat_the_criterion_name() {
+        let first = date(2025, 4, 2);
+        for (title, expected) in [
+            (
+                SuggestionTitle::Selfies {
+                    first,
+                    last: date(2026, 12, 5),
+                },
+                "Apr. 2025 – Dez. 2026",
+            ),
+            (SuggestionTitle::Selfies { first, last: first }, "Apr. 2025"),
+            (
+                SuggestionTitle::GroupPhotos {
+                    year: 2026,
+                    month: 7,
+                },
+                "Juli 2026",
+            ),
+            (
+                SuggestionTitle::Landscapes {
+                    year: 2026,
+                    month: 7,
+                },
+                "Juli 2026",
+            ),
+            (
+                SuggestionTitle::YearReview { year: 2025 },
+                "Jahresrückblick 2025",
+            ),
+        ] {
+            assert_eq!(criterion_card_title(&title), expected);
+        }
     }
 
     #[test]

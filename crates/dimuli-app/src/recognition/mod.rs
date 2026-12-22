@@ -20,8 +20,9 @@ use faces::FaceModel;
 use scenes::SceneModels;
 
 /// Bumped when preprocessing, thresholds or result meanings change.
-/// This includes every change of [`SCENE_PREFILTER`].
-pub const RECOGNITION_VERSION: u32 = 2;
+/// This includes every change of [`SCENE_PREFILTER`] and of how the platforms read the front camera, which
+/// is stored together with the results (version 3: the lens name is read from the file).
+pub const RECOGNITION_VERSION: u32 = 3;
 /// The manifest the app was built with; its hashes identify the model files.
 const MANIFEST: &str = include_str!("../../models/manifest.tsv");
 const FACE_INPUT: usize = 320;

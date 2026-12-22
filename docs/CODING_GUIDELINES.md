@@ -66,7 +66,8 @@ Bei Konflikten gilt: diese Datei > allgemeine Konventionen. Abweichungen nur mit
 - Aufrufe aus Kotlin-Callbacks nie direkt auf UI-Objekte zugreifen lassen: Natives rufen nur
   `platform::post_event` auf, das über `slint::invoke_from_event_loop` in den UI-Thread wechselt. Ausnahmen sind
   `native_analyse`: Es läuft synchron im Kotlin-Worker, gibt Daten (Gesichtszahl, -fläche und Naturwert) zurück und berührt keine
-  UI-Objekte, sowie `native_large_runs`, das nur einen Zähler für das Scan-Log liefert.
+  UI-Objekte, `native_front_camera` (ebenso synchron im Worker: liest aus dem Dateianfang, ob der Objektivname eine
+  Frontkamera nennt) sowie `native_large_runs`, das nur einen Zähler für das Scan-Log liefert.
 - JNI-Referenzen nicht über den Aufruf hinaus halten (lokale Referenzen); für langlebige Objekte `jni::refs::Global`
   (jni 0.22). `AndroidApp` und die Activity nie in einem `static` halten.
 

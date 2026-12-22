@@ -1,7 +1,7 @@
 use std::{fmt::Write as _, path::Path};
 
 use crate::{
-    dataset, exif, faces,
+    dataset, faces,
     scenes::{PREFILTER_THRESHOLD, SceneModel, SceneVariant, cascade},
 };
 
@@ -166,11 +166,7 @@ fn collect(
                 continue;
             };
             let relative = photo.path.strip_prefix(directory)?.to_string_lossy();
-            let front_camera = photo
-                .exif
-                .as_deref()
-                .and_then(exif::lens_model)
-                .map(|lens| exif::is_front_lens(&lens));
+            let front_camera = photo.exif.as_deref().and_then(collage_core::front_camera);
             for (model, (_, observations)) in face_models.iter().zip(&mut collected.faces) {
                 let detection = model.detect(&photo.image, 0.5)?;
                 observations.push(Observation {
