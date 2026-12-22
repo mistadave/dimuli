@@ -140,5 +140,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 Last session: 2026-12-22T08:56:30.198Z
 Stopped at: Completed 10.2-06-PLAN.md
-Next action: 10.2-08. 10.2-03 Tasks 2–3 with owner photos remain for 10.2-13.
+Next action: 10.2-08, then the visible scan progress (D-29 in 10.2-CONTEXT.md). 10.2-03 Tasks 2–3 with owner photos remain for 10.2-13.
 Resume file: None
