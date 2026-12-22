@@ -1,3 +1,4 @@
+import java.io.ByteArrayOutputStream
 import java.util.Properties
 import javax.inject.Inject
 
@@ -75,6 +76,45 @@ android {
     }
 }
 
+// The commit that build.rs embeds into the library ("" without Git or a repository). Only used to notice that
+// buildRust is out of date after a commit or when the dirty state changes without a change to the Rust sources.
+abstract class GitState : ValueSource<String, GitState.Params> {
+    interface Params : ValueSourceParameters {
+        val repository: DirectoryProperty
+    }
+
+    @get:Inject
+    abstract val execOperations: ExecOperations
+
+    private fun git(vararg args: String): String? = try {
+        val output = ByteArrayOutputStream()
+        val result = execOperations.exec {
+            workingDir = parameters.repository.get().asFile
+            commandLine(listOf("git") + args)
+            standardOutput = output
+            errorOutput = ByteArrayOutputStream()
+            isIgnoreExitValue = true
+        }
+        if (result.exitValue == 0) output.toString().trim() else null
+    } catch (_: Exception) {
+        null // git is not installed
+    }
+
+    override fun obtain(): String {
+        val hash = git("rev-parse", "--short=7", "HEAD") ?: return ""
+        // Same paths as BUILD_INPUTS in crates/dimuli-app/build.rs.
+        val changes = git(
+            "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "--",
+            "Cargo.toml", "Cargo.lock", "crates",
+            "android/app/src/main/AndroidManifest.xml", "android/app/src/main/kotlin",
+            "android/app/src/main/res", "android/app/src/main/keepRules",
+            "android/app/build.gradle.kts", "android/build.gradle.kts",
+            "android/settings.gradle.kts", "android/gradle.properties",
+        ) ?: return ""
+        return if (changes.isEmpty()) hash else "$hash-dirty"
+    }
+}
+
 // cargo ndk -> src/main/jniLibs before every build; -PrustAbis=x86_64 for emulator-only builds.
 val rustAbis = (findProperty("rustAbis") as String? ?: "arm64-v8a,x86_64").split(",")
 val sdkDir = androidComponents.sdkComponents.sdkDirectory
@@ -92,6 +132,9 @@ val buildRust = tasks.register<Exec>("buildRust") {
         }
     ).withPropertyName("rustSources").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("rustAbis", rustAbis)
+    inputs.property("gitCommit", providers.of(GitState::class) {
+        parameters.repository.set(rootProject.layout.projectDirectory.dir(".."))
+    })
     inputs.property("ndkHome", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
     outputs.dir(jniLibsDir).withPropertyName("jniLibs")
     doFirst {

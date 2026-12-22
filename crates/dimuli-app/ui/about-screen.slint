@@ -34,6 +34,7 @@ export component AboutScreen inherits Rectangle {
                 }
                 Text {
                     text: Texts.version + " " + Backend.app-version;
+                    wrap: word-wrap;
                     font-size: Theme.font-s;
                     color: Theme.on-surface-muted;
                     horizontal-alignment: center;

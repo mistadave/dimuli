@@ -44,8 +44,8 @@ internal interface Recognizer {
     fun largeRuns(): Long
 
     /**
-     * Reads the lens name from the first [length] bytes of a photo file. Returns 0 if unknown, 1 for
-     * another camera and 2 for the front camera.
+     * Reads the lens name from the first [length] bytes of a photo file. Returns 0 if unknown (also for a
+     * lens name that states no direction), 1 for the back camera and 2 for the front camera.
      */
     fun frontCamera(head: ByteArray, length: Int): Int
 }
@@ -67,7 +67,7 @@ internal interface Recognizer {
  * | 7 | Orientation in degrees |
  * | 8 | Flags: bit 0 favourite, bit 1 thumbnail written, bit 2 offset from EXIF, bit 3 analysed, bit 4 GPS read |
  * | 9 | Bucket dictionary index (-1 if absent) |
- * | 10 | Front camera by the EXIF lens name: 1 yes, 0 no, -1 unknown |
+ * | 10 | Front camera by the EXIF lens name: 1 front, 0 back, -1 unknown (also without a direction) |
  * | 11, 12 | Latitude, longitude in degrees times 10⁷ |
  * | 13 | Altitude in decimetres |
  * | 14 | Detected faces (-1 if unknown) |

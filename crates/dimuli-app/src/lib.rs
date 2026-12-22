@@ -6,6 +6,7 @@
 mod analysis_cache;
 mod analysis_store;
 mod atomic_file;
+mod build_info;
 mod controller;
 mod gallery;
 mod images;

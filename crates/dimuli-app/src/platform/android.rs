@@ -54,7 +54,7 @@ fn android_main(app: AndroidApp) {
             .with_tag("dimuli")
             .with_max_level(log::LevelFilter::Info),
     );
-    log::info!("dimuli started");
+    log::info!("dimuli started, version {}", crate::build_info::version());
     let mut platform = AndroidPlatform {
         app: app.clone(),
         collage_lost: false,

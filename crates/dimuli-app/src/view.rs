@@ -679,7 +679,7 @@ impl Models {
         backend.set_catalog(ModelRc::from(self.catalog.clone()));
         backend.set_criterion_suggestions(ModelRc::from(self.criterion_suggestions.clone()));
         backend.set_max_filter_intensity(f32::from(FULL_INTENSITY));
-        backend.set_app_version(env!("CARGO_PKG_VERSION").into());
+        backend.set_app_version(crate::build_info::version().into());
         backend.set_app_license(env!("CARGO_PKG_LICENSE").into());
         backend.set_max_spacing(MAX_SPACING);
         backend.set_max_padding(MAX_PADDING);
