@@ -1639,13 +1639,16 @@ impl AppState {
                     };
                 }
                 self.gallery.complete_scan();
+                // Dropped results must leave the files now; no later batch may follow.
+                let mut commands: Vec<_> = self.save_command().into_iter().collect();
                 if allowed {
                     if with_location {
                         self.gallery.locations_read = true;
                     } else if !self.gallery.locations_read {
-                        return self.start_location_read();
+                        commands.extend(self.start_location_read());
                     }
                 }
+                return commands;
             }
             ScanKind::Locations => {
                 self.gallery.locations_read = complete && allowed;
@@ -2857,6 +2860,22 @@ mod tests {
         });
         assert!(state.gallery.photos.is_empty());
         assert_eq!(state.known_photos(false).len(), 1);
+    }
+
+    #[test]
+    fn gallery_incremental_partial_scan_drops_a_deselected_photo() {
+        let mut state = incremental_state(true);
+        state.gallery_scan_done(state.gallery.scan_token, true);
+        assert_eq!(state.gallery.cache.locations.len(), 1);
+        state.gallery_access_changed(AccessFacts {
+            selected: true,
+            location: true,
+            ..Default::default()
+        });
+        // The selection no longer contains photo 1.
+        state.gallery_scan_done(state.gallery.scan_token, true);
+        assert!(state.gallery.cache.entries.is_empty());
+        assert!(state.gallery.cache.locations.is_empty());
     }
 
     #[test]

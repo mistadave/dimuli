@@ -146,7 +146,13 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         val known = if (knownIds.size == knownStamps.size && knownIds.size <= 10_000)
             knownIds.indices.associate { knownIds[it] to knownStamps[it] } else emptyMap()
         val next = synchronized(lock) {
-            if (closed || paused) null else ++generation to invalidateWork()
+            if (closed || paused) {
+                null
+            } else {
+                // The new pass matches the stored results again.
+                knownMatches.clear()
+                ++generation to invalidateWork()
+            }
         }
         if (next == null) {
             sink.done(token, false)
@@ -288,6 +294,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
      */
     fun cancelAndClear() {
         stopWork(close = false)
+        // The results may be dropped as well. A mere pause keeps them for the next thumbnail requests.
+        synchronized(lock) { knownMatches.clear() }
         try {
             coordinator.execute { clearThumbnails() }
         } catch (_: RejectedExecutionException) {
@@ -337,7 +345,6 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
     private fun invalidateWork(): List<CancellationSignal> {
         latestRows = null
         analysed.clear()
-        knownMatches.clear()
         return signals.toList().also { signals.clear() }
     }
 

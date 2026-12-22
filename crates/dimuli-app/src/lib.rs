@@ -7,16 +7,12 @@ mod analysis_cache;
 mod analysis_store;
 mod atomic_file;
 mod controller;
-#[allow(
-    dead_code,
-    reason = "The staged gallery model is wired by subsequent auto-collage plans"
-)]
 mod gallery;
 mod images;
 mod large_preview;
 mod licenses;
 pub mod platform;
-pub mod recognition;
+mod recognition;
 mod settings;
 mod state;
 mod texts;

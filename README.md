@@ -101,10 +101,12 @@ android/scripts/smoke.sh -u -s <SERIAL> android/app/build/outputs/apk/release/ap
 ## Lizenz
 
 dimuli steht unter der [Apache License 2.0](LICENSE). Die Lizenzen der verwendeten Bibliotheken
-zeigt die App unter „Info“ an (`crates/dimuli-app/licenses/`).
+zeigt die App unter „Info“ an (`crates/dimuli-app/licenses/`). Die Bilderkennung nutzt die Modellgewichte YuNet (MIT),
+MobileNetV4-small (Apache-2.0) und TinyCLIP (MIT); Herkunft und Lizenztexte stehen in
+[`crates/dimuli-app/models/LICENCES.txt`](crates/dimuli-app/models/LICENCES.txt).
 
 ## GitHub Actions
 
-Auf `main` laufen bei jedem Push Formatprüfung, Clippy und die Rust-Tests. Ein Versions-Tag wie `v0.2.0` (auch `0.2.0`) startet nach den Tests den Android-Build für beide ABIs. Die Version in `Cargo.toml` und `android/app/build.gradle.kts` muss dem Tag entsprechen. Die geprüfte Debug-APK wird automatisch unter [GitHub Releases](https://github.com/mistadave/dimuli/releases) beim Versions-Tag als Download angehängt. Sie bleibt zusätzlich im jeweiligen Actions-Lauf unter **Artifacts** verfügbar.
+Auf `main` laufen bei jedem Push die Modellprüfung (`scripts/check-models.sh`), Formatprüfung, Clippy, die Rust-Tests und die Tests des Vergleichsprogramms `tools/recognition-bench`. Ein Versions-Tag wie `v0.2.0` (auch `0.2.0`) startet nach den Tests den Android-Build für beide ABIs. Die Version in `Cargo.toml` und `android/app/build.gradle.kts` muss dem Tag entsprechen. Die geprüfte Debug-APK wird automatisch unter [GitHub Releases](https://github.com/mistadave/dimuli/releases) beim Versions-Tag als Download angehängt. Sie bleibt zusätzlich im jeweiligen Actions-Lauf unter **Artifacts** verfügbar.
 
 Die Debug-APK wird mit dem Debug-Schlüssel des Runners signiert. Für ein Update einer bereits anders signierten Installation ist derselbe Schlüssel erforderlich.

@@ -16,14 +16,13 @@ use collage_core::{CoreError, render};
 use slint::ComponentHandle;
 
 use crate::analysis_cache::{AnalysisEntry, LocationEntry};
-use crate::analysis_store::{AnalysisSnapshot, LocationSnapshot, StoreEvent, StoreHandle};
+use crate::analysis_store::{self, AnalysisSnapshot, LocationSnapshot, StoreEvent, StoreHandle};
 use crate::gallery::{
     AnalyzeResult, GalleryCommand, Permission, PreviewResult, SUGGEST_DEBOUNCE_MS, SuggestResult,
     analysis_window, run_analyze, run_preview, run_suggest, today_from,
 };
 use crate::images;
 use crate::platform::{Platform, PlatformEvent};
-use crate::recognition;
 use crate::settings;
 use crate::state::{
     AfterSave, AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult,
@@ -84,7 +83,7 @@ impl StoredLoad {
                 let version = state.gallery.cache.gallery_version.clone();
                 if let (Some(store), Some(version)) = (store, version)
                     && state.stored_rights().analysis
-                    && store.load(recognition::model_key(), version.clone())
+                    && store.load(analysis_store::model_key(), version.clone())
                 {
                     *self = Self::Running {
                         gallery_version: version,
@@ -1187,7 +1186,7 @@ fn run_store_command(store: &StoreHandle, command: &GalleryCommand, state: &AppS
             }
             let (entries, locations) = state.gallery.cache.complete_results();
             store.save_analysis(AnalysisSnapshot {
-                model_key: recognition::model_key(),
+                model_key: analysis_store::model_key(),
                 gallery_version: gallery_version.clone(),
                 entries,
             });
@@ -1622,8 +1621,9 @@ mod tests {
         Ok(())
     }
 
+    /// Partial access keeps the files; the next complete scan shrinks them to the selection.
     #[test]
-    fn deletion_partial_access_keeps_the_files() -> TestResult {
+    fn deletion_partial_access_alone_keeps_the_files() -> TestResult {
         let dir = TestDir::new()?;
         fill(&dir)?;
         let partial = AccessFacts {
@@ -1637,6 +1637,50 @@ mod tests {
         assert!(!deletes(&commands));
         run_on_disk(&dir, &commands)?;
         assert!(dir.has("analysis.bin") && dir.has("locations.bin"));
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_partial_scan_removes_deselected_photos_from_the_files() -> TestResult {
+        let dir = TestDir::new()?;
+        first_run(&dir, consented().settings)?;
+        let partial = AccessFacts {
+            selected: true,
+            location: true,
+            ..AccessFacts::default()
+        };
+        {
+            let (tx, rx) = mpsc::channel();
+            let store = StoreHandle::spawn(dir.0.clone(), move |event| {
+                let _ = tx.send(event);
+            })?;
+            let mut state = consented();
+            let token = scan_token(&state.start_gallery(partial)).ok_or("no scan")?;
+            state.sync_gallery_version(Some(VERSION.to_owned()));
+            let mut load = StoredLoad::default();
+            assert!(load.defer_scan(Some(&store), &state, token, true));
+            let StoreEvent::Loaded {
+                analysis,
+                locations,
+                ..
+            } = rx.recv_timeout(WAIT)?
+            else {
+                return Err("expected the loaded event".into());
+            };
+            load.finish(&mut state, analysis, locations);
+            // Photo 3 is no longer selected; nothing else changed.
+            state.gallery_batch(GalleryBatch {
+                kind: BatchKind::Base,
+                photos: vec![photo(1, 1, false), photo(2, 1, false)],
+            });
+            let commands = state.gallery_scan_done(token, true);
+            run_with(&store, &state, &commands);
+        }
+        let state = second_run(&dir, consented().settings)?;
+        let analysed: Vec<_> = state.gallery.cache.entries.keys().copied().collect();
+        let located: Vec<_> = state.gallery.cache.locations.keys().copied().collect();
+        assert_eq!(analysed, [1, 2]);
+        assert_eq!(located, [1, 2]);
         Ok(())
     }
 

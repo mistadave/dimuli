@@ -4,10 +4,10 @@ current_phase: "10.2"
 current_phase_name: On-Device Image Recognition
 current_plan: 8
 status: executing
-stopped_at: Completed 10.2-12-PLAN.md
+stopped_at: Completed 10.2-13-PLAN.md
 last_updated: "2026-12-22T08:56:30.604Z"
 last_activity: 2026-12-22
-last_activity_desc: Phase 10.2 plans 08, 16 and 12 complete
+last_activity_desc: Phase 10.2 plans 03 and 13 complete, 14 in progress
 state_head: b01d695abd2605a02e495f1a8bbd9f055b5b804b
 progress:
   total_phases: 16
@@ -33,7 +33,7 @@ Current Plan: 8
 Total Plans in Phase: 16
 Plan: 8 of 16
 Status: Ready to execute
-Last activity: 2026-12-22 — Phase 10.2 plans 08, 16 and 12 complete
+Last activity: 2026-12-22 — Phase 10.2 plans 03 and 13 complete, 14 in progress
 
 Progress: [████████░░] 75% of phases
 
@@ -142,6 +142,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-22T08:56:30.198Z
-Stopped at: Completed 10.2-12-PLAN.md
-Next action: 10.2-13 calibration with the owner photos (needs the photo folder), including false selfies from the one-large-face rule (a wheel, a drawing); then 10.2-14 and acceptance 10.2-15. 10.2-03 Tasks 2–3 are covered by 10.2-13.
+Stopped at: Completed 10.2-13-PLAN.md
+Next action: finish 10.2-14. (1) Commits of the review fixes and docs on main. (2) Merge branch `trips` (worktree in the session scratchpad `wt-trips`, D-32: trips and mountains), short review, remove the worktree. (3) One APK build, check-apk debug and release, release smoke test, measure-gallery -k on API 36, short permission run on API 33 and 37 (`p10.2-14-matrix.txt`). (4) Update the OnePlus (arm64-only APK, push with checksum, usbipd attach if needed), read the `places:` log line (counts only). (5) 10.2-14-SUMMARY, then acceptance 10.2-15. Open owner questions: selfie rule only for unknown cameras; two command lines in CLAUDE.md; consent texts written by Claude.
 Resume file: None

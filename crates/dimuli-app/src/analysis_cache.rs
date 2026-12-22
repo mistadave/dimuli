@@ -106,6 +106,7 @@ impl AnalysisCache {
     }
 
     pub(crate) fn store_extra(&mut self, photo: &PhotoInfo, stamp: i64, record: &PhotoRecord) {
+        let previous = self.entries.get(&photo.id).cloned();
         let entry = self.entries.entry(photo.id).or_insert(AnalysisEntry {
             stamp,
             size: photo.size,
@@ -125,7 +126,7 @@ impl AnalysisCache {
             entry.exif_offset_min = record.utc_offset_min;
         }
         entry.analysed |= record.analysed;
-        self.changed = true;
+        self.changed |= previous.as_ref() != Some(entry);
     }
 
     pub(crate) fn store_colors(&mut self, id: u64, colors: Option<ColorStats>) {
@@ -301,6 +302,20 @@ mod tests {
         assert_eq!(cache.known(false, 10).len(), 1);
         cache.entries.get_mut(&7).unwrap().analysed = false;
         assert!(cache.known(false, 10).is_empty());
+    }
+
+    #[test]
+    fn storing_the_same_results_again_is_no_change() {
+        let mut cache = complete_cache();
+        let mut photo = photo();
+        cache.apply_to(&mut photo, 100, true);
+        cache.changed = false;
+        let record = PhotoRecord::default();
+        cache.store_extra(&photo, 100, &record);
+        assert!(!cache.changed);
+        photo.scene = Some(SceneInfo { nature: 0.1 });
+        cache.store_extra(&photo, 100, &record);
+        assert!(cache.changed);
     }
 
     #[test]

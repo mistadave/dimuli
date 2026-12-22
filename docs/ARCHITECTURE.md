@@ -57,7 +57,7 @@ Reine Rust-Logik ohne UI- oder Plattformabhängigkeit. Module:
 
 `suggest(photos, today, params) -> Vec<Suggestion>` ist reine Logik ohne Uhr und ohne Zufall: gleiche Galerie und gleicher Tag ergeben
 dieselben Vorschläge. Eingabe ist je Foto ein `PhotoInfo` (Zeit in UTC samt Zeitzonen-Abstand, Größe, Favorit, Album, optional GPS, Höhe, Frontkamera,
-Gesichter, Farbwerte), Ausgabe je Vorschlag `Suggestion { criterion, title, photos, group_size, score, newest_utc_ms }`. `title` ist ein
+Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature }` mit dem Naturwert 0–1, Farbwerte), Ausgabe je Vorschlag `Suggestion { criterion, title, photos, group_size, score, newest_utc_ms }`. `title` ist ein
 `SuggestionTitle` ohne Text; die deutschen Titel entstehen in `texts.rs`. Alle Schwellen stehen in `SuggestParams`, `hidden` blendet Kriterien aus.
 
 | Untermodul | Kriterien bzw. Aufgabe |
@@ -68,16 +68,22 @@ Gesichter, Farbwerte), Ausgabe je Vorschlag `Suggestion { criterion, title, phot
 | `place` | K3 Gleicher Ort, K6 Immer wieder hier, K11 Abendstimmung (alle brauchen GPS) |
 | `trip` | K5 Reise (eigene Bildung über Nächte hinweg), K10 In den Bergen (je Reise oder Tagesfolge), `place_diagnostics` (nur Anzahlen, für das Log) |
 | `holiday`, `library` | K9 Schweizer Feiertage (D-27); K12 Favoriten, K13 Alben |
-| `analysis` | K14 Selfies, K15 Farbthema/Schwarzweiss, K17 Gruppenfotos und farbige Momente |
-| `select` | gemeinsame Regeln: Serien zusammenfassen, 3–9 Fotos wählen, Score, Doppelte entfernen, `pick_for_start` |
+| `analysis` | K14 Selfies, K15 Farbthema/Schwarzweiss, K17 Gruppenfotos, K18 Landschaften; `is_selfie`, `is_group_photo`, `is_landscape` |
+| `select` | gemeinsame Regeln: Serien zusammenfassen, 3–9 Fotos wählen, Score, Doppelte entfernen, `pick_for_start`, `fill_start` |
 
 - **Anzahl:** 3–9 Fotos, stabil aus Kriterium und neuestem Foto abgeleitet (`target_size`). Selfies werden stattdessen in mehrere
   überschneidungsfreie Vorschläge geteilt, die unverändert übernommen werden (`Group.whole`).
 - **Doppelte:** verglichen wird die volle Auswahl (9), nicht die gekürzte. K5, K10, K14, Gruppenfotos und Landschaften nur innerhalb
   des eigenen Kriteriums, der Katalog kann also dieselben Fotos unter mehreren Kriterien führen (gleiche Fotos teilen
   Kartenschlüssel und Vorschau). `pick_for_start` und `fill_start` verhindern überlappende Startkarten selbst.
-- **„Farbige Momente“** (K17) ist bewusst neutral: Der `FaceDetector` übersieht auf vielen Gruppenfotos die Gesichter, „Landschaft“ wäre oft
-  falsch. Bessere Erkennung: Meilenstein 15.
+- **Gruppenfotos (K17):** ab 3 erkannten Gesichtern (`group_faces`), je mindestens 4 Fotos im Monat.
+- **Landschaften (K18):** Naturwert ab 0,60 (`landscape_nature`) und grösstes Gesicht höchstens 2 % des Bildes
+  (`landscape_max_face_area`), je mindestens 4 Fotos im Monat. Unbekannte Gesichts- oder Motivwerte zählen nicht.
+- **Selfies (K14):** Frontkamera oder genau ein Gesicht über 12 % der Bildfläche (`selfie_face_area`).
+- **Ruhige Startkarten (D-27 der Phase 10.2):** Solange gescannt wird bzw. danach noch Farbwerte fehlen
+  (`GalleryState::hold_start`), behalten gezeigte Karten ihren Platz; `fill_start` füllt nur freie Plätze, ohne ein Kriterium
+  zu verdoppeln oder dieselben Fotos erneut zu zeigen. Erst danach wählt `pick_for_start` neu. Karten mit verschwundenen
+  Fotos oder entzogenen Orten fallen sofort heraus.
 - `render_preview(collage, sources, long_edge)` (Modul `render`) rendert die Mini-Vorschau mit derselben `compose`-Funktion wie der Export.
 - `render_preview_from(collage, long_edge, load)` rendert dieselbe Komposition aus schon dekodierten, aufrechten Bildern im Speicher (große Vorschau).
 
@@ -144,7 +150,7 @@ pub fn apply_adjustments(rgba: &mut [u8], width: u32, height: u32, luts: &Filter
 
 | Datei | Aufgabe |
 |---|---|
-| `lib.rs` | `run(platform)`: UI erstellen, Controller verdrahten |
+| `lib.rs` | `run(platform)`: UI erstellen, Controller verdrahten; öffentlich sind nur `run` und `platform` |
 | `main.rs` | Desktop-Einstieg: `run(DesktopPlatform)`; wählt standardmäßig winit mit Software-Renderer (WSLg-OpenGL-Problem), `SLINT_BACKEND` überschreibt das |
 | `state.rs` | `AppState { screen, collage, images, busy: Option<Busy> (Laden, Export, `Picking`: Bildauswahl offen, unsichtbar; `Copying`: Kotlin kopiert, `Decoding`: Rust dekodiert; beide unsichtbar, Overlay erst nach 250 ms als `CopyingShown` bzw. `Loading`; `Saving`: sichtbar, Galerie-Speichern bis zur `Saved`-Antwort, gilt für „Speichern“ und „Speichern und teilen“), message, templates, canvas_area, canvas, confirm_new_collage, confirm_share, gesture, share_supported }` samt allen Zustandsübergängen (Gesten-Zustandsmaschine `Gesture`, Laden, Export, Zurück, Stil, Filter); Meldungen haben eine Art (Fehler/Hinweis/Erfolg) und eine Sequenznummer; `canvas` wird aus `canvas_area` und dem Collage-Format berechnet; Filterzustand: `filter_choice` (`FilterChoice`: Preset oder `Custom`), `filter_intensity` (Stärke 0–100 %), `comparing` (Vorher gedrückt) und `filter_seq` (zählt Reglerwechsel; gefilterte Vorschauen merken sich ihre Nummer), dazu die Übergänge `select_filter_preset`, `set_filter_intensity`, `set_filter_slider`, `reset_filter_slider`, `set_comparing` sowie `begin_filter`/`finish_filter` und `begin_thumbnails`/`finish_thumbnails` (je höchstens ein Job gleichzeitig); Auswahl bleibt erhalten: Zurück behält die Collage (`collage_open` speist den Neustart-Merker), `resume_editing`, `request_new_collage`/`confirm_new_collage` (wirkt nur bei offener Rückfrage), `remove_image` (nach Zellenreihenfolge), Anhängen über `begin_loading`/`finish_loading` mit `LoadRequest` (neue Pfade, Kürzung, Vorschau-Kante, `reload` der zu verkleinernden Bilder) und `remaining_slots`; der Ausgang `take_discarded` liefert die nicht mehr benutzten Cache-Pfade, die der Controller der Plattform zum Vergessen gibt; `apply_reloads` macht laufende Filter-Ergebnisse veraltet; reines Rust, ohne Fenster testbar |
 | `images.rs` | Laden im Hintergrund-Thread (Dekodieren über `collage_core::decode_unoriented`, danach Vorschau ≤ `preview_max_edge(n)` verkleinern und orientieren, mit nur einer Kopie des Pixelpuffers; Fehler sind `CoreError`); `ImageStore`: `ImageId → { path, preview: slint::Image, preview_size }`, `sources(&Collage)` liefert die `ImageSource`s für den Export; zusätzlich je Bild die ungefilterte Quelle (`source`, geteilter Pixelpuffer, bleibt die einzige Quelle) und, nur solange ein Filter aktiv ist, die gefilterte Vorschau (`filtered` samt `filtered_seq`; `shown(comparing)` wählt die angezeigte); `filter_preview` (filtert eine Kopie der Quelle mit `apply_adjustments`, Klarheitsradius aus der kurzen Bildkante), `preset_thumbnails` (alle 8 Presets auf dem mittigen Quadrat des ersten Bildes, höchstens `PRESET_THUMB_PX` groß), `next_to_filter` (wählt das am längsten nicht gefilterte Bild); `remove` (Bild samt Vorschau und Vorschaubildern entfernen, liefert den Pfad), `replace_preview` (neue Vorschau, gefilterte Kopie wird zurückgesetzt) und `previews_over_budget` (welche Vorschauen die Kante `preview_max_edge(n)` überschreiten) |
@@ -155,13 +161,18 @@ pub fn apply_adjustments(rgba: &mut [u8], width: u32, height: u32, luts: &Filter
 | `recognition/` | Lokale Bilderkennung (tract: Gesichter mit YuNet, Naturwert mit den Szenenmodellen) ohne UI und Plattform-I/O, auch vom Vergleichsprogramm `tools/recognition-bench` eingebunden: `Recognizer::load` liest `manifest.tsv` und die Modelle über eine Lesefunktion der Plattform, `analyse` nimmt RGBA-Pixel (Kante höchstens 512 px); Gesichter und Motiv sind unabhängig voneinander „unbekannt“, als analysiert gilt ein Foto nur mit beidem. Fehlen oder scheitern die Szenenmodelle beim Laden, bleiben die Gesichter (`scene_load_error`); den ersten Fehlschlag einer Analyse holt die Plattform mit `take_failure` ab und loggt ihn. `scenes.rs`: die Rollen im Manifest wählen die Variante (Kaskade, nur MobileNetV4, nur TinyCLIP); in der Kaskade läuft das grosse Modell erst ab dem Vorfilterwert `SCENE_PREFILTER` (0,200), sonst ist der Naturwert 0; `large_runs` zählt seine Aufrufe. Jede Änderung an Vorverarbeitung oder Schwellen erhöht `RECOGNITION_VERSION` |
 | `gallery.rs` | Auto-Collage-Zustand `GalleryState` (Zugriff, Fotos, Vorschläge, Start-Auswahl, Vorschauen, Scan- und Job-Merker), Einwilligungsmodell (`GalleryConsent`, `classify_access`), `GalleryCommand`s für die Plattform und die reinen Job-Funktionen `run_suggest`, `run_analyze`, `run_preview`. Die Übergänge stehen in `state.rs` (`gallery_*`, `begin_*`/`finish_*`), die Threads startet `controller.rs` |
 | `large_preview.rs` | Scharfe Bilder der großen Vorschau: `LargeCache` (höchstens gezeigter Vorschlag und Nachbarn), ein Ladeauftrag zugleich (`LargeCommand`), `run_large` komponiert im Thread `large-preview`. Die Übergänge stehen in `state/preview.rs`, das View-Modell in `view/preview.rs`, die Anbindung in `controller/large.rs` |
-| `analysis_store.rs` | Versioniertes Speicherformat für Analyse- (`analysis.bin`) und Ortsergebnisse (`locations.bin`) mit einem Schreib-Thread (`StoreHandle`); Löschen entwertet ältere Schreib- und Ladeaufträge und entfernt auch die Temp-Datei. Wann geladen, geschrieben und gelöscht wird, steht unter „Gespeicherte Ergebnisse“ |
+| `analysis_cache.rs` | `AnalysisCache`: Analyse- und Ortsergebnisse im Speicher, je Foto-ID mit Änderungsstempel und Größe; welche Fotos als bekannt gelten (`known`), welche Ergebnisse gespeichert werden (`complete_results`), Aufräumen nach einem vollständigen Scan (`retain`) |
+| `analysis_store.rs` | Versioniertes Speicherformat für Analyse- (`analysis.bin`) und Ortsergebnisse (`locations.bin`) mit einem Schreib-Thread (`StoreHandle`) und `model_key`; Löschen entwertet ältere Schreib- und Ladeaufträge und entfernt auch die Temp-Datei. Siehe „Speicher der Analyse“ |
+| `atomic_file.rs` | Atomares Schreiben (Temp-Datei, `sync_all`, `rename`) für Einstellungen und Speicher der Analyse |
 | `texts.rs` | Vom Rust-Code erzeugte deutsche Meldungen (Texte der `.slint`-Dateien: `ui/texts.slint`) |
 | `ui/` | `app.slint` (Einstieg), `backend.slint` (`global Backend`: alle Properties/Callbacks zwischen UI und Rust), `theme.slint`, `texts.slint`, `types.slint` (Structs), je eine Komponente pro Datei |
 | `platform/mod.rs` | `trait Platform`, `enum PlatformEvent`, `post_event()` |
 | `platform/desktop.rs` | `DesktopPlatform` |
 | `platform/android.rs` | `android_main` (`#[unsafe(no_mangle)]`, ruft `run` mit `AndroidPlatform`), `AndroidPlatform` (JNI-Aufrufe in `MainActivity`), JNI-Natives per `native_method!` + `RegisterNatives`; einzige Datei mit `unsafe` |
-| `platform/native_events.rs` | Reine Abbildung der Kotlin-Ergebnisse auf `PlatformEvent`s, auf dem Host getestet; dekodiert auch die Galerie-Pakete (Form, Grenzen und Wertebereiche geprüft, ungültige Zeilen werden übersprungen) |
+| `platform/native_events.rs` | Reine Abbildung der Kotlin-Ergebnisse auf `PlatformEvent`s, auf dem Host getestet; dekodiert auch die Galerie-Pakete (Form, Grenzen und Wertebereiche geprüft, ungültige Zeilen werden übersprungen) und ruft die Erkennung auf |
+| `platform/large_event.rs` | Prüft ein für die große Vorschau dekodiertes Foto (Größe passt zur Pufferlänge, Kante höchstens 2048 px), auf dem Host getestet |
+| `platform/desktop_large.rs` | Desktop-Ersatz für das Laden der großen Vorschau (kurzlebiger Thread, neuer Auftrag ersetzt den alten) |
+| `LargeImageLoader.kt` (Android) | Dekodiert die Fotos der großen Vorschau einzeln in einem eigenen Thread und gibt die Pixel an Rust; schreibt keine Dateien |
 | `GalleryScanner.kt` (Android) | Liest die Galerie: zuerst alle MediaStore-Zeilen, dann EXIF und Vorschaubild; die Pixel für die Bilderkennung gibt es über die Schnittstelle `Recognizer` an Rust; siehe „Auto-Collage“ unter Abläufe |
 
 ### Plattform-Schnittstelle
@@ -175,7 +186,7 @@ pub trait Platform {
     fn set_collage_open(&self, open: bool);            // für den Neustart-Merker
     fn share(&self, jpeg: Vec<u8>);                    // → PlatformEvent::Shared
     fn share_saved(&self);                             // teilt die zuletzt gespeicherte Galerie-Datei → Shared
-    fn data_dir(&self) -> Option<PathBuf>;             // beschreibbares Verzeichnis für die Einstellungen
+    fn data_dir(&self) -> Option<PathBuf>;             // beschreibbares Verzeichnis für Einstellungen und Analyse
     fn forget_images(&self, paths: Vec<PathBuf>);      // vergisst nicht mehr genutzte Bildkopien (Android: Cache-Kopien löschen, Desktop: nichts)
     fn close_app(&self);                               // Zurück auf dem Startbildschirm beendet die App
 
@@ -184,33 +195,38 @@ pub trait Platform {
     fn request_gallery_access(&self);                  // Systemfenster → GalleryAccessChanged
     fn request_location_access(&self);                 // ACCESS_MEDIA_LOCATION → GalleryAccessChanged
     fn open_app_settings(&self);
-    fn scan_gallery(&self, token: u64, with_location: bool, window: ScanWindow); // → GalleryBatch …, GalleryScanDone
+    fn scan_gallery(&self, token: u64, with_location: bool, window: ScanWindow,
+                    known: &[KnownPhoto]);             // → GalleryBatch …, GalleryProgress, GalleryScanDone
+    fn gallery_version(&self) -> Option<String>;       // Namensraum der Foto-IDs; Wechsel verwirft Ergebnisse
     fn read_locations(&self, token: u64, window: ScanWindow);  // nur GPS nachlesen → GalleryBatch …, GalleryScanDone
     fn prepare_thumbnails(&self, ids: &[u64], with_location: bool); // einzelne Fotos vorziehen → GalleryBatch
-    fn open_photos(&self, ids: &[u64]);                // Vorschlag öffnen → ImagesPicked
     fn load_large_images(&self, token: u64, ids: &[u64], edge: u32); // ersetzt den Auftrag → LargeImage je Foto
     fn cancel_large_images(&self);
+    fn open_photos(&self, ids: &[u64]);                // Vorschlag öffnen → ImagesPicked oder PickFailed
     fn cancel_gallery_scan(&self);                     // stoppt und löscht die Vorschaubilder im Cache
     fn local_utc_offset_min(&self) -> i16;
 }
 
 pub enum PlatformEvent {
     ImagesPicked { paths: Vec<PathBuf>, failed: usize }, // Kopien im App-Cache + Zahl der Fehlschläge; leer und 0 = abgebrochen
+    PickCopying,                                       // Auswahl getroffen, die Plattform kopiert noch
     PickFailed(String),                                // Meldung für den Benutzer (z. B. Desktop ohne Argumente)
     Saved(Result<(), String>),
     Shared(Result<(), String>),
+    BackPressed,
     GalleryAccessChanged(AccessFacts),
     GalleryBatch(GalleryBatch),                        // Grunddaten, Analyse oder Orte
+    GalleryProgress { token: u64, done: u32, total: u32 }, // Fortschritt der Analyse; bekannte Fotos zählen als erledigt
     LargeImage { token: u64, id: u64, image: Option<LargePixels> }, // RGBA eines Fotos; None = nicht lesbar
     GalleryScanDone { token: u64, complete: bool },    // genau eines je Lauf, auch bei Abbruch
-    BackPressed,
 }
 ```
 
 `AccessFacts` sind reine Systemtatsachen (Bilder erlaubt, Teilzugriff, Begründung nötig, Ort erlaubt); ob das „erlaubt“, „teilweise“, „abgelehnt“ oder
 „dauerhaft abgelehnt“ bedeutet, entscheidet Rust (`classify_access`). Kotlin speichert dazu nichts. `open_photos` beantwortet die Plattform mit demselben
 `ImagesPicked` wie der Photo Picker; `prepare_thumbnails` meldet nie ein `GalleryScanDone`. Auf dem Desktop liest `--gallery <ordner>` JPEG/PNG aus
-einem Ordner (Zeit = Dateidatum, kein GPS, keine Gesichter).
+einem Ordner (Zeit = Dateidatum, kein GPS). Gesichter und Motive erkennt der Desktop mit demselben Code wie Android (Modelle aus
+`crates/dimuli-app/models` bzw. `DIMULI_MODELS_DIR`), die Frontkamera liest er aus dem EXIF-Objektivnamen.
 
 Safe-Area-Insets (Systemleisten, Display-Ausschnitt) liefert Slint selbst als `Window.safe-area-insets`; `ui/app.slint` rückt den Inhalt
 damit ein (Desktop: 0), die Plattform meldet keine Insets.
@@ -260,6 +276,7 @@ bewusst hingenommen, D-07): dort funktionieren Pinch-Zoom und das Ablegen beim T
 0. **Auto-Collage** (eigene Bildschirme und Teile):
    - **Start-Abschnitt „Vorschläge“:** bis zu 3 Karten (`suggestion-card.slint`, höchstens eine je Kriterium) und „Mehr Vorschläge“; Platzhalter während der
      Analyse, bei Teilzugriff „Auswahl ändern“, ohne Erlaubnis die Einwilligungskarte. Alle Karten sind gleich groß (`Theme.suggestion-card-width`).
+     Während eines Scans bleiben gezeigte Karten stehen (siehe `fill_start`).
    - **Erklärbildschirm (`Screen::Explain`):** für Fotozugriff (normal, mit Begründung, dauerhaft abgelehnt) und für Ortsdaten; Zurück = „Nicht jetzt“.
    - **Katalog (`Screen::Catalog`)** mit allen Kriterien, leere ausgegraut mit Grund, und **Kriterien-Raster (`Screen::CatalogCriterion`)**, neueste zuerst.
    - **Große Vorschau (`Screen::Preview`, D-30):** Antippen einer Karte (Start oder Kriterien-Raster) zeigt den Vorschlag so groß wie möglich, mit Titel, Anzahl,
@@ -275,8 +292,11 @@ bewusst hingenommen, D-07): dort funktionieren Pinch-Zoom und das Ablegen beim T
      `onStop` bricht ab, die nächste Zugriffsmeldung fordert neu an. Bei Teilzugriff beginnt jede Rückkehr mit einem neuen Scan ab leerer Liste; die Vorschau
      wartet dessen Ende ab, bevor sie Einträge verwirft oder schließt.
      Zurück: Raster → Katalog → Start.
-   - **Einstellungen:** „Vorschläge anzeigen“, „Ortsdaten nutzen“, „App-Berechtigungen öffnen“. Die Einwilligungen stehen in `settings.txt`
-     (`suggestions`, `gallery_location`, `gallery_asked`); „Zurücksetzen“ behält sie.
+   - **Einstellungen:** „Vorschläge anzeigen“, „Ortsdaten nutzen“, „App-Berechtigungen öffnen“ und, nach abgelehnter Speicherung,
+     „Speicherung erlauben“. Die Einwilligungen stehen in `settings.txt` (siehe „Einstellungen“); „Zurücksetzen“ behält sie.
+   - **Zurück** (Geste und Knopf, `AppState::request_back`): zuerst offene Dialoge (während Export und Speichern wirkungslos),
+     dann große Vorschau → Herkunft (Start oder Kriterien-Raster), Info → Einstellungen → Start, Erklärbildschirm = „Nicht jetzt“,
+     Raster → Katalog → Start, Editor → große Vorschau (falls von dort geöffnet) bzw. Start.
 1. **Start:** Button „Bilder wählen“ und oben rechts ein Zahnrad (aus Formen gezeichnet, `gear-button.slint`; 48 px Touch-Ziel). Bei erhaltener Auswahl zeigt der Start stattdessen die Übersicht (`selection-grid.slint`, D-11): Vorschaubilder mit Entfernen-Knopf (48 px), „Bilder hinzufügen“ (Picker für die freien Plätze, danach Editor), „Collage bearbeiten“ und „Neue Collage“ (Rückfrage, verwirft alles). Die Rückfrage-Dialoge stapeln sich ohne Bindungsschleife; Zurück schließt zuerst den obersten.
 2. **Einstellungen (`Screen::Settings`):** feste Leiste (`back-bar.slint`: „‹ Zurück“, Titel), darunter eine `ScrollView`:
    „Standard für neue Collagen“ (Format, Abstand/Rand/Ecken, Hintergrund), „Export“ (Größe, Qualität), Zurücksetzen
@@ -306,15 +326,34 @@ Lizenzdateien (`crates/dimuli-app/licenses/`, Format: je Lizenztext ein Abschnit
   (das Skript warnt, wenn die Slint-Version nicht mehr passt).
 
 Export ist kein eigener Bildschirm, sondern ein Ladezustand (`busy`) über dem Editor.
-Zurück im Editor → Start ohne Rückfrage (die Zurück-Geste verwirft nie); Collage, Bilder, Filter und Cache-Kopien bleiben erhalten. Der Start zeigt dann „Collage bearbeiten“ (`resume_editing`) und „Neue Collage“ (`request_new_collage` → Rückfrage → `confirm_new_collage` verwirft alles). Bei erhaltener Collage hängt die Bildauswahl neue Bilder an (`begin_picking`, `remaining_slots` freie Plätze; nur bei 36 Bildern gesperrt), und `remove_image` entfernt ein Bild nach Zellenreihenfolge; beides baut über `Collage::with_images` neu auf.
+Zurück im Editor → Start bzw. große Vorschau, jeweils ohne Rückfrage (die Zurück-Geste verwirft nie); Collage, Bilder, Filter und Cache-Kopien bleiben erhalten. Der Start zeigt dann „Collage bearbeiten“ (`resume_editing`) und „Neue Collage“ (`request_new_collage` → Rückfrage → `confirm_new_collage` verwirft alles). Bei erhaltener Collage hängt die Bildauswahl neue Bilder an (`begin_picking`, `remaining_slots` freie Plätze; nur bei 36 Bildern gesperrt), und `remove_image` entfernt ein Bild nach Zellenreihenfolge; beides baut über `Collage::with_images` neu auf.
 Das Lebenszyklus-Flag folgt der Collage: auch eine erhaltene Auswahl auf dem Start löst nach einem Prozessende den Neustart-Hinweis aus. Zurück auf dem Startbildschirm (auch während die Bildauswahl offen ist oder Bilder geladen werden) ist nicht behandelt (`BackOutcome::NotHandled`);
 der Controller ruft dann `platform.close_app()` auf und die App schließt sich (D-14).
 
 **Start der App (ANDR-09):** `android_main` schließt die App mit Log-Eintrag (`close_app`), wenn Slint nicht startet oder `register_natives` scheitert; es wird kein JNI-Aufruf mit schwebender Java-Exception abgesetzt.
 
+### Modelle, Assets und Lizenzen
+
+Die Modelle liegen im Repo unter `crates/dimuli-app/models/`; `manifest.tsv` nennt je Rolle Datei, Prüfsumme, Größe, Lizenz und
+Quelle, `scripts/check-models.sh` prüft das. Der Gradle-Task `syncModels` kopiert das Manifest und genau die genannten Dateien
+einmal (nicht je ABI) als Assets `models/` ins APK; `check-apk.sh` prüft, dass sie dort unverändert liegen.
+
+| Datei | Zweck | Lizenz der Gewichte |
+|---|---|---|
+| `yunet.onnx` | Gesichter | MIT |
+| `mobilenetv4-int8.onnx` | Vorfilter der Kaskade | Apache-2.0 |
+| `tinyclip-vision-int8.onnx`, `scene-text.bin`, `scene-classes.tsv` | Naturwert | MIT |
+
+Die vollständigen Lizenztexte stehen in `models/LICENCES.txt` und auf der Info-Seite (`licenses/other-components.txt`).
+
 ### Release-Build
 
 Die Signatur kommt aus `android/keystore.properties` (git-ignoriert, Vorlage `keystore.properties.example`) oder aus `DIMULI_STORE_FILE`, `DIMULI_STORE_PASSWORD`, `DIMULI_KEY_ALIAS`, `DIMULI_KEY_PASSWORD`; beide Quellen werden getrennt geprüft, die erste vollständige gilt. `requireReleaseSigning` bricht vor `buildRust` mit einer Meldung ohne Werte ab (Verweis auf `docs/STORE_PLAN.md` S2), wenn keine vollständig ist. Der Release-Build ist nicht debuggable, R8 läuft mit `optimization { enable = true }` und der Keep-Regel `android/app/src/main/keepRules/jni-bridge.keep`, die nur die `public`- und `native`-Methoden von `MainActivity` hält (die von Rust per Name gerufenen). `buildRust` hat Ein- und Ausgaben (Cargo-Dateien, `clippy.toml`, `crates/**`, ABIs, NDK; bei unveränderten Quellen UP-TO-DATE). `mapping.txt` wird pro Version archiviert (`docs/STORE_PLAN.md` S2).
+
+Rust-Release-Profil (Workspace-`Cargo.toml`): `lto = "fat"`, `codegen-units = 1`, `opt-level = "s"` für die Laufzeit-Crates der
+Erkennung (`tract-*`, `ndarray`, `rustfft`, `prost`). Das Release-APK darf höchstens 77 271 799 Byte gross sein (`check-apk.sh`,
+Basis 37 271 799 Byte plus 40 MB); gemessen wurden 73 410 258 Byte mit allen Modellen im Paket (Plan 10.2-06). CI baut kein Release-APK, die Grenze wird also nur lokal
+geprüft.
 
 ## Abläufe
 
@@ -327,14 +366,38 @@ Bildgröße + erzeugt Vorschaubild → Controller erstellt `Collage` mit erster 
 1. **Einwilligung:** „Erlauben“ → Erklärbildschirm → nur „Weiter“ ruft `request_gallery_access` → `GalleryAccessChanged`. Danach erscheint einmal der
    Erklärbildschirm für Ortsdaten. `ACCESS_MEDIA_LOCATION` zeigt auf API 33, 36 und 37 kein eigenes Systemfenster, der Erklärbildschirm ist also die
    einzige Frage. Kotlin liest GPS (`setRequireOriginal`) nur mit Zustimmung **und** Systemrecht; Rust verwirft GPS beim Übernehmen zusätzlich ohne Zustimmung.
-2. **Scan:** `scan_gallery` → Stufe 1 liefert alle MediaStore-Zeilen in Paketen, Stufe 2 mit 4 Workern EXIF, 256-px-Vorschaubild (`cacheDir/suggest`)
-   sowie Gesichter und Naturwert (auf 512 px, `native_analyse` synchron im Worker mit dem `Recognizer` aus `recognition/`, Ergebnis Gesichtszahl, Gesichtsfläche und Naturwert; die Summenzeile `scan: stage2` nennt `nature_known`, `large_runs` (letzteres über `native_large_runs`) und `front` (Zahl der Frontkamera-Fotos dieses Laufs); die Modelle lädt der Thread `models` einmal
-   je Prozess aus den APK-Assets `models/`, Gradle-Task `syncModels`) für die neuesten Fotos → `GalleryBatch` … → `GalleryScanDone`. Jeder Lauf trägt ein Token; ein `GalleryScanDone` mit altem
-   Token wird ignoriert. Die Frontkamera liest Stufe 2 selbst aus dem Dateianfang, weil `android.media.ExifInterface`
-   `LensModel` nicht kennt: per Positionslesen auf demselben Dateizugriff wie das EXIF, in einen Puffer je Thread, dann
-   `native_front_camera` (Zeilenfeld 10: 1 ja, 0 nein, -1 unbekannt; Objektivnamen verlassen Kotlin/Rust nicht). Entzug der Erlaubnis oder „Vorschläge anzeigen“ aus leert Zustand und Cache.
-   **Fortschritt:** Während Stufe 2 meldet die Plattform `GalleryProgress { token, done, total }` (Android: `native_gallery_progress`, etwa jede Sekunde; bekannte Fotos zählen als erledigt, `total` ist das Analysefenster). Solange gescannt wird, zeigen Startbildschirm, Katalog und die Liste eines Kriteriums (`scan-status.slint`) eine Zeile „Fotos werden analysiert … n von m“ (ohne Zahlen, solange `total` fehlt) mit einem Fortschrittsbalken darunter; ihre Höhe bleibt reserviert, damit nichts springt. Eine leere Kriterienliste zeigt solange „Wird analysiert …“. Kartentitel haben bis zu drei Zeilen; Selfie-Zeiträume nutzen kurze Monatsnamen, und in der Liste eines Kriteriums entfällt dessen wiederholter Name (`criterion_card_title`).
-   **Stoppen:** `onStop` ruft `GalleryScanner.pause()`: Alle Arbeit wird abgebrochen, und bis `onStart` (`resume()`) antworten `scan` und `readLocations` sofort mit `done(token, false)`. So startet ein abgebrochener Scan nicht im Hintergrund neu; das nächste `onResume` setzt ihn fort, bereits gemeldete Fotos bleiben im Cache.
+2. **Scan:**
+   - **Laden:** Vor dem ersten Scan nach dem Start lädt der Controller die gespeicherten Ergebnisse (siehe „Speicher der Analyse“) und
+     übergibt `scan_gallery` die bekannten Fotos (ID und Änderungsstempel, höchstens 10 000). Jeder Lauf trägt ein Token; ein
+     `GalleryScanDone` mit altem Token wird ignoriert.
+   - **Stufe 1** liefert alle MediaStore-Zeilen in Paketen (200).
+   - **Stufe 2** nimmt das Analysefenster, neueste zuerst, und **überspringt** bekannte, unveränderte Fotos
+     (`GENERATION_MODIFIED`; Rust prüft zusätzlich die Größe). Für die übrigen lesen 4 Worker EXIF, erzeugen aus einem
+     512-px-Vorschaubild das gespeicherte 256-px-Bild (`cacheDir/suggest`) und lassen Gesichter und Naturwert in **Rust**
+     erkennen (`native_analyse`, synchron im Worker mit dem `Recognizer` aus `recognition/`). Die Modelle lädt der Thread `models`
+     einmal je Prozess aus den APK-Assets `models/`. Als analysiert gilt ein Foto nur mit Gesichtern **und** Motiv, sonst
+     versucht es der nächste Scan erneut.
+   - **Frontkamera:** `android.media.ExifInterface` kennt `LensModel` nicht. Stufe 2 liest deshalb den Dateianfang auf demselben
+     Dateizugriff wie das EXIF und wertet ihn mit `native_front_camera` aus (1 ja, 0 nein, -1 unbekannt; Objektivnamen verlassen
+     Kotlin/Rust nicht).
+   - Die Summenzeile `scan: stage2` nennt u. a. `analysed`, `known`, `unknown`, `nature_known`, `large_runs` (Läufe des grossen
+     Modells) und `front`.
+   - **Fortschritt:** Während Stufe 2 meldet die Plattform `GalleryProgress` (Android etwa jede Sekunde; `total` ist das
+     Analysefenster). Solange gescannt wird, zeigen Startbildschirm, Katalog und die Liste eines Kriteriums (`scan-status.slint`)
+     eine Zeile „Fotos werden analysiert … n von m“ (ohne Zahlen, solange `total` fehlt) mit Fortschrittsbalken; ihre Höhe bleibt
+     reserviert, damit nichts springt. Eine leere Kriterienliste zeigt solange „Wird analysiert …“. Kartentitel haben bis zu drei
+     Zeilen; Selfie-Zeiträume nutzen kurze Monatsnamen, und in der Liste eines Kriteriums entfällt dessen wiederholter Name
+     (`criterion_card_title`).
+   - **Ende:** Nach einem vollständigen Scan fallen Fotos, die nicht mehr gemeldet wurden, samt Ergebnissen und Orten heraus, auch
+     bei Teilzugriff, und die Dateien werden neu geschrieben. Ein abgebrochener Scan entfernt nichts. Entzug der Erlaubnis oder
+     „Vorschläge anzeigen“ aus leert Zustand und Cache.
+   - **Stoppen:** `onStop` ruft `GalleryScanner.pause()`: Alle Arbeit wird abgebrochen, und bis `onStart` (`resume()`) antworten
+     `scan` und `readLocations` sofort mit `done(token, false)`. So startet ein abgebrochener Scan nicht im Hintergrund neu; das
+     nächste `onResume` setzt ihn fort, bereits gemeldete Fotos bleiben im Cache. Die Liste der bekannten Fotos übersteht die Pause,
+     damit Vorschaubild-Anfragen sie nicht neu analysieren; nur ein neuer Scan und `cancelAndClear` leeren sie.
+   - **Vorschaubilder:** Ein `PrepareThumbnails` nennt höchstens `MAX_THUMBNAIL_REQUEST` (64) Fotos, der Rest folgt, sobald
+     Antworten eintreffen (auch leere). Ein neuer Scan und jede Zugriffsmeldung (Resume) vergessen offene Anfragen, weil die
+     Plattform sie dabei abbrechen kann; während der Pause nimmt sie keine an.
 3. **Vorschlagen:** Jedes Paket markiert die Daten; höchstens alle 300 ms läuft `suggest()` im Thread `suggest` auf einer Momentaufnahme. Der Thread `analyze`
    berechnet Farbwerte aus den Vorschaubildern (64 je Job).
 4. **Vorschau:** Thread `preview` rendert je einen Vorschlag, sichtbare zuerst. Je Art läuft höchstens ein Job; Sequenznummern verwerfen veraltete Ergebnisse
@@ -398,41 +461,6 @@ jede andere als `#RRGGBB`.
 
 ### Einstellungen (App-Standardwerte)
 
-**Gespeicherte Ergebnisse (D-16, D-18, D-26):** `AppState::stored_rights() -> StoredRights { analysis, locations }` ist die
-einzige Regel, was auf dem Gerät liegen darf: `analysis` nur bei eingeschalteten Vorschlägen, lesbarem Zugriff und
-`storage_allowed()`; `locations` nur zusätzlich mit erlaubten Orten (Zustimmung und Systemrecht) und
-`location_storage_allowed()`. Was nicht erlaubt ist, liefern die Übergänge als `GalleryCommand::DeleteStored`: Vorschläge aus,
-Ortsdaten aus oder abgelehnt (auch über Zurück, `take_back_commands`), entzogener Foto- oder Ortszugriff und jeder Start
-(`start_gallery`; das wiederholt auch ein fehlgeschlagenes Löschen). Der Controller speichert zuerst die Einstellungen und
-führt das Kommando dann mit `run_store_command` aus; scheitert das Löschen (`StoreEvent::DeleteFailed`), erscheint
-`texts::STORE_DELETE_FAILED`. In einem Kommandopaket laufen Löschungen zuerst.
-
-*Laden:* einmal, beim ersten `Scan`-Kommando nach dem Start und nur mit `stored_rights().analysis`. Der Controller
-(`StoredLoad`) hält den Scan zurück, bis `StoreEvent::Loaded` da ist, übernimmt die Ergebnisse mit
-`AppState::install_stored` und übergibt danach `known_photos` an die Plattform; bekannte, unveränderte Fotos werden nicht neu
-analysiert und zählen in der Fortschrittszeile als erledigt. Was während des Ladens gelöscht wurde, wird verworfen; ein Fehler
-führt zum Scan ohne Speicher. Die Dateien sind ungültig, wenn sich die Galerie-Version oder `recognition::model_key()`
-(FNV-1a über `models/manifest.tsv` mit den SHA-256 der Modelle und `RECOGNITION_VERSION`) ändert; Ortsdaten hängen nur an der
-Galerie-Version. Mit `DIMULI_MODELS_DIR` (nur Desktop) zählt weiterhin das Manifest, mit dem die App gebaut wurde.
-
-Beim Laden werden liegengebliebene `*.tmp`-Dateien entfernt.
-
-*Vorschaubilder:* Ein `PrepareThumbnails` nennt höchstens `MAX_THUMBNAIL_REQUEST` (64) Fotos, der Rest folgt, sobald
-Antworten eintreffen (auch leere). Ein neuer Scan und jede Zugriffsmeldung (Resume) vergessen offene Anfragen, weil die
-Plattform sie dabei abbrechen kann; während der Pause nimmt sie keine an.
-
-*Schreiben:* `GalleryCommand::SaveStored`, nur bei Änderungen (`AnalysisCache::changed`): während des Scans höchstens alle 5 s,
-am Scan-Ende (auch abgebrochen), nach der Farbanalyse und nach einer neuen Zustimmung. `run_store_command` prüft die Rechte im
-Moment des Schreibens. Gespeichert werden nur Fotos mit Gesichtern und Motiv; Orte nur in `locations.bin`.
-
-*Zustimmung (D-22, D-25, D-28):* `ExplainPurpose::Storage` zeigt installierten Versionen die neuen Texte einmal, ohne
-Systemdialog (Fotos, danach bei erlaubtem Ort die Ortsdaten); bis zur Antwort kommt die Erklärung bei jedem Start wieder.
-„Nicht jetzt“ zu den Fotos lehnt nur das Speichern ab (`Speicherung erlauben` in den Einstellungen), „Nein danke“ zu den
-Ortsdaten wirkt wie der Schalter. Die `*_consent_version` wird nur gesetzt, wenn der gezeigte Text das Speichern nannte.
-
-Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`res/xml/data_extraction_rules.xml`,
-`allowBackup="false"`).
-
 `AppState.settings: AppSettings` gilt für **neue** Collagen (`finish_loading` setzt Format und Stil) und für **jeden
 Export** (`begin_export` kopiert Langkante und Qualität als `ExportJob.options`). Eine geöffnete Collage ändert sich
 nie durch geänderte Einstellungen; Änderungen sind während `busy` gesperrt.
@@ -453,6 +481,12 @@ nie durch geänderte Einstellungen; Änderungen sind während `busy` gesperrt.
   background=0          # Index in BACKGROUND_PRESETS, oder #RRGGBB für eine eigene Farbe
   export_long_edge=3000 # 2000 | 3000 | 4000 | 6000
   jpeg_quality=95       # ganze Zahl 25..=100; 75/85/95 sind die Presets, alles andere gilt als „Eigene“
+  suggestions=on        # on | off
+  gallery_location=unasked # unasked | granted | declined
+  gallery_asked=false   # ob der Fotozugriff schon angefragt wurde
+  photos_consent_version=0   # beantwortete Fassung der Foto-Erklärung (aktuell 1)
+  location_consent_version=0 # ebenso für die Ortsdaten
+  gallery_storage=unasked    # unasked | allowed | declined
   ```
 
   Unbekannte Schlüssel werden ignoriert; ungültige oder außerhalb des Bereichs liegende Werte fallen je Schlüssel
@@ -470,6 +504,60 @@ nie durch geänderte Einstellungen; Änderungen sind während `busy` gesperrt.
   - Properties `default-*-index`, `default-spacing/-padding/-corner-radius`, `export-size-index`,
     `export-quality-index` (zeigt den Index von „Eigene“, solange der Modus aktiv oder der Wert kein Preset ist),
     `export-quality` sowie die Konstanten `custom-quality-index` und `custom-background-index` aus Rust.
+
+## Speicher der Analyse
+
+Zwei Dateien im App-Verzeichnis (`Platform::data_dir`), feste Satzlängen, alle Zahlen little-endian:
+
+| | `analysis.bin` | `locations.bin` |
+|---|---|---|
+| Kopf | 28 Byte: Kennung `DMLA`, Formatversion, `model_key`, Hash der Galerie-Version, Anzahl | 20 Byte: Kennung `DMLL`, Formatversion, Hash der Galerie-Version, Anzahl |
+| Satz | 93 Byte: Foto-ID, Änderungsstempel, Größe; Merker; Gesichtszahl; EXIF-Zeitzonen-Abstand; grösste Gesichtsfläche; Naturwert; mittlere Sättigung, gesättigter Anteil, 12 Farbton-Anteile | 45 Byte: Foto-ID, Änderungsstempel, Größe; Merker; Breite, Länge; Höhe |
+| Prüfsumme | 8 Byte FNV-1a am Ende | ebenso |
+| Höchstzahl | 10 000 Sätze (die mit den neuesten Stempeln), 930 036 Byte | 10 000 Sätze |
+
+- Die Merker sagen, was vorhanden ist: Gesichter, Motiv, Farben (oder fehlgeschlagen), Kamera bekannt / Frontkamera,
+  EXIF-Zeitzone, fertig analysiert bzw. GPS und Höhe.
+- Beim Lesen werden Kennung, Versionen, exakte Länge, Merker, eindeutige Foto-IDs, Wertebereiche und Prüfsumme geprüft; eine
+  beschädigte oder unpassende Datei wird verworfen und gelöscht.
+- Geschrieben wird atomar (`atomic_file.rs`). Jede Datei hat eine eigene Generation: Ein Löschen entwertet ältere Schreib- und
+  Ladeaufträge, sodass nichts Gelöschtes zurückkommt.
+- **Löschregeln:** „Vorschläge anzeigen“ aus oder Fotozugriff entzogen → beide Dateien; „Ortsdaten nutzen“ aus, abgelehnt oder
+  Ortsrecht entzogen → `locations.bin`; Deinstallation entfernt alles.
+- **Teilzugriff** (Android 14+, „Nur ausgewählte Fotos“): Die Dateien bleiben, ein Wechsel dorthin löscht sie nicht. Nach dem
+  nächsten vollständigen Scan enthalten sie nur noch die ausgewählten Fotos; Ergebnisse und Orte abgewählter Fotos werden
+  entfernt.
+
+**Rechte (D-16, D-18, D-26):** `AppState::stored_rights() -> StoredRights { analysis, locations }` ist die
+einzige Regel, was auf dem Gerät liegen darf: `analysis` nur bei eingeschalteten Vorschlägen, lesbarem Zugriff und
+`storage_allowed()`; `locations` nur zusätzlich mit erlaubten Orten (Zustimmung und Systemrecht) und
+`location_storage_allowed()`. Was nicht erlaubt ist, liefern die Übergänge als `GalleryCommand::DeleteStored`: Vorschläge aus,
+Ortsdaten aus oder abgelehnt (auch über Zurück, `take_back_commands`), entzogener Foto- oder Ortszugriff und jeder Start
+(`start_gallery`; das wiederholt auch ein fehlgeschlagenes Löschen). Der Controller speichert zuerst die Einstellungen und
+führt das Kommando dann mit `run_store_command` aus; scheitert das Löschen (`StoreEvent::DeleteFailed`), erscheint
+`texts::STORE_DELETE_FAILED`. In einem Kommandopaket laufen Löschungen zuerst.
+
+*Laden:* einmal, beim ersten `Scan`-Kommando nach dem Start und nur mit `stored_rights().analysis`. Der Controller
+(`StoredLoad`) hält den Scan zurück, bis `StoreEvent::Loaded` da ist, übernimmt die Ergebnisse mit
+`AppState::install_stored` und übergibt danach `known_photos` an die Plattform; bekannte, unveränderte Fotos werden nicht neu
+analysiert und zählen in der Fortschrittszeile als erledigt. Was während des Ladens gelöscht wurde, wird verworfen; ein Fehler
+führt zum Scan ohne Speicher. Die Dateien sind ungültig, wenn sich die Galerie-Version oder `analysis_store::model_key()`
+(FNV-1a über `models/manifest.tsv` mit den SHA-256 der Modelle und `RECOGNITION_VERSION`) ändert; Ortsdaten hängen nur an der
+Galerie-Version. Mit `DIMULI_MODELS_DIR` (nur Desktop) zählt weiterhin das Manifest, mit dem die App gebaut wurde.
+
+Beim Laden werden liegengebliebene `*.tmp`-Dateien entfernt.
+
+*Schreiben:* `GalleryCommand::SaveStored`, nur bei Änderungen (`AnalysisCache::changed`): während des Scans höchstens alle 5 s,
+nach der Farbanalyse, nach einem vollständigen Scan (sobald er Ergebnisse entfernt hat) und nach einer neuen Zustimmung. `run_store_command` prüft die Rechte im
+Moment des Schreibens. Gespeichert werden nur Fotos mit Gesichtern und Motiv; Orte nur in `locations.bin`.
+
+*Zustimmung (D-22, D-25, D-28):* `ExplainPurpose::Storage` zeigt installierten Versionen die neuen Texte einmal, ohne
+Systemdialog (Fotos, danach bei erlaubtem Ort die Ortsdaten); bis zur Antwort kommt die Erklärung bei jedem Start wieder.
+„Nicht jetzt“ zu den Fotos lehnt nur das Speichern ab (`Speicherung erlauben` in den Einstellungen), „Nein danke“ zu den
+Ortsdaten wirkt wie der Schalter. Die `*_consent_version` wird nur gesetzt, wenn der gezeigte Text das Speichern nannte.
+
+Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`res/xml/data_extraction_rules.xml`,
+`allowBackup="false"`).
 
 ## Grenzen und Konstanten (v1)
 
@@ -494,10 +582,30 @@ nie durch geänderte Einstellungen; Änderungen sind während `busy` gesperrt.
 | `SUGGEST_DEBOUNCE_MS` | 300 ms | Vorschläge höchstens so oft neu berechnen |
 | `PREVIEW_LONG_EDGE` / `MAX_PREVIEWS` | 360 px / 60 | Mini-Vorschauen im Speicher; sichtbare werden nie verdrängt |
 | `ANALYZE_BATCH` | 64 | Vorschaubilder je Farb-Job |
+| `FACE_INPUT` / `FACE_SCORE` | 320 px / 0,60 | Eingabe und Mindestwert der Gesichtserkennung (YuNet) |
+| `SCENE_PREFILTER` | 0,200 | Ab diesem Wert des kleinen Modells läuft das grosse |
+| `MAX_ANALYSIS_EDGE` | 512 px | Längste Kante eines Vorschaubilds für die Erkennung |
+| `MAX_THUMBNAIL_REQUEST` | 64 | Fotos je Vorschaubild-Anfrage |
+| `SAVE_INTERVAL` | 5 s | Höchstens so oft wird während des Scans gespeichert |
+| `MAX_RECORDS` | 10 000 | Sätze je Datei der gespeicherten Analyse |
+| `LARGE_LONG_EDGE` / `MAX_SOURCE_EDGE` | 1280 px / 1024 px | Große Vorschau und ihre Fotos |
 | `MAX_BATCH_ROWS` | 1000 | Größte Zeilenzahl eines JNI-Pakets |
 | Export-Format | JPEG, Qualität 95 (einstellbar: Niedrig 75, Normal 85, Hoch 95 oder eigener Wert 25–100), Langkante 3000 px (einstellbar 2000–6000) | Galerie- und Teilen-kompatibel |
 
 Überschreitet ein Bild eine der `DECODE_*`-Grenzen, sieht der Benutzer die Meldung „zu groß“ (nicht „unlesbar“).
+
+Gemessen (Phase 10.2):
+
+| Messung | Wert |
+|---|---|
+| OnePlus 9 Pro, echte Galerie, 962 Fotos, erster Scan | 21,2 s (Limit für den Erstscan 180 s, D-15), Spitzenspeicher 365 MB (Grenze 400 MB) |
+| OnePlus 9 Pro, erste Vorschläge | 0,8 s |
+| OnePlus 9 Pro, künstliche Bilder, hochgerechnet auf 3000 Fotos | 97–121 s |
+| Emulator, 3000 Fotos, Neustart mit gespeicherten Ergebnissen | 0 neu analysiert, Scan 1,3 s, erste Vorschläge etwa 1,7 s; `analysis.bin` 279 kB, `locations.bin` 135 kB |
+| Laden von 10 000 gespeicherten Sätzen | 15–30 ms |
+
+Nicht gemessen: Trefferquote und Präzision der Erkennung (D-20) und der Spitzenspeicher, wenn die große Vorschau während des
+ersten Scans offen ist.
 
 Speicher mit Filter: Mit aktivem Filter hält jedes Bild die ungefilterte Quelle und die gefilterte Vorschau, also etwa das Doppelte des Vorschaubudgets; ohne aktiven Filter gibt es keine gefilterten Vorschauen.
 Im Emulator (09-09, echte 12-MP-Fotos) lag `VmHWM` mit 9 Fotos und „Dramatisch“ bei 615 MB, mit 36 Fotos und „Lebendig“ samt Ziehen bei 587 MB (Phase 8 ohne Filter: 486 MB bei 25 Fotos), also etwa +100 bis +115 MB.
