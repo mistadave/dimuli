@@ -41,5 +41,9 @@ for sample in "${samples[@]}"; do
     # Apply the EXIF orientation before stripping it. ImageMagick errors name the input, so hide them.
     convert "$sample" -auto-orient -strip "$camera/$name" 2>/dev/null \
         || fail "cannot convert sample image number $((number - SYNTHETIC))"
+    # Converted back to back, the samples would share a modification time and count as one burst.
+    # 10 minutes apart keeps them distinct without spreading them over a month boundary.
+    touch -d "@$(($(date +%s) - (number - SYNTHETIC) * 600))" "$camera/$name" \
+        || fail "cannot set the time of sample image number $((number - SYNTHETIC))"
 done
 echo "RECOGNITION GALLERY OK synthetic=$SYNTHETIC samples=${#samples[@]}"
