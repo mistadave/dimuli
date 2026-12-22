@@ -87,6 +87,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
     private val lock = Any()
     private var generation = 0L
     private var closed = false
+    /** The activity is stopped: scans are refused. Starts false, the first scan can precede `onStart`. */
+    private var paused = false
     private val signals = mutableSetOf<CancellationSignal>()
     private var latestRows: List<PhotoRow>? = null
     private val analysed = mutableSetOf<Long>()
@@ -125,14 +127,14 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
 
     /**
      * Starts a gallery metadata pass and analyses its newest photos, replacing any existing scan. Reports
-     * exactly one `sink.done(token, ...)`.
+     * exactly one `sink.done(token, ...)`; at once and incomplete while [pause]d.
      */
     fun scan(token: Long, sinceMs: Long, maxPhotos: Int, withLocation: Boolean,
              knownIds: LongArray, knownStamps: LongArray, sink: Sink) {
         val known = if (knownIds.size == knownStamps.size && knownIds.size <= 10_000)
             knownIds.indices.associate { knownIds[it] to knownStamps[it] } else emptyMap()
         val next = synchronized(lock) {
-            if (closed) null else ++generation to invalidateWork()
+            if (closed || paused) null else ++generation to invalidateWork()
         }
         if (next == null) {
             sink.done(token, false)
@@ -171,7 +173,11 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
 
     /** Reads location fields for the analysis window after a separate consent request. */
     fun readLocations(token: Long, sinceMs: Long, maxPhotos: Int, sink: Sink) {
-        val scanGeneration = synchronized(lock) { generation }
+        val scanGeneration = synchronized(lock) { if (paused) null else generation }
+        if (scanGeneration == null) {
+            sink.done(token, false)
+            return
+        }
         run(priorityExecutor, scanGeneration, token, sink) {
             cleanupDone.await()
             if (!mayReadLocation(true)) throw SecurityException()
@@ -247,9 +253,17 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         }
     }
 
-    /** Cancels all work from the current generation. */
-    fun cancel() {
-        stopWork(close = false)
+    /**
+     * The activity is no longer visible: cancels all work and refuses [scan] and [readLocations] until
+     * [resume], so that a cancelled scan cannot restart in the background.
+     */
+    fun pause() {
+        stopWork(close = false, pause = true)
+    }
+
+    /** The activity is visible again. Starts nothing; Rust asks for the next scan. */
+    fun resume() {
+        synchronized(lock) { paused = false }
     }
 
     /**
@@ -292,9 +306,10 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         priorityExecutor.shutdown()
     }
 
-    private fun stopWork(close: Boolean) {
+    private fun stopWork(close: Boolean, pause: Boolean = false) {
         val oldSignals = synchronized(lock) {
             closed = closed || close
+            paused = paused || pause
             generation++
             invalidateWork()
         }

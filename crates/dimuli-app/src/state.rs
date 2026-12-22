@@ -3055,6 +3055,35 @@ mod tests {
     }
 
     #[test]
+    fn resume_during_a_scan_then_a_stop_does_not_loop() {
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        s.gallery_access_changed(readable_gallery(false), false);
+        // onStop cancels the pass, and the stopped platform refuses the restart at once.
+        assert_eq!(s.gallery_scan_done(1, false), scan_command(2, false));
+        assert!(s.gallery_scan_done(2, false).is_empty());
+        assert!(!s.gallery.scanning && s.gallery.pending.is_none() && !s.gallery.resume_seen);
+    }
+
+    #[test]
+    fn the_next_resume_continues_a_stopped_scan_and_keeps_analysed_photos() {
+        let mut s = incremental_state(false);
+        s.gallery_access_changed(readable_gallery(false), false);
+        let stopped = s.gallery.scan_token;
+        assert_eq!(
+            s.gallery_scan_done(stopped, false),
+            scan_command(stopped + 1, false)
+        );
+        assert!(s.gallery_scan_done(stopped + 1, false).is_empty());
+        assert_eq!(
+            s.gallery_access_changed(readable_gallery(false), false),
+            scan_command(stopped + 2, false)
+        );
+        assert_eq!(s.gallery.photos.len(), 1);
+        assert_eq!(s.known_photos(false).len(), 1);
+    }
+
+    #[test]
     fn resume_marker_is_cleared_when_a_scan_starts() {
         let mut s = AppState::new();
         s.gallery_access_changed(readable_gallery(false), true);

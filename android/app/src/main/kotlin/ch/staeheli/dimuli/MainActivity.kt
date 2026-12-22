@@ -96,6 +96,12 @@ class MainActivity : NativeActivity() {
     @Suppress("DEPRECATION")
     private fun enableEdgeToEdgeLegacy() = window.setDecorFitsSystemWindows(false)
 
+    override fun onStart() {
+        super.onStart()
+        // Before onResume reports the access, on which Rust continues a stopped scan.
+        if (scannerHolder.isInitialized()) scanner.resume()
+    }
+
     override fun onResume() {
         super.onResume()
         // The user may have changed access in the system settings; report the raw facts every time.
@@ -104,8 +110,9 @@ class MainActivity : NativeActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Nobody sees suggestions now; stop the scan (Rust restarts it on the next resume if needed).
-        if (scannerHolder.isInitialized()) scanner.cancel()
+        // Nobody sees suggestions now; stop the scan and accept none until onStart (Rust restarts it on the
+        // next resume if needed).
+        scanner.pause()
     }
 
     @Suppress("OVERRIDE_DEPRECATION")

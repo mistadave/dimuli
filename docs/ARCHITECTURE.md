@@ -307,7 +307,8 @@ Bildgröße + erzeugt Vorschaubild → Controller erstellt `Collage` mit erster 
 2. **Scan:** `scan_gallery` → Stufe 1 liefert alle MediaStore-Zeilen in Paketen, Stufe 2 mit 4 Workern EXIF, 256-px-Vorschaubild (`cacheDir/suggest`)
    sowie Gesichter und Naturwert (auf 512 px, `native_analyse` synchron im Worker mit dem `Recognizer` aus `recognition/`, Ergebnis Gesichtszahl, Gesichtsfläche und Naturwert; die Summenzeile `scan: stage2` nennt `nature_known` und `large_runs`, letzteres über `native_large_runs`; die Modelle lädt der Thread `models` einmal
    je Prozess aus den APK-Assets `models/`, Gradle-Task `syncModels`) für die neuesten Fotos → `GalleryBatch` … → `GalleryScanDone`. Jeder Lauf trägt ein Token; ein `GalleryScanDone` mit altem
-   Token wird ignoriert. `onStop` bricht den Scan ab. Entzug der Erlaubnis oder „Vorschläge anzeigen“ aus leert Zustand und Cache.
+   Token wird ignoriert. Entzug der Erlaubnis oder „Vorschläge anzeigen“ aus leert Zustand und Cache.
+   **Stoppen:** `onStop` ruft `GalleryScanner.pause()`: Alle Arbeit wird abgebrochen, und bis `onStart` (`resume()`) antworten `scan` und `readLocations` sofort mit `done(token, false)`. So startet ein abgebrochener Scan nicht im Hintergrund neu; das nächste `onResume` setzt ihn fort, bereits gemeldete Fotos bleiben im Cache.
 3. **Vorschlagen:** Jedes Paket markiert die Daten; höchstens alle 300 ms läuft `suggest()` im Thread `suggest` auf einer Momentaufnahme. Der Thread `analyze`
    berechnet Farbwerte aus den Vorschaubildern (64 je Job).
 4. **Vorschau:** Thread `preview` rendert je einen Vorschlag, sichtbare zuerst. Je Art läuft höchstens ein Job; Sequenznummern verwerfen veraltete Ergebnisse
