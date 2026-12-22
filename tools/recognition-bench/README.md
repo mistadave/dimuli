@@ -8,7 +8,7 @@ Das eigenständige Cargo-Projekt vergleicht lokale Erkennungsmodelle. Es ändert
 tools/recognition-bench/scripts/build-models.sh
 ```
 
-Das Skript braucht `python3.11`, legt `.venv` an, lädt die Gewichte (`fetch-models.sh`), exportiert die Szenenmodelle nach `models/` und prüft alle Prüfsummen. Die Referenzwerte in `reference/` stammen aus ONNX Runtime und werden nur nach einer Änderung an Modellen oder Vorverarbeitung neu erzeugt:
+Das Skript braucht `python3.11`, legt `.venv` an, lädt die Gewichte (`fetch-models.sh`), exportiert die Szenenmodelle nach `models/` und prüft alle Prüfsummen. Bis eine korrigierte Pillow-Version veröffentlicht ist, wird der Quellstand mit der Korrektur für CVE-2026-137940 gebaut. Dafür werden zusätzlich ein C/C++-Compiler sowie die Entwicklungsdateien für Python, libjpeg und zlib benötigt (unter Debian/Ubuntu: `build-essential python3.11-dev libjpeg-dev zlib1g-dev`). Die Referenzwerte in `reference/` stammen aus ONNX Runtime und werden nur nach einer Änderung an Modellen oder Vorverarbeitung neu erzeugt:
 
 ```sh
 cd tools/recognition-bench && .venv/bin/python -I python/reference.py

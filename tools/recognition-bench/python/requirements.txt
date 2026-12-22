@@ -1,6 +1,6 @@
 # Model export and reference values only; nothing here ships with the app.
-# Installed by scripts/build-models.sh into .venv (wheels only). torch and
-# torchvision come from the CPU index of pytorch.org.
+# Installed by scripts/build-models.sh into .venv (wheels, except Pillow).
+# torch and torchvision come from the CPU index of pytorch.org.
 torch==2.16.0
 torchvision==0.29.2
 timm==1.0.32
@@ -10,5 +10,6 @@ tokenizers==0.23.3
 safetensors==0.8.0
 huggingface_hub==2.8.0
 numpy==2.4.6
-pillow==13.0.0
+# CVE-2026-137940: use the upstream fix until a patched release is available.
+pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz#sha256=df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05
 pyyaml==6.0.5

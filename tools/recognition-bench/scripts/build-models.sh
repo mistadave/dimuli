@@ -20,7 +20,8 @@ if [[ ! -f "$stamp" || $(<"$stamp") != "$wanted" ]]; then
     # dependencies, so that no other package is taken from that index.
     mapfile -t torch < <(grep -E '^torch(vision)?==' "$requirements")
     "${pip[@]}" --no-deps --index-url https://download.pytorch.org/whl/cpu "${torch[@]}"
-    "${pip[@]}" -r "$requirements"
+    # Allow a source build only for Pillow while its security fix is unreleased.
+    "${pip[@]}" --no-binary pillow -r "$requirements"
     printf '%s\n' "$wanted" > "$stamp"
 fi
 
