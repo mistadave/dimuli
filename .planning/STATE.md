@@ -111,6 +111,7 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-03: Rust owns the canvas size (fit_canvas, canvas written with the cells in one apply) against the aspect flicker; gesture fast path for move/pinch/scroll with full-refresh fallback on message_seq/screen change; Platform::share_supported without default body (desktop false); POLI-02 marked complete, POLI-01 waits for the 06-08 device check, PERF-01 continues in 06-04/06-06/06-08
 - [Phase 05]: 05-06: A1 (back on API 33) and A2 (edge-to-edge on API 33) confirmed on dimuli_api33 without code change; check-apk.sh proves 16 KB alignment, no permissions, minSdk 33/targetSdk 37 on the full APK
 - [Phase 10.2]: Owner provisionally approved the cascade and model versioning; measurements and final acceptance remain for 10.2-13.
+- [Phase 10.2]: Owner raised the first-scan limit from 30 s to about 3 minutes (`scan_limit_s: 180`) after the OnePlus measured 117 s for the cascade; the cascade stays.
 
 ### Pending Todos
 
@@ -137,5 +138,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 Last session: 2026-12-22T08:56:30.198Z
 Stopped at: Completed 10.2-05-PLAN.md
-Next action: owner decision on the scan time (OnePlus, 320 px, 4 threads, 3000 photos: faces 28.5 s, variant A 117 s, variant B 71 s, limit 30 s), then 10.2-06. 10.2-03 Tasks 2–3 with owner photos remain for 10.2-13.
+Next action: 10.2-06. 10.2-03 Tasks 2–3 with owner photos remain for 10.2-13.
 Resume file: None
