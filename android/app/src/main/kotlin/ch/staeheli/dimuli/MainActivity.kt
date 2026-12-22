@@ -66,6 +66,13 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    /** Photos of the large suggestion preview; one per activity, shut down in [onDestroy]. */
+    private val largeHolder = lazy {
+        LargeImageLoader(contentResolver) { token, id, width, height, rgba ->
+            native { nativeLargeImage(token, id, width, height, rgba) }
+        }
+    }
+
     /**
      * Picker URI string -> cache copy for every image the Rust side may still use. Touched only on [io].
      * Copies survive further picks (append); [forgetPicked] removes them.
@@ -104,6 +111,7 @@ class MainActivity : NativeActivity() {
         super.onStart()
         // Before onResume reports the access, on which Rust continues a stopped scan.
         if (scannerHolder.isInitialized()) scanner.resume()
+        if (largeHolder.isInitialized()) largeHolder.value.resume()
     }
 
     override fun onResume() {
@@ -117,6 +125,7 @@ class MainActivity : NativeActivity() {
         // Nobody sees suggestions now; stop the scan and accept none until onStart (Rust restarts it on the
         // next resume if needed).
         scanner.pause()
+        if (largeHolder.isInitialized()) largeHolder.value.pause()
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
@@ -131,6 +140,7 @@ class MainActivity : NativeActivity() {
         backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         backCallback = null
         if (scannerHolder.isInitialized()) scanner.shutdown()
+        if (largeHolder.isInitialized()) largeHolder.value.shutdown()
         io.shutdown()
         super.onDestroy()
     }
@@ -426,6 +436,18 @@ class MainActivity : NativeActivity() {
         scanner.prepareThumbnails(ids.copyOf(), withLocation, gallerySink)
 
     /**
+     * Rust: `loadLargeImages(token: long, ids: long[], edge: int) -> void`, JNI signature `(J[JI)V`.
+     * Replaces an earlier load and returns at once; each photo answers through [nativeLargeImage].
+     */
+    fun loadLargeImages(token: Long, ids: LongArray, edge: Int) =
+        largeHolder.value.load(token, ids.copyOf(), edge)
+
+    /** Rust: `cancelLargeImages() -> void`, JNI signature `()V`. */
+    fun cancelLargeImages() {
+        if (largeHolder.isInitialized()) largeHolder.value.cancel()
+    }
+
+    /**
      * Rust: `openPhotos(ids: long[]) -> void`, JNI signature `([J)V`. Builds content URIs from the numeric
      * ids (at most [MAX_OPEN_PHOTOS]) and answers through the pick copy path: [nativePickCopying], then
      * [nativeImagesPicked]. Returns at once; copying runs on [io].
@@ -488,6 +510,12 @@ class MainActivity : NativeActivity() {
 
     /** Rust: `native_gallery_scan_done`, JNI signature `(JZ)V`. Terminal result of the scan pass `token`. */
     private external fun nativeGalleryScanDone(token: Long, complete: Boolean)
+
+    /**
+     * Rust: `native_large_image` in platform/android.rs, JNI signature `(JJII[B)V`. RGBA pixels of one
+     * photo of the large preview; null if it cannot be read.
+     */
+    private external fun nativeLargeImage(token: Long, id: Long, width: Int, height: Int, pixels: ByteArray?)
 
     /**
      * Rust: `native_analyse` in platform/android.rs, JNI signature `([BII)[J`. Blocks the calling scan

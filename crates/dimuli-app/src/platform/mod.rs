@@ -6,6 +6,9 @@
 #[cfg(target_os = "android")]
 mod android;
 mod desktop;
+mod desktop_large;
+#[cfg(any(target_os = "android", test))]
+mod large_event;
 #[cfg(any(target_os = "android", test))]
 mod native_events;
 
@@ -106,6 +109,17 @@ pub struct GalleryBatch {
     pub photos: Vec<PhotoRecord>,
 }
 
+/// One photo decoded for the large preview: upright, `width * height * 4` bytes of RGBA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LargePixels {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Row-major RGBA bytes.
+    pub rgba: Vec<u8>,
+}
+
 /// Platform services. All methods return immediately; the outcome arrives as a [`PlatformEvent`].
 pub trait Platform {
     /// Lets the user choose images; `max` is a hint for the picker's selection limit. Answers with
@@ -159,6 +173,12 @@ pub trait Platform {
     /// Requests priority analysis. Answers with an extra gallery batch when available and never with
     /// [`PlatformEvent::GalleryScanDone`]: that event ends the running scan pass, not this request.
     fn prepare_thumbnails(&self, ids: &[u64], with_location: bool);
+    /// Decodes photos for the large preview, the long edge at most about `edge` pixels. Replaces an earlier
+    /// load. Answers with one [`PlatformEvent::LargeImage`] per photo unless cancelled or replaced, or the app
+    /// leaves the foreground.
+    fn load_large_images(&self, token: u64, ids: &[u64], edge: u32);
+    /// Stops the running [`Platform::load_large_images`].
+    fn cancel_large_images(&self);
     /// Opens gallery photos. Answers with [`PlatformEvent::ImagesPicked`] or [`PlatformEvent::PickFailed`].
     fn open_photos(&self, ids: &[u64]);
     /// Stops gallery work and clears app-owned thumbnails.
@@ -190,6 +210,12 @@ pub enum PlatformEvent {
     /// known photos count as finished. Sent while the pass analyses, at least about once a second when
     /// photos finish.
     GalleryProgress { token: u64, done: u32, total: u32 },
+    /// One photo of the large-preview load `token`; `None` if it cannot be read.
+    LargeImage {
+        token: u64,
+        id: u64,
+        image: Option<LargePixels>,
+    },
     /// The gallery pass started with `token` finished. An interrupted or failed pass reports false. The
     /// app ignores the event unless `token` belongs to the pass it is waiting for.
     GalleryScanDone { token: u64, complete: bool },

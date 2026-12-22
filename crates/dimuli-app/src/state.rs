@@ -21,12 +21,19 @@ use crate::gallery::{
     SuggestJob, SuggestResult, classify_access,
 };
 use crate::images::{ImageStore, LoadedImage, preview_max_edge, previews_over_budget};
+use crate::large_preview::LargeCache;
 use crate::platform::{AccessFacts, GalleryBatch, MAX_THUMBNAIL_REQUEST};
 use crate::settings::{
     AppSettings, CONSENT_TEXT_VERSION, JPEG_QUALITY_PRESETS, LocationConsent, StorageConsent,
 };
 use crate::texts;
 use crate::view::{self, BACKGROUND_PRESETS, SwapHighlight};
+
+mod preview;
+
+pub(crate) use preview::Viewer;
+#[cfg(test)]
+pub(crate) use preview::{PreviewItem, PreviewOrigin};
 
 /// Movement in pixels after which a press becomes a drag instead of a (long) press.
 const DRAG_SLOP_PX: f32 = 10.0;
@@ -46,6 +53,8 @@ pub(crate) enum Screen {
     Catalog,
     /// Gallery suggestions belonging to one criterion.
     CatalogCriterion(Criterion),
+    /// One suggestion large, paged within the list it was opened from.
+    Preview,
     /// In-app explanation before a system permission prompt.
     Explain(Permission),
 }
@@ -312,6 +321,15 @@ pub(crate) struct AppState {
     pub(crate) confirm_new_collage: bool,
     /// The gallery photos of a suggestion that wait for the "new collage?" confirmation to open.
     pub(crate) pending_open: Option<Vec<u64>>,
+    /// The open suggestion preview; also kept while the editor shows the collage made from it.
+    pub(crate) viewer: Option<Viewer>,
+    pub(crate) large: LargeCache,
+    /// The photos of the suggestion that is being opened.
+    opening: Option<Vec<u64>>,
+    /// The suggestion the retained collage was made from, while it holds exactly those photos.
+    collage_source: Option<Vec<u64>>,
+    /// The suggestion shown last, so its list can keep it in view.
+    pub(crate) last_viewed: Option<Vec<u64>>,
     /// The "also save to the gallery?" dialog of the share button is open.
     pub(crate) confirm_share: bool,
     /// The JPEG waiting for the gallery save of a "save and share" to answer; shared afterwards, then dropped.
@@ -373,6 +391,11 @@ impl AppState {
             touch_target: 0.0,
             confirm_new_collage: false,
             pending_open: None,
+            viewer: None,
+            large: LargeCache::default(),
+            opening: None,
+            collage_source: None,
+            last_viewed: None,
             confirm_share: false,
             pending_share: None,
             export_stamp: None,
@@ -537,6 +560,7 @@ impl AppState {
             return false;
         }
         self.busy = Some(Busy::Picking);
+        self.opening = None;
         self.message = None;
         true
     }
@@ -609,7 +633,8 @@ impl AppState {
             self.busy,
             None | Some(Busy::Picking | Busy::Copying | Busy::CopyingShown)
         );
-        if !waiting || self.screen != Screen::Start {
+        let on_screen = self.screen == Screen::Start || self.opening_from_preview();
+        if !waiting || !on_screen {
             self.discarded.append(&mut paths);
             return None;
         }
@@ -780,6 +805,7 @@ impl AppState {
                 collage.set_style(self.settings.style());
                 log::info!("collage ready: {} images", collage.cells().len());
                 self.collage = Some(collage);
+                self.collage_source = self.opening.take();
                 self.templates = templates;
                 self.template_index = Some(0);
                 self.screen = Screen::Editor;
@@ -832,6 +858,7 @@ impl AppState {
         let total = metas.len();
         match self.rebuild_collage(metas) {
             Ok(()) => {
+                self.collage_source = None;
                 log::info!("images added: {} new", new.len());
                 // Same line as after a first pick, so logs show the resulting count either way.
                 log::info!("collage ready: {total} images");
@@ -941,6 +968,7 @@ impl AppState {
         }
         match self.rebuild_collage(remaining) {
             Ok(()) => {
+                self.collage_source = None;
                 let path = self.images.remove(id);
                 self.discarded.extend(path);
                 if self.thumbnails_failed == Some(id) {
@@ -1211,6 +1239,7 @@ impl AppState {
     }
 
     fn apply_gallery_access(&mut self, facts: AccessFacts, initial: bool) -> Vec<GalleryCommand> {
+        self.restart_large();
         // Leaving the app cancels thumbnail requests without an answer; ask again.
         self.gallery.requested_thumbs.clear();
         let previous = self.gallery.access;
@@ -1443,6 +1472,14 @@ impl AppState {
             {
                 wanted.push(item.photos.clone());
             }
+        }
+        if self.screen == Screen::Preview
+            && let Some(viewer) = &self.viewer
+        {
+            // The shown one and its neighbours first; their small preview stands in for the sharp one.
+            let around: Vec<Vec<u64>> = viewer.around().into_iter().map(<[u64]>::to_vec).collect();
+            wanted.retain(|ids| !around.contains(ids));
+            wanted.splice(0..0, around);
         }
         wanted.truncate(MAX_PREVIEWS);
         wanted
@@ -1682,6 +1719,7 @@ impl AppState {
             return false;
         }
         self.screen = Screen::CatalogCriterion(criterion);
+        self.last_viewed = None;
         true
     }
 
@@ -1867,6 +1905,12 @@ impl AppState {
         } else if self.color_picker.take().is_some() {
             // Back cancels the dialog instead of leaving the screen behind it.
             BackOutcome::Handled
+        } else if self.screen == Screen::Preview {
+            // While the photos open, back waits: their answer needs the preview.
+            if self.busy.is_none() {
+                self.close_viewer();
+            }
+            BackOutcome::Handled
         } else if self.screen == Screen::About {
             self.screen = Screen::Settings;
             BackOutcome::Handled
@@ -1883,7 +1927,11 @@ impl AppState {
             self.screen = Screen::Start;
             BackOutcome::Handled
         } else if self.screen == Screen::Editor {
-            self.screen = Screen::Start;
+            self.screen = if self.viewer.is_some() {
+                Screen::Preview
+            } else {
+                Screen::Start
+            };
             self.gesture = Gesture::Idle;
             self.comparing = false;
             self.message = None;
@@ -1935,8 +1983,8 @@ impl AppState {
 
     /// Discards the collage and every selected image and shows the empty start screen.
     /// Does nothing unless the confirm dialog is open, so a late tap cannot discard without asking.
-    /// If the dialog was opened by a suggestion, that suggestion opens now (see
-    /// [`AppState::open_suggestion`]) and the platform command is returned.
+    /// If the dialog was opened by the suggestion preview, that suggestion opens now (see
+    /// [`AppState::edit_preview`]) and the platform command is returned.
     pub(crate) fn confirm_new_collage(&mut self) -> Vec<GalleryCommand> {
         if !self.confirm_new_collage {
             return Vec::new();
@@ -1954,46 +2002,16 @@ impl AppState {
         pending.map_or_else(Vec::new, |ids| self.start_open(ids))
     }
 
-    /// Opens the photo list registered for `key` when the shown card was rendered as a new
-    /// collage. It goes through the same path as a pick: the start screen with the invisible picker lock
-    /// ([`Busy::Picking`]) and [`GalleryCommand::OpenPhotos`]; the platform answers with `ImagesPicked`, which
-    /// runs [`AppState::begin_loading`] and [`AppState::finish_loading`] unchanged (never in append mode).
-    /// A retained collage is only discarded after the "new collage?" confirmation. Returns no command
-    /// (and changes nothing) while busy, behind a dialog, outside start/catalogue screens or for an unknown key.
-    pub(crate) fn open_suggestion(&mut self, key: i32) -> Vec<GalleryCommand> {
-        if !matches!(
-            self.screen,
-            Screen::Start | Screen::Catalog | Screen::CatalogCriterion(_)
-        ) || !self.gallery_can_navigate()
-            || !self.settings.gallery.suggestions
-            || !self.gallery.access.readable()
-        {
-            return Vec::new();
-        }
-        let Some(ids) = self
-            .gallery
-            .card_keys
-            .photos(key)
-            .filter(|ids| {
-                !ids.is_empty() && ids.iter().all(|id| self.gallery.photos.contains_key(id))
-            })
-            .map(<[u64]>::to_vec)
-        else {
-            return Vec::new();
-        };
-        if self.collage.is_some() {
-            self.pending_open = Some(ids);
-            self.confirm_new_collage = true;
-            return Vec::new();
-        }
-        self.start_open(ids)
-    }
-
     /// The start of a suggestion open: like a started pick, but the platform gets the gallery ids.
     fn start_open(&mut self, ids: Vec<u64>) -> Vec<GalleryCommand> {
-        self.screen = Screen::Start;
+        self.screen = if self.viewer.is_some() {
+            Screen::Preview
+        } else {
+            Screen::Start
+        };
         self.busy = Some(Busy::Picking);
         self.message = None;
+        self.opening = Some(ids.clone());
         vec![GalleryCommand::OpenPhotos { ids }]
     }
 
@@ -2012,6 +2030,8 @@ impl AppState {
             self.discarded.extend(paths);
         }
         self.collage = None;
+        self.collage_source = None;
+        self.opening = None;
         self.templates.clear();
         self.template_index = None;
         self.images.clear();
@@ -2762,7 +2782,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     /// An installation that answered the current photo explainer, so no renewal opens.
-    fn answered_state() -> AppState {
+    pub(super) fn answered_state() -> AppState {
         let mut state = AppState::new();
         state.settings.gallery.photos_consent_version = CONSENT_TEXT_VERSION;
         state
@@ -2926,7 +2946,7 @@ mod tests {
         assert!(state.gallery.start_cards.is_empty());
     }
 
-    fn analyze_photo(id: u64) -> collage_core::suggest::PhotoInfo {
+    pub(super) fn analyze_photo(id: u64) -> collage_core::suggest::PhotoInfo {
         collage_core::suggest::PhotoInfo {
             id,
             taken_utc_ms: 1_700_000_000_000,
@@ -3147,7 +3167,7 @@ mod tests {
         commands
     }
 
-    fn readable_gallery(location: bool) -> AccessFacts {
+    pub(super) fn readable_gallery(location: bool) -> AccessFacts {
         AccessFacts {
             images: true,
             location,
@@ -3507,7 +3527,7 @@ mod tests {
         assert_eq!(s.request_back(), BackOutcome::NotHandled);
     }
 
-    fn suggestion(
+    pub(super) fn suggestion(
         criterion: Criterion,
         photos: &[u64],
         newest_utc_ms: i64,
@@ -3527,7 +3547,7 @@ mod tests {
     }
 
     /// A readable gallery with these suggestions; `start` holds the start picks.
-    fn suggestion_state(
+    pub(super) fn suggestion_state(
         suggestions: Vec<collage_core::suggest::Suggestion>,
         start: Vec<usize>,
     ) -> AppState {
@@ -3749,7 +3769,7 @@ mod tests {
         assert_eq!(s.gallery.start_cards, [new]);
     }
 
-    fn give_thumbnails(state: &mut AppState, ids: impl IntoIterator<Item = u64>) {
+    pub(super) fn give_thumbnails(state: &mut AppState, ids: impl IntoIterator<Item = u64>) {
         for id in ids {
             state
                 .gallery
@@ -3758,7 +3778,7 @@ mod tests {
         }
     }
 
-    fn preview_ok(state: &AppState, ids: &[u64]) -> PreviewResult {
+    pub(super) fn preview_ok(state: &AppState, ids: &[u64]) -> PreviewResult {
         PreviewResult {
             seq: state.gallery.preview_seq,
             ids: ids.to_vec(),
@@ -3774,7 +3794,7 @@ mod tests {
             s.open_suggestion(1),
             [GalleryCommand::OpenPhotos { ids: vec![4, 5, 6] }]
         );
-        assert_eq!(s.screen, Screen::Start);
+        assert_eq!(s.screen, Screen::Preview);
         assert_eq!(s.busy, Some(Busy::Picking));
         assert!(!s.confirm_new_collage && s.pending_open.is_none());
     }
@@ -3830,7 +3850,7 @@ mod tests {
             [GalleryCommand::OpenPhotos { ids: vec![7, 8] }]
         );
         assert!(s.collage.is_none() && !s.confirm_new_collage && s.pending_open.is_none());
-        assert_eq!(s.screen, Screen::Start);
+        assert_eq!(s.screen, Screen::Preview);
         assert_eq!(s.busy, Some(Busy::Picking));
 
         let mut s = retained();
@@ -4165,11 +4185,11 @@ mod tests {
         state.begin_loading(paths(MAX_IMAGES)).unwrap()
     }
 
-    fn paths(count: usize) -> Vec<PathBuf> {
+    pub(super) fn paths(count: usize) -> Vec<PathBuf> {
         (0..count).map(|i| format!("img-{i}").into()).collect()
     }
 
-    fn loaded_at(path: &str, width: u32, height: u32) -> LoadedImage {
+    pub(super) fn loaded_at(path: &str, width: u32, height: u32) -> LoadedImage {
         LoadedImage {
             path: path.into(),
             ..loaded(width, height)
@@ -4623,7 +4643,7 @@ mod tests {
     }
 
     /// An editor with 3 distinct paths, template 1, a non-default aspect, Warm and one zoomed cell.
-    fn retained_editor() -> AppState {
+    pub(super) fn retained_editor() -> AppState {
         let mut state = AppState::new();
         let request = state.begin_loading(paths(3)).unwrap();
         let results = (0..3)

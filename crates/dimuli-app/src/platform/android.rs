@@ -16,6 +16,7 @@ use jni::refs::Global;
 use jni::{Env, JValue, JavaVM, jni_sig, jni_str, native_method};
 use slint::android::AndroidApp;
 
+use super::large_event::{large_image_event, large_size_is_valid};
 use super::native_events::{
     MAX_BATCH_ROWS, MAX_BATCH_STRINGS, STRIDE, access_facts, analyse_input_is_valid,
     analysis_words, gallery_batch_event, gallery_progress_event, images_picked_event,
@@ -483,6 +484,42 @@ impl Platform for AndroidPlatform {
         }
     }
 
+    /// Starts Kotlin `loadLargeImages`. A failed call only leaves the small preview in place.
+    fn load_large_images(&self, token: u64, ids: &[u64], edge: u32) {
+        let Ok(token) = i64::try_from(token) else {
+            log::error!("large preview token out of range");
+            return;
+        };
+        let ids: Vec<_> = ids
+            .iter()
+            .filter_map(|id| i64::try_from(*id).ok())
+            .take(collage_core::MAX_IMAGES)
+            .collect();
+        let edge = i32::try_from(edge).unwrap_or(i32::MAX);
+        let result = self.with_activity(|env, activity| {
+            let array = env.new_long_array(ids.len())?;
+            array.set_region(env, 0, &ids)?;
+            env.call_method(
+                activity,
+                jni_str!("loadLargeImages"),
+                jni_sig!((token: jlong, ids: jlong[], edge: jint) -> void),
+                &[
+                    JValue::Long(token),
+                    JValue::Object(&array),
+                    JValue::Int(edge),
+                ],
+            )?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::error!("cannot load the large preview: {error}");
+        }
+    }
+
+    fn cancel_large_images(&self) {
+        self.call_void(jni_str!("cancelLargeImages"));
+    }
+
     /// Opens selected gallery IDs through Kotlin `openPhotos`.
     fn open_photos(&self, ids: &[u64]) {
         let ids: Vec<_> = ids
@@ -539,7 +576,12 @@ impl Platform for AndroidPlatform {
 
 // jni 0.22.4's macro expansion calls AtomicBool::fetch_update (deprecated since Rust 1.99).
 #[allow(deprecated)]
-const NATIVES: [jni::NativeMethod<'static>; 12] = [
+const NATIVES: [jni::NativeMethod<'static>; 13] = [
+    native_method! {
+        fn native_large_image(token: jlong, id: jlong, width: jint, height: jint, pixels: jbyte[]),
+        fn = native_large_image,
+        error_policy = LogErrorAndDefault
+    },
     native_method! {
         fn native_back_pressed(),
         fn = native_back_pressed,
@@ -728,6 +770,29 @@ fn native_gallery_progress<'local>(
     match gallery_progress_event(token, done, total) {
         Some(event) => post_event(event),
         None => log::warn!("discarding invalid scan progress"),
+    }
+    Ok(())
+}
+
+/// Kotlin decoded one photo of the large preview; `pixels` is null if it cannot be read.
+fn native_large_image<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    token: i64,
+    id: i64,
+    width: i32,
+    height: i32,
+    pixels: JByteArray<'local>,
+) -> jni::errors::Result<()> {
+    // Check the size before copying the buffer out of the JVM.
+    let rgba = if !pixels.is_null() && large_size_is_valid(width, height, pixels.len(env)?) {
+        Some(env.convert_byte_array(&pixels)?)
+    } else {
+        None
+    };
+    match large_image_event(token, id, width, height, rgba) {
+        Some(event) => post_event(event),
+        None => log::warn!("discarding a large preview photo with an invalid token or id"),
     }
     Ok(())
 }

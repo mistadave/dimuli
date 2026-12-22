@@ -259,6 +259,11 @@ pub(crate) fn photo_count(n: usize) -> String {
     }
 }
 
+/// Where the large preview stands in its list, counted from one.
+pub(crate) fn preview_position(number: usize, total: usize) -> String {
+    format!("{number} von {total}")
+}
+
 /// "1 Vorschlag" / "n Vorschläge": the count of a catalogue row.
 pub(crate) fn suggestion_count(n: usize) -> String {
     if n == 1 {

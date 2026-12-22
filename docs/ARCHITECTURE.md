@@ -76,6 +76,7 @@ Gesichter, Farbwerte), Ausgabe je Vorschlag `Suggestion { criterion, title, phot
 - **„Farbige Momente“** (K17) ist bewusst neutral: Der `FaceDetector` übersieht auf vielen Gruppenfotos die Gesichter, „Landschaft“ wäre oft
   falsch. Bessere Erkennung: Meilenstein 15.
 - `render_preview(collage, sources, long_edge)` (Modul `render`) rendert die Mini-Vorschau mit derselben `compose`-Funktion wie der Export.
+- `render_preview_from(collage, long_edge, load)` rendert dieselbe Komposition aus schon dekodierten, aufrechten Bildern im Speicher (große Vorschau).
 
 ### Datenmodell
 
@@ -150,6 +151,7 @@ pub fn apply_adjustments(rgba: &mut [u8], width: u32, height: u32, luts: &Filter
 | `settings.rs` | `AppSettings` (Standardwerte des Benutzers, `Default` = Werkseinstellung): Format, Abstand, Rand, Ecken, Hintergrund (Preset-Index oder eigene Farbe), Export-Langkante (`EXPORT_SIZE_PRESETS` 2000/3000/4000/6000 px) und JPEG-Qualität (`JPEG_QUALITY_PRESETS` 75/85/95 plus „Eigene“ 25–100 in 1er-Schritten, `set_jpeg_quality`); Setter liefern „geändert“ (= Speichern nötig); `to_text`/`parse` (tolerant, nie Fehler); `load`/`save` (atomar: Temp-Datei + `rename`); Details siehe „Einstellungen“ unten |
 | `recognition/` | Lokale Bilderkennung (tract: Gesichter mit YuNet, Naturwert mit den Szenenmodellen) ohne UI und Plattform-I/O, auch vom Vergleichsprogramm `tools/recognition-bench` eingebunden: `Recognizer::load` liest `manifest.tsv` und die Modelle über eine Lesefunktion der Plattform, `analyse` nimmt RGBA-Pixel (Kante höchstens 512 px); Gesichter und Motiv sind unabhängig voneinander „unbekannt“, als analysiert gilt ein Foto nur mit beidem. Fehlen oder scheitern die Szenenmodelle beim Laden, bleiben die Gesichter (`scene_load_error`); den ersten Fehlschlag einer Analyse holt die Plattform mit `take_failure` ab und loggt ihn. `scenes.rs`: die Rollen im Manifest wählen die Variante (Kaskade, nur MobileNetV4, nur TinyCLIP); in der Kaskade läuft das grosse Modell erst ab dem Vorfilterwert `SCENE_PREFILTER` (0,200), sonst ist der Naturwert 0; `large_runs` zählt seine Aufrufe. Jede Änderung an Vorverarbeitung oder Schwellen erhöht `RECOGNITION_VERSION` |
 | `gallery.rs` | Auto-Collage-Zustand `GalleryState` (Zugriff, Fotos, Vorschläge, Start-Auswahl, Vorschauen, Scan- und Job-Merker), Einwilligungsmodell (`GalleryConsent`, `classify_access`), `GalleryCommand`s für die Plattform und die reinen Job-Funktionen `run_suggest`, `run_analyze`, `run_preview`. Die Übergänge stehen in `state.rs` (`gallery_*`, `begin_*`/`finish_*`), die Threads startet `controller.rs` |
+| `large_preview.rs` | Scharfe Bilder der großen Vorschau: `LargeCache` (höchstens gezeigter Vorschlag und Nachbarn), ein Ladeauftrag zugleich (`LargeCommand`), `run_large` komponiert im Thread `large-preview`. Die Übergänge stehen in `state/preview.rs`, das View-Modell in `view/preview.rs`, die Anbindung in `controller/large.rs` |
 | `analysis_store.rs` | Versioniertes Speicherformat für Analyse- (`analysis.bin`) und Ortsergebnisse (`locations.bin`) mit einem Schreib-Thread (`StoreHandle`); Löschen entwertet ältere Schreib- und Ladeaufträge und entfernt auch die Temp-Datei. Wann geladen, geschrieben und gelöscht wird, steht unter „Gespeicherte Ergebnisse“ |
 | `texts.rs` | Vom Rust-Code erzeugte deutsche Meldungen (Texte der `.slint`-Dateien: `ui/texts.slint`) |
 | `ui/` | `app.slint` (Einstieg), `backend.slint` (`global Backend`: alle Properties/Callbacks zwischen UI und Rust), `theme.slint`, `texts.slint`, `types.slint` (Structs), je eine Komponente pro Datei |
@@ -183,6 +185,8 @@ pub trait Platform {
     fn read_locations(&self, token: u64, window: ScanWindow);  // nur GPS nachlesen → GalleryBatch …, GalleryScanDone
     fn prepare_thumbnails(&self, ids: &[u64], with_location: bool); // einzelne Fotos vorziehen → GalleryBatch
     fn open_photos(&self, ids: &[u64]);                // Vorschlag öffnen → ImagesPicked
+    fn load_large_images(&self, token: u64, ids: &[u64], edge: u32); // ersetzt den Auftrag → LargeImage je Foto
+    fn cancel_large_images(&self);
     fn cancel_gallery_scan(&self);                     // stoppt und löscht die Vorschaubilder im Cache
     fn local_utc_offset_min(&self) -> i16;
 }
@@ -194,6 +198,7 @@ pub enum PlatformEvent {
     Shared(Result<(), String>),
     GalleryAccessChanged(AccessFacts),
     GalleryBatch(GalleryBatch),                        // Grunddaten, Analyse oder Orte
+    LargeImage { token: u64, id: u64, image: Option<LargePixels> }, // RGBA eines Fotos; None = nicht lesbar
     GalleryScanDone { token: u64, complete: bool },    // genau eines je Lauf, auch bei Abbruch
     BackPressed,
 }
@@ -254,6 +259,15 @@ bewusst hingenommen, D-07): dort funktionieren Pinch-Zoom und das Ablegen beim T
      Analyse, bei Teilzugriff „Auswahl ändern“, ohne Erlaubnis die Einwilligungskarte. Alle Karten sind gleich groß (`Theme.suggestion-card-width`).
    - **Erklärbildschirm (`Screen::Explain`):** für Fotozugriff (normal, mit Begründung, dauerhaft abgelehnt) und für Ortsdaten; Zurück = „Nicht jetzt“.
    - **Katalog (`Screen::Catalog`)** mit allen Kriterien, leere ausgegraut mit Grund, und **Kriterien-Raster (`Screen::CatalogCriterion`)**, neueste zuerst.
+   - **Große Vorschau (`Screen::Preview`, D-30):** Antippen einer Karte (Start oder Kriterien-Raster) zeigt den Vorschlag so groß wie möglich, mit Titel, Anzahl,
+     „2 von 7“ und „Als Collage bearbeiten“; im Querformat stehen die Angaben daneben. Blättern per seitlichem Wischen (Schwelle in Rust), Pfeilknöpfen oder
+     Pfeiltasten, ohne Umlauf. Die Liste wird beim Öffnen kopiert, ein laufender Scan ordnet sie nicht um; Vorschläge mit verschwundenen Fotos fallen heraus,
+     betrifft es den gezeigten (oder sind Vorschläge aus bzw. der Zugriff weg), geht es zurück zur Liste. „Als Collage bearbeiten“ nutzt `OpenPhotos`; die Rückfrage
+     zum Verwerfen kommt erst hier, und die aus demselben Vorschlag erstellte, unveränderte Auswahl wird ohne Rückfrage fortgesetzt. Zurück: Editor → Vorschau →
+     Herkunft; das Raster merkt sich seine Scrollstelle (`remembered-scroll-view.slint`) und hält die zuletzt gezeigte Karte sichtbar.
+     Zuerst steht die Mini-Vorschau da, dann eine scharfe Fassung (lange Kante 1280 px, Fotos höchstens 1024 px): Android `LargeImageLoader.kt` (MediaStore
+     `loadThumbnail`, Pixel per JNI, keine Dateien), erst der gezeigte Vorschlag, dann die Nachbarn (nicht während eines Scans). `onStop` bricht ab, die nächste
+     Zugriffsmeldung fordert neu an.
      Zurück: Raster → Katalog → Start.
    - **Einstellungen:** „Vorschläge anzeigen“, „Ortsdaten nutzen“, „App-Berechtigungen öffnen“. Die Einwilligungen stehen in `settings.txt`
      (`suggestions`, `gallery_location`, `gallery_asked`); „Zurücksetzen“ behält sie.

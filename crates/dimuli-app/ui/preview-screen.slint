@@ -1,0 +1,171 @@
+import { Theme } from "theme.slint";
+import { Texts } from "texts.slint";
+import { Backend } from "backend.slint";
+import { AppButton } from "app-button.slint";
+import { BackBar } from "back-bar.slint";
+
+// The collage as large as the space allows. A finger moving across it pages (Rust decides).
+component PreviewPicture inherits Rectangle {
+    if Backend.preview-ready: Image {
+        width: parent.width;
+        height: parent.height;
+        source: Backend.preview-image;
+        image-fit: contain;
+    }
+    if !Backend.preview-ready: Text {
+        text: Texts.preview-loading;
+        font-size: Theme.font-m;
+        color: Theme.on-surface-muted;
+    }
+    area := TouchArea {
+        // A cancelled press (the system took the gesture) reports no release, so it never pages.
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                Backend.preview-swiped(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+            }
+        }
+    }
+}
+
+component PageButton inherits Rectangle {
+    in property <string> symbol;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: Theme.touch-target;
+    height: Theme.touch-target;
+    border-radius: Theme.radius-s;
+    background: area.pressed && root.enabled ? Theme.surface-raised : Theme.surface;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    Text {
+        text: root.symbol;
+        font-size: Theme.font-l;
+        color: root.enabled ? Theme.on-surface : Theme.disabled;
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Title, position with the arrows and the way into the editor.
+component PreviewDetails inherits VerticalLayout {
+    spacing: Theme.spacing-s;
+    alignment: center;
+
+    Text {
+        text: Backend.preview-title;
+        wrap: word-wrap;
+        overflow: elide;
+        horizontal-alignment: center;
+        font-size: Theme.font-m;
+        font-weight: 700;
+        color: Theme.on-surface;
+    }
+    HorizontalLayout {
+        alignment: space-between;
+
+        PageButton {
+            symbol: "‹";
+            label: Texts.previous-suggestion;
+            enabled: Backend.preview-has-previous;
+            clicked => {
+                Backend.preview-step(-1);
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+
+            Text {
+                text: Backend.preview-position;
+                horizontal-alignment: center;
+                font-size: Theme.font-m;
+                color: Theme.on-surface;
+            }
+            Text {
+                text: Backend.preview-count;
+                horizontal-alignment: center;
+                font-size: Theme.font-s;
+                color: Theme.on-surface-muted;
+            }
+        }
+        PageButton {
+            symbol: "›";
+            label: Texts.next-suggestion;
+            enabled: Backend.preview-has-next;
+            clicked => {
+                Backend.preview-step(1);
+            }
+        }
+    }
+    AppButton {
+        text: Texts.edit-as-collage;
+        primary: true;
+        clicked => {
+            Backend.edit-preview();
+        }
+    }
+}
+
+// One suggestion large (D-30); in wide windows the details stand beside the collage.
+export component PreviewScreen inherits Rectangle {
+    property <bool> wide: self.width > self.height;
+
+    forward-focus: keys;
+    init => {
+        keys.focus();
+    }
+    // Arrow keys for the desktop.
+    keys := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) {
+                Backend.preview-step(-1);
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                Backend.preview-step(1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    VerticalLayout {
+        BackBar { }
+        if !root.wide: VerticalLayout {
+            padding: Theme.spacing-m;
+            spacing: Theme.spacing-m;
+
+            PreviewPicture {
+                vertical-stretch: 1;
+            }
+            PreviewDetails {
+                vertical-stretch: 0;
+            }
+        }
+        if root.wide: HorizontalLayout {
+            padding: Theme.spacing-m;
+            spacing: Theme.spacing-m;
+
+            PreviewPicture {
+                horizontal-stretch: 1;
+            }
+            PreviewDetails {
+                width: Theme.side-panel-width;
+            }
+        }
+    }
+}

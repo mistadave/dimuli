@@ -1,0 +1,34 @@
+import { ScrollView } from "std-widgets.slint";
+import { Backend } from "backend.slint";
+
+// A scroll view that comes back where it was left (`Backend.criterion-offset`) and moves just enough to show
+// the area given by `focus-y` and `focus-height` (height 0: none).
+export component RememberedScrollView inherits ScrollView {
+    in property <length> focus-y;
+    in property <length> focus-height;
+    private property <bool> restoring: true;
+
+    // Once, after the first layout: before it the visible height is unknown.
+    Timer {
+        interval: 1ms;
+        running: root.restoring;
+        triggered => {
+            root.restoring = false;
+            root.content-y = Backend.criterion-offset;
+            if (root.focus-height > 0px) {
+                if (root.focus-y + root.content-y < 0px) {
+                    root.content-y = -root.focus-y;
+                }
+                if (root.focus-y + root.focus-height + root.content-y > root.visible-height) {
+                    root.content-y = root.visible-height - root.focus-height - root.focus-y;
+                }
+            }
+        }
+    }
+
+    changed content-y => {
+        if (!root.restoring) {
+            Backend.criterion-offset = self.content-y;
+        }
+    }
+}

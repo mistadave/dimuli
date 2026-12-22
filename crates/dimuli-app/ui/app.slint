@@ -10,6 +10,7 @@ import { PermissionExplainer } from "permission-explainer.slint";
 import { CatalogScreen } from "catalog-screen.slint";
 import { CriterionScreen } from "criterion-screen.slint";
 import { EditorScreen } from "editor-screen.slint";
+import { PreviewScreen } from "preview-screen.slint";
 import { MessageBanner } from "message-banner.slint";
 import { BusyOverlay } from "busy-overlay.slint";
 import { ConfirmDialog } from "confirm-dialog.slint";
@@ -44,6 +45,7 @@ export component AppWindow inherits Window {
         if Backend.screen == Screen.catalog: CatalogScreen { }
         if Backend.screen == Screen.criterion: CriterionScreen { }
         if Backend.screen == Screen.explain: PermissionExplainer { }
+        if Backend.screen == Screen.preview: PreviewScreen { }
 
         MessageBanner {
             x: Theme.spacing-s;

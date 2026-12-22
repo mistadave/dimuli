@@ -89,7 +89,7 @@ Bei Konflikten gilt: diese Datei > allgemeine Konventionen. Abweichungen nur mit
 
 - Kotlin nur für: Activity-Lifecycle, Photo Picker, MediaStore, Teilen-Intent, Edge-to-Edge auf Android 13/14,
   Back-Callback, das Umwandeln und Verkleinern ausgewählter Bilder beim Kopieren (`ImageDecoder`, braucht den
-  `ContentResolver`), den Neustart-Merker in `onSaveInstanceState` und die Galerie-Berechtigungen, die MediaStore-Abfrage mit EXIF, Vorschaubildern für Auto-Collage (`GalleryScanner.kt`; Gesichter zählt es nicht selbst, sondern reicht die Pixel über die Schnittstelle `Recognizer` an Rust). `ShareProvider.kt` und `GalleryScanner.kt` sind die einzigen Kotlin-Dateien neben `MainActivity.kt`; beide enthalten kein JNI.
+  `ContentResolver`), den Neustart-Merker in `onSaveInstanceState` und die Galerie-Berechtigungen, die MediaStore-Abfrage mit EXIF, Vorschaubildern für Auto-Collage (`GalleryScanner.kt`; Gesichter zählt es nicht selbst, sondern reicht die Pixel über die Schnittstelle `Recognizer` an Rust). `ShareProvider.kt`, `GalleryScanner.kt` und `LargeImageLoader.kt` (Fotos der großen Vorschlagsvorschau) sind die einzigen Kotlin-Dateien neben `MainActivity.kt`; sie enthalten kein JNI.
 - Jede Kotlin-Funktion, die Rust aufruft oder von Rust aufgerufen wird, steht in `MainActivity.kt` im Abschnitt
   `// region JNI bridge`; Signaturen auf beiden Seiten identisch dokumentieren.
 - Kotlin löscht Dateien nur nach Prüfung des kanonischen Pfads (Elternordner `cacheDir/picked`, `cacheDir/share` bzw. `cacheDir/suggest`, festes Namensmuster). Jede von Rust aufgerufene Kotlin-Methode ist `public`, damit die R8-Regel `android/app/src/main/keepRules/jni-bridge.keep` sie behält.

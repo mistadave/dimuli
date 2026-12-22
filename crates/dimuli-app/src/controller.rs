@@ -32,6 +32,8 @@ use crate::state::{
 use crate::ui::{AppWindow, Backend, Theme};
 use crate::view::Models;
 
+mod large;
+
 /// How long copying and decoding picked images may take before the busy overlay appears; shorter waits
 /// finish without any flash.
 const BUSY_OVERLAY_DELAY: Duration = Duration::from_millis(250);
@@ -258,8 +260,16 @@ impl Controller {
         }
 
         on!(on_pick_images, |c| c.pick_images());
-        on!(on_open_suggestion, |c, key| c
-            .update_gallery(|s| s.open_suggestion(key)));
+        // Tapping a card shows it large; `edit-preview` opens it in the editor.
+        on!(on_open_suggestion, |c, key| c.update(|s| {
+            s.view_suggestion(key);
+        }));
+        on!(on_edit_preview, |c| c
+            .update_gallery(AppState::edit_preview));
+        on!(on_preview_step, |c, delta| c
+            .update(|s| s.preview_step(delta)));
+        on!(on_preview_swiped, |c, dx, dy| c
+            .update(|s| s.preview_swiped(dx, dy)));
         on!(on_more_suggestions, |c| {
             c.update(|s| {
                 s.open_catalog();
@@ -280,6 +290,10 @@ impl Controller {
                 .and_then(|n| n.checked_sub(1))
                 .and_then(|i| Criterion::ALL.get(i).copied());
             if let Some(criterion) = criterion {
+                // A criterion opened from the catalogue starts at the top.
+                if let Some(window) = c.window.upgrade() {
+                    window.global::<Backend>().set_criterion_offset(0.0);
+                }
                 c.update_gallery(|s| {
                     s.open_criterion(criterion);
                     Vec::new()
@@ -533,6 +547,7 @@ impl Controller {
         if self.state.borrow().unsaved_settings_after_leaving() {
             self.save_pending_settings();
         }
+        self.state.borrow_mut().validate_viewer();
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -560,6 +575,7 @@ impl Controller {
             self.platform.set_collage_open(open);
         }
         self.arm_message_timer(success_seq);
+        self.schedule_large();
     }
 
     /// Starts the hide timer for a new success message; stops it when there is none.
@@ -673,6 +689,9 @@ impl Controller {
                     "gallery: scan done complete={complete} photos={photos} gps={gps} after {elapsed} ms"
                 );
                 self.update_gallery(|state| state.gallery_scan_done(token, complete));
+            }
+            PlatformEvent::LargeImage { token, id, image } => {
+                self.large_image(token, id, image);
             }
             PlatformEvent::BackPressed => self.back(true),
         }
@@ -967,7 +986,7 @@ impl Controller {
     fn schedule_preview(&self) {
         let shows_suggestions = matches!(
             self.state.borrow().screen,
-            Screen::Start | Screen::Catalog | Screen::CatalogCriterion(_)
+            Screen::Start | Screen::Catalog | Screen::CatalogCriterion(_) | Screen::Preview
         );
         if !shows_suggestions {
             return;

@@ -80,6 +80,27 @@ pub fn render_preview(
     Ok(DynamicImage::ImageRgb8(canvas).into_rgba8())
 }
 
+/// Like [`render_preview`], but from pixels already in memory instead of files. `load` is called once per cell
+/// with that cell's image and returns it upright (no orientation is applied); it is dropped right after the
+/// cell is drawn.
+///
+/// # Errors
+///
+/// Whatever `load` returns, plus the errors of the composition.
+pub fn render_preview_from(
+    collage: &Collage,
+    long_edge: u32,
+    mut load: impl FnMut(ImageId) -> Result<DynamicImage, CoreError>,
+) -> Result<RgbImage, CoreError> {
+    let options = ExportOptions {
+        long_edge,
+        ..ExportOptions::default()
+    };
+    compose_with(collage, options, |id| {
+        load(id).map(|image| (image, Orientation::NoTransforms))
+    })
+}
+
 /// Pixel size of the export: the long edge is `long_edge` (sanitized), the other follows the aspect ratio.
 fn output_size(collage: &Collage, long_edge: u32) -> (u32, u32) {
     let long = long_edge.clamp(1, MAX_EXPORT_LONG_EDGE);
@@ -101,6 +122,20 @@ pub(crate) fn compose(
     sources: &[ImageSource],
     opts: ExportOptions,
 ) -> Result<RgbImage, CoreError> {
+    compose_with(collage, opts, |id| {
+        let source = sources
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or(CoreError::MissingSource(id))?;
+        decode_unoriented(&source.path)
+    })
+}
+
+fn compose_with(
+    collage: &Collage,
+    opts: ExportOptions,
+    mut load: impl FnMut(ImageId) -> Result<(DynamicImage, Orientation), CoreError>,
+) -> Result<RgbImage, CoreError> {
     let (width, height) = output_size(collage, opts.long_edge);
     let style = collage.effective_style();
     let mut canvas = RgbImage::from_pixel(width, height, background_rgb(style.background));
@@ -114,17 +149,13 @@ pub(crate) fn compose(
     let luts = (!adjustments.is_neutral()).then(|| FilterLuts::new(adjustments));
 
     for placement in collage.placements() {
-        let source = sources
-            .iter()
-            .find(|s| s.id == placement.image)
-            .ok_or(CoreError::MissingSource(placement.image))?;
         let Some((x0, y0, x1, y1)) = pixel_rect(placement.rect, scale_x, scale_y, width, height)
         else {
             continue;
         };
         // One image at a time. The image is decoded unoriented and consumed by `render_cell`, so the full-size
         // pixels are freed before the next image is decoded.
-        let (image, orientation) = decode_unoriented(&source.path)?;
+        let (image, orientation) = load(placement.image)?;
         let mut cell = render_cell(image, orientation, placement.crop, x1 - x0, y1 - y0);
         if let Some(luts) = &luts {
             let (cw, ch) = (cell.width(), cell.height());
@@ -720,6 +751,40 @@ mod tests {
         assert_eq!(preview.dimensions(), (38, 48));
         let preview = render_preview(&collage, &sources, 0).unwrap();
         assert_eq!(preview.dimensions(), (1, 1));
+    }
+
+    #[test]
+    fn render_preview_from_memory_equals_the_file_preview() {
+        let dir = temp_dir("preview-memory");
+        let images = [solid(32, 16, RED), solid(32, 16, BLUE)];
+        let (collage, sources) = setup(&dir, &images);
+        let mut pixels: Vec<_> = sources
+            .iter()
+            .zip(images.iter())
+            .map(|(source, image)| (source.id, DynamicImage::ImageRgb8(image.clone())))
+            .collect();
+        let from_memory = render_preview_from(&collage, 48, |id| {
+            let at = pixels
+                .iter()
+                .position(|(other, _)| *other == id)
+                .ok_or(CoreError::MissingSource(id))?;
+            Ok(pixels.swap_remove(at).1)
+        })
+        .unwrap();
+        let from_files = render_preview(&collage, &sources, 48).unwrap();
+        assert_eq!(
+            DynamicImage::ImageRgb8(from_memory).into_rgba8(),
+            from_files
+        );
+        assert!(pixels.is_empty());
+    }
+
+    #[test]
+    fn render_preview_from_passes_load_errors_on() {
+        let dir = temp_dir("preview-memory-error");
+        let (collage, _) = setup(&dir, &[solid(32, 16, RED)]);
+        let error = render_preview_from(&collage, 48, |id| Err(CoreError::MissingSource(id)));
+        assert!(matches!(error, Err(CoreError::MissingSource(_))));
     }
 
     #[test]

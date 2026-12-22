@@ -13,6 +13,7 @@ mod controller;
 )]
 mod gallery;
 mod images;
+mod large_preview;
 mod licenses;
 pub mod platform;
 pub mod recognition;

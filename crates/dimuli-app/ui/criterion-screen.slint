@@ -1,9 +1,9 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Texts } from "texts.slint";
 import { Backend } from "backend.slint";
 import { BackBar } from "back-bar.slint";
 import { SuggestionCard } from "suggestion-card.slint";
+import { RememberedScrollView } from "remembered-scroll-view.slint";
 
 // The suggestions of one criterion as a grid of mini previews, newest first.
 export component CriterionScreen inherits Rectangle {
@@ -15,13 +15,16 @@ export component CriterionScreen inherits Rectangle {
     property <length> block-width: columns * card-width + (columns - 1) * gap;
     property <length> side: max(Theme.spacing-m, (self.width - block-width) / 2);
     property <int> rows: ceil(Backend.criterion-suggestions.length / columns);
+    property <length> card-height: card-width + Theme.suggestion-text-height;
 
     VerticalLayout {
         BackBar {
             title: Backend.criterion-title;
         }
 
-        ScrollView {
+        RememberedScrollView {
+            focus-height: Backend.criterion-focus >= 0 ? root.card-height : 0px;
+            focus-y: Theme.spacing-m + floor(Backend.criterion-focus / root.columns) * (root.card-height + root.gap);
             VerticalLayout {
                 // Rows keep the card height instead of sharing the spare height.
                 alignment: start;

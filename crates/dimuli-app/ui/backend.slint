@@ -88,6 +88,20 @@ export global Backend {
     // Name of the open criterion and its suggestions (newest first).
     in property <string> criterion-title;
     in property <[SuggestionView]> criterion-suggestions;
+    // --- large preview of one suggestion ---
+    in property <string> preview-title;
+    // "n Bilder"
+    in property <string> preview-count;
+    // "2 von 7" within the list the preview was opened from.
+    in property <string> preview-position;
+    in property <image> preview-image;
+    // Some rendering of the shown suggestion exists (small or sharp).
+    in property <bool> preview-ready;
+    in property <bool> preview-has-previous;
+    in property <bool> preview-has-next;
+    // Index of the card shown last in the criterion grid (-1: none) and the grid's scroll offset.
+    in property <int> criterion-focus: -1;
+    in-out property <length> criterion-offset;
     // The two gallery switches of the settings screen.
     in property <bool> suggestions-enabled;
     in property <bool> location-enabled;
@@ -186,6 +200,11 @@ export global Backend {
     callback change-selection();
     // Stable photo-list key (`SuggestionView.key`).
     callback open-suggestion(int);
+    callback edit-preview();
+    // -1 previous, 1 next.
+    callback preview-step(int);
+    // Movement of a finger over the collage from press to release.
+    callback preview-swiped(length, length);
     callback more-suggestions();
     callback explain-continue();
     callback explain-dismiss();

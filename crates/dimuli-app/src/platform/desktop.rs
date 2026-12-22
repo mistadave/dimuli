@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,7 +13,7 @@ use image::{ImageDecoder, codecs::jpeg::JpegEncoder, metadata::Orientation};
 
 use super::{
     AccessFacts, BatchKind, GalleryBatch, KnownPhoto, MAX_THUMBNAIL_REQUEST, PhotoRecord, Platform,
-    PlatformEvent, ScanWindow, post_event,
+    PlatformEvent, ScanWindow, desktop_large, post_event,
 };
 use crate::recognition::{Analysis, RECOGNITION_VERSION, Recognizer};
 use crate::texts;
@@ -24,6 +25,8 @@ pub struct DesktopPlatform {
     gallery: Option<PathBuf>,
     thumbs: PathBuf,
     gallery_state: Arc<Mutex<GalleryState>>,
+    /// Generation of the large-preview load; a new load or a cancel ends the older one.
+    large: Arc<AtomicU64>,
 }
 
 impl DesktopPlatform {
@@ -34,6 +37,7 @@ impl DesktopPlatform {
             gallery,
             thumbs: std::env::temp_dir().join(format!("dimuli-suggest-{}", std::process::id())),
             gallery_state: Arc::default(),
+            large: Arc::default(),
         }
     }
 }
@@ -602,6 +606,20 @@ impl Platform for DesktopPlatform {
         if let Err(error) = spawn {
             log::error!("cannot start desktop thumbnail preparation: {error}");
         }
+    }
+
+    fn load_large_images(&self, token: u64, ids: &[u64], edge: u32) {
+        let files = {
+            let current = state_lock(&self.gallery_state);
+            ids.iter()
+                .map(|id| (*id, current.files.get(id).cloned()))
+                .collect()
+        };
+        desktop_large::load(files, self.large.clone(), token, edge);
+    }
+
+    fn cancel_large_images(&self) {
+        self.large.fetch_add(1, Ordering::SeqCst);
     }
 
     fn open_photos(&self, ids: &[u64]) {

@@ -438,7 +438,10 @@ pub(crate) struct Snapshot {
     export_size_index: i32,
     export_quality_index: i32,
     export_quality: i32,
+    preview: preview::PreviewView,
 }
+
+mod preview;
 
 /// The card of a suggestion: title and count from [`crate::texts`], a stable photo-list key,
 /// and the preview as a `slint::Image` (built here, on the UI thread).
@@ -784,6 +787,7 @@ impl Models {
                 crate::state::Screen::About => Screen::About,
                 crate::state::Screen::Catalog => Screen::Catalog,
                 crate::state::Screen::CatalogCriterion(_) => Screen::Criterion,
+                crate::state::Screen::Preview => Screen::Preview,
                 crate::state::Screen::Explain(_) => Screen::Explain,
             },
             busy: state.busy.is_some_and(Busy::is_visible),
@@ -876,6 +880,7 @@ impl Models {
                 state.settings.jpeg_quality_index()
             })),
             export_quality: i32::from(state.settings.jpeg_quality()),
+            preview: preview::preview_view(state),
         }
     }
 
@@ -973,6 +978,7 @@ impl Models {
         backend.set_export_size_index(snapshot.export_size_index);
         backend.set_export_quality_index(snapshot.export_quality_index);
         backend.set_export_quality(snapshot.export_quality);
+        preview::apply(&backend, snapshot.preview);
 
         // Canvas size and rows change in the same apply, so no frame mixes old cells with a new canvas.
         backend.set_canvas_width(snapshot.canvas_width);
