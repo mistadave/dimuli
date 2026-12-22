@@ -33,9 +33,9 @@ cargo run --release --manifest-path tools/recognition-bench/Cargo.toml -- sizes 
 
 `scene` druckt den Naturwert und bei A den Vorfilterwert (mit der vorläufigen Vorfilterschwelle 0,02). `sizes` zeigt je Modelldatei Grösse und gzip-Grösse.
 
-## Fotoordner
+## So bereitest du den Fotoordner vor
 
-Lege den eigenen Fotoordner ausserhalb des Repositories an und sortiere die Fotos in `group`, `selfie`, `landscape` (Natur) und `other`. Nur JPEG- und PNG-Bilder werden dekodiert. Gruppen-Selfies dürfen im Selfie-Ordner liegen und zählen doppelt. Der Bericht weist solche Überschneidungen aus. Bei leerer Klasse sind die Quoten nicht verfügbar.
+Lege den eigenen Fotoordner ausserhalb des Repositories an und sortiere die Fotos in `group`, `selfie`, `landscape` (Natur) und `other`. Verwende die Originaldateien direkt vom Telefon per USB, da Messenger und Cloud-Vorschauen EXIF-Daten zur Frontkamera entfernen können. Richtwert sind mindestens 50 Fotos je Ordner. Nimm unter `other` auch Stadtansichten, Tiere, Essen und Gegenstände auf, unter `landscape` auch Hochformate und Wanderer als kleine Person vor einem Panorama. Nur JPEG- und PNG-Bilder werden dekodiert. Gruppen-Selfies dürfen im Selfie-Ordner liegen und zählen doppelt. Der Bericht weist solche Überschneidungen aus. Bei leerer Klasse sind die Quoten nicht verfügbar.
 
 ```sh
 tools/recognition-bench/scripts/fetch-models.sh --sample
@@ -52,6 +52,18 @@ Für Landschaften wertet der Bericht die Varianten A, B und C aus: Natur laut Sz
 
 Die Option `--details` erzeugt zusätzlich eine lokale CSV-Datei mit relativen Dateinamen. Sie ist nur für den Besitzer bestimmt und ausschliesslich im ignorierten Ordner `results/` oder ausserhalb des Repositories zulässig. Fotos und Einzelresultate niemals hochladen oder einchecken. Die Auswertung selbst braucht keinen Internetzugriff.
 
+## Alle Messungen in einem Lauf
+
+```sh
+tools/recognition-bench/scripts/measure-all.sh --dataset /pfad/zum/fotoordner --name vergleich
+# Generalprobe mit den freien Bildern
+tools/recognition-bench/scripts/measure-all.sh --dataset tools/recognition-bench/sample --seconds 5 --name rehearsal
+# Optional: mit angeschlossenem OnePlus, Android-USB-Debugging bestätigt
+tools/recognition-bench/scripts/measure-all.sh --dataset /pfad/zum/fotoordner --serial SERIAL --name telefon
+```
+
+Wähle pro Durchlauf einen neuen Ergebnisnamen. Das Skript prüft den Fotoordner, schreibt den Summenbericht, die Modellgrössen sowie die Zeitmessungen für A, B und C mit 320, 416 und 512 px und je 1 und 4 Threads nach `results/<name>/`. Mit `--serial` misst es dieselben Einstellungen auf dem Telefon, mit einer Minute Pause zwischen den Messungen. Fotos bleiben im ursprünglichen Ordner; auf das Telefon gelangen ausschliesslich die Binärdatei und die Modelle. Der künstliche Beispieldatensatz ist die einzige erlaubte Ausnahme vom Fotoordner ausserhalb des Repositories.
+
 ## Zeitmessung
 
 ```sh
@@ -65,4 +77,4 @@ tools/recognition-bench/scripts/run-on-device.sh -s SERIAL -a arm64-v8a
 
 Ohne `--variant` wird nur YuNet gemessen, mit `--variant` YuNet samt Szene. `--candidate-share` gilt nur für A; ohne die Option zählt der Anteil aus dem letzten Bericht, sonst 0,3. Die Ausgabe nennt den verwendeten Wert. Das Geräteskript misst bisher nur YuNet.
 
-Die Zeitmessung nutzt deterministische, im Speicher erzeugte Bilder. Sie misst Vorverarbeitung, Inferenz und Dekodierung. `per_image_worker_ms` ist die mittlere Zeit pro Foto und Thread, `throughput_ms` die Wandzeit pro abgeschlossenem Foto über alle Threads. `first10s_ms` und `last10s_ms` vergleichen die ersten und letzten zehn Sekunden für eine mögliche Drosselung, `for3000_s` rechnet den Durchsatz auf 3000 Fotos hoch. Host- und Emulatorzeiten sind kein Massstab für das Telefon. Der Geräteskript benötigt eine ausdrückliche Seriennummer, kopiert nur das Modell und die Binärdatei in ein temporäres Verzeichnis und räumt danach wieder auf.
+Die Zeitmessung nutzt deterministische, im Speicher erzeugte Bilder. Sie misst Vorverarbeitung, Inferenz und Dekodierung. `per_image_worker_ms` ist die mittlere Zeit pro Foto und Thread, `throughput_ms` die Wandzeit pro abgeschlossenem Foto über alle Threads. `first10s_ms` und `last10s_ms` vergleichen die ersten und letzten zehn Sekunden für eine mögliche Drosselung, `for3000_s` rechnet den Durchsatz auf 3000 Fotos hoch. Host- und Emulatorzeiten sind kein Massstab für das Telefon. Das Geräteskript benötigt eine ausdrückliche Seriennummer, kopiert nur die benötigten Modelle und die Binärdatei in ein temporäres Verzeichnis und räumt danach wieder auf.
