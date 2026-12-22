@@ -15,7 +15,7 @@ use super::native_events::{
     MAX_BATCH_ROWS, MAX_BATCH_STRINGS, STRIDE, access_facts, gallery_batch_event,
     images_picked_event, pick_failed_event, saved_event, shared_event,
 };
-use super::{AccessFacts, Platform, PlatformEvent, ScanWindow, post_event};
+use super::{AccessFacts, KnownPhoto, Platform, PlatformEvent, ScanWindow, post_event};
 use crate::texts;
 
 /// Local reference capacity per JNI call; `forget_images` makes one string per image (`MAX_IMAGES`) plus
@@ -283,7 +283,18 @@ impl Platform for AndroidPlatform {
     }
 
     /// Starts the background Kotlin `scanGallery` operation.
-    fn scan_gallery(&self, token: u64, with_location: bool, window: ScanWindow) {
+    fn scan_gallery(
+        &self,
+        token: u64,
+        with_location: bool,
+        window: ScanWindow,
+        known: &[KnownPhoto],
+    ) {
+        let (ids, stamps): (Vec<_>, Vec<_>) = known
+            .iter()
+            .take(10_000)
+            .filter_map(|photo| i64::try_from(photo.id).ok().map(|id| (id, photo.stamp)))
+            .unzip();
         let max = i32::try_from(window.max_photos).unwrap_or(i32::MAX);
         let Ok(jni_token) = i64::try_from(token) else {
             log::error!("gallery scan token out of range");
@@ -294,15 +305,21 @@ impl Platform for AndroidPlatform {
             return;
         };
         let result = self.with_activity(|env, activity| {
+            let id_array = env.new_long_array(ids.len())?;
+            id_array.set_region(env, 0, &ids)?;
+            let stamp_array = env.new_long_array(stamps.len())?;
+            stamp_array.set_region(env, 0, &stamps)?;
             env.call_method(
                 activity,
                 jni_str!("scanGallery"),
-                jni_sig!((token: jlong, location: jboolean, since: jlong, max: jint) -> void),
+                jni_sig!((token: jlong, location: jboolean, since: jlong, max: jint, ids: jlong[], stamps: jlong[]) -> void),
                 &[
                     JValue::Long(jni_token),
                     JValue::Bool(with_location),
                     JValue::Long(window.since_utc_ms),
                     JValue::Int(max),
+                    JValue::Object(&id_array),
+                    JValue::Object(&stamp_array),
                 ],
             )?;
             Ok(())
@@ -313,6 +330,31 @@ impl Platform for AndroidPlatform {
                 token,
                 complete: false,
             });
+        }
+    }
+
+    fn gallery_version(&self) -> Option<String> {
+        let result = self.with_activity(|env, activity| {
+            let value = env
+                .call_method(
+                    activity,
+                    jni_str!("galleryVersion"),
+                    jni_sig!(() -> java.lang.String),
+                    &[],
+                )?
+                .l()?;
+            if value.is_null() {
+                return Ok(None);
+            }
+            let value = env.cast_local::<JString>(value)?;
+            Ok(Some(value.try_to_string(env)?))
+        });
+        match result {
+            Ok(version) => version,
+            Err(error) => {
+                log::error!("cannot read gallery version: {error}");
+                None
+            }
         }
     }
 

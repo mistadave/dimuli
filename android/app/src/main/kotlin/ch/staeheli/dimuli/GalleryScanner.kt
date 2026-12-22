@@ -45,15 +45,16 @@ import kotlin.math.roundToLong
  * | 4 | UTC offset in minutes (device zone for base rows, EXIF for extra rows) |
  * | 5, 6 | Raw width, height in pixels |
  * | 7 | Orientation in degrees |
- * | 8 | Flags: bit 0 favourite, bit 1 thumbnail written, bit 2 offset from EXIF |
+ * | 8 | Flags: bit 0 favourite, bit 1 thumbnail written, bit 2 offset from EXIF, bit 3 analysed, bit 4 GPS read |
  * | 9, 10 | Bucket, lens dictionary indices (-1 if absent) |
  * | 11, 12 | Latitude, longitude in degrees times 10⁷ |
  * | 13 | Altitude in decimetres |
  * | 14 | Detected faces (-1 if not analysed) |
  * | 15 | Largest eye distance in thumbnail pixels times 100 (-1 if absent) |
  * | 16, 17 | Thumbnail width, height in pixels |
+ * | 18 | MediaStore generation modified |
  *
- * [KIND_BASE] supplies fields 0–9, [KIND_EXTRA] supplies 0, 4, 8 and 10–17, and
+ * [KIND_BASE] supplies fields 0–9 and 18, [KIND_EXTRA] supplies 0, 4, 8 and 10–17, and
  * [KIND_LOCATIONS] supplies 0 and 11–13.
  */
 internal class GalleryScanner(context: Context, workers: Int) {
@@ -76,6 +77,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
     private val signals = mutableSetOf<CancellationSignal>()
     private var latestRows: List<PhotoRow>? = null
     private val analysed = mutableSetOf<Long>()
+    private val knownMatches = mutableSetOf<Long>()
 
     /** Counted down when the start-up cleanup of old thumbnails is over. */
     private val cleanupDone = CountDownLatch(1)
@@ -97,7 +99,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
         }
     }
 
-    private data class PhotoRow(val id: Long, val timeMs: Long)
+    private data class PhotoRow(val id: Long, val timeMs: Long, val stamp: Long)
     private class Analysis(id: Long) {
         val words = emptyWords(id)
         var lens: String? = null
@@ -110,7 +112,10 @@ internal class GalleryScanner(context: Context, workers: Int) {
      * Starts a gallery metadata pass and analyses its newest photos, replacing any existing scan. Reports
      * exactly one `sink.done(token, ...)`.
      */
-    fun scan(token: Long, sinceMs: Long, maxPhotos: Int, withLocation: Boolean, sink: Sink) {
+    fun scan(token: Long, sinceMs: Long, maxPhotos: Int, withLocation: Boolean,
+             knownIds: LongArray, knownStamps: LongArray, sink: Sink) {
+        val known = if (knownIds.size == knownStamps.size && knownIds.size <= 10_000)
+            knownIds.indices.associate { knownIds[it] to knownStamps[it] } else emptyMap()
         val next = synchronized(lock) {
             if (closed) null else ++generation to invalidateWork()
         }
@@ -121,11 +126,13 @@ internal class GalleryScanner(context: Context, workers: Int) {
         val (scanGeneration, oldSignals) = next
         oldSignals.forEach { it.cancel() }
         run(coordinator, scanGeneration, token, sink) {
-            val rows = queryRows(scanGeneration, sink)
+            val rows = queryRows(scanGeneration, sink, known)
             synchronized(lock) {
                 if (isCurrent(scanGeneration)) latestRows = rows
             }
-            analyseWindow(window(rows, sinceMs, maxPhotos), withLocation, scanGeneration, sink)
+            val selected = window(rows, sinceMs, maxPhotos)
+            val unknown = selected.filterNot { it.stamp != ABSENT && known[it.id] == it.stamp }
+            analyseWindow(unknown, withLocation, scanGeneration, sink, selected.size - unknown.size)
         }
     }
 
@@ -139,7 +146,9 @@ internal class GalleryScanner(context: Context, workers: Int) {
             val results = mutableListOf<Analysis>()
             for (id in requested) {
                 if (!isCurrent(scanGeneration)) break
-                analyseOnce(id, withLocation, scanGeneration)?.let(results::add)
+                val known = synchronized(lock) { id in knownMatches }
+                if (known) thumbnailOnly(id, scanGeneration)?.let(results::add)
+                else analyseOnce(id, withLocation, scanGeneration)?.let(results::add)
             }
             emit(KIND_EXTRA, results, scanGeneration, sink)
         }
@@ -163,6 +172,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
                     withExif(MediaStore.setRequireOriginal(uri), signal) { exif ->
                         if (!mayReadLocation(true)) throw SecurityException()
                         readGps(exif, result.words)
+                        result.words[FLAGS] = result.words[FLAGS] or LOCATION_READ
                     }
                 } catch (_: IOException) {
                     // A deleted or unreadable photo contributes no coordinates.
@@ -281,6 +291,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
     private fun invalidateWork(): List<CancellationSignal> {
         latestRows = null
         analysed.clear()
+        knownMatches.clear()
         return signals.toList().also { signals.clear() }
     }
 
@@ -297,7 +308,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
         synchronized(lock) { signals.remove(signal) }
     }
 
-    private fun queryRows(scanGeneration: Long, sink: Sink?): List<PhotoRow> {
+    private fun queryRows(scanGeneration: Long, sink: Sink?, known: Map<Long, Long> = emptyMap()): List<PhotoRow> {
         val start = SystemClock.elapsedRealtime()
         val zone = TimeZone.getDefault()
         val rows = mutableListOf<PhotoRow>()
@@ -352,7 +363,13 @@ internal class GalleryScanner(context: Context, workers: Int) {
                     words[offset + LENS] = -1
                     words[offset + FACES] = -1
                     words[offset + EYE_DISTANCE] = -1
-                    rows.add(PhotoRow(id, timeMs))
+                    val stamp = cursor.longOrAbsent(indices[10])
+                    words[offset + GENERATION_MODIFIED] = stamp
+                    synchronized(lock) {
+                        if (isCurrent(scanGeneration) && stamp != ABSENT && known[id] == stamp)
+                            knownMatches.add(id)
+                    }
+                    rows.add(PhotoRow(id, timeMs, stamp))
                     if (++batched == BATCH_SIZE) flush()
                 }
                 flush()
@@ -372,7 +389,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
         .take(maxPhotos.coerceIn(0, MAX_PHOTOS))
         .toList()
 
-    private fun analyseWindow(rows: List<PhotoRow>, withLocation: Boolean, scanGeneration: Long, sink: Sink) {
+    private fun analyseWindow(rows: List<PhotoRow>, withLocation: Boolean, scanGeneration: Long, sink: Sink, known: Int) {
         val start = SystemClock.elapsedRealtime()
         val locationAllowed = mayReadLocation(withLocation)
         val completions = ExecutorCompletionService<Analysis?>(workerPool)
@@ -429,7 +446,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
         }
         val ms = SystemClock.elapsedRealtime() - start
         Log.i(
-            TAG, "scan: stage2 analysed=$count window=${rows.size} workers=$workerCount " +
+            TAG, "scan: stage2 analysed=$count window=${rows.size + known} known=$known workers=$workerCount " +
                 "location=$locationAllowed ms=$ms exif_ms=${exifNs / 1_000_000} " +
                 "thumb_ms=${thumbNs / 1_000_000} faces_ms=${facesNs / 1_000_000} " +
                 "faces_found=$faces offsets=$offsets lenses=$lenses gps=$gps",
@@ -489,10 +506,34 @@ internal class GalleryScanner(context: Context, workers: Int) {
                     loaded.recycle()
                 }
             }
+            if (result.words[FACES] >= 0) result.words[FLAGS] = result.words[FLAGS] or ANALYSED
             if (result.thumbNs == 0L) result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
             return result
         } catch (_: OperationCanceledException) {
             return null
+        } finally {
+            releaseSignal(signal)
+        }
+    }
+
+    private fun thumbnailOnly(id: Long, scanGeneration: Long): Analysis? {
+        val signal = startSignal(scanGeneration)
+        val result = Analysis(id)
+        try {
+            attemptPhotoStep {
+                val loaded = resolver.loadThumbnail(photoUri(id), Size(THUMB_EDGE, THUMB_EDGE), signal)
+                try {
+                    val bitmap = fitToEdge(loaded, THUMB_EDGE)
+                    try {
+                        writeThumbnail(id, bitmap, scanGeneration, result.words)
+                    } finally {
+                        if (bitmap !== loaded) bitmap.recycle()
+                    }
+                } finally {
+                    loaded.recycle()
+                }
+            }
+            return result
         } finally {
             releaseSignal(signal)
         }
@@ -549,7 +590,10 @@ internal class GalleryScanner(context: Context, workers: Int) {
             }
             result.lens = exif.getAttribute(TAG_LENS_MODEL)?.takeIf(String::isNotBlank)
                 ?: exif.getAttribute(ExifInterface.TAG_MAKE)?.takeIf(String::isNotBlank)
-            if (original && mayReadLocation(withLocation)) readGps(exif, result.words)
+            if (original && mayReadLocation(withLocation)) {
+                readGps(exif, result.words)
+                result.words[FLAGS] = result.words[FLAGS] or LOCATION_READ
+            }
         }
     }
 
@@ -625,7 +669,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
     }
 
     companion object {
-        const val STRIDE = 18
+        const val STRIDE = 19
 
         /** Token of requests that never report `done`. */
         private const val NO_TOKEN = 0L
@@ -663,9 +707,12 @@ internal class GalleryScanner(context: Context, workers: Int) {
         private const val EYE_DISTANCE = 15
         private const val THUMB_WIDTH = 16
         private const val THUMB_HEIGHT = 17
+        private const val GENERATION_MODIFIED = 18
         private const val FAVORITE = 1L
         private const val THUMBNAIL_WRITTEN = 2L
         private const val OFFSET_FROM_EXIF = 4L
+        private const val ANALYSED = 8L
+        private const val LOCATION_READ = 16L
 
         private fun emptyWords(id: Long) = LongArray(STRIDE) { ABSENT }.apply {
             this[ID] = id
@@ -679,7 +726,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
         private val columns = arrayOf(
             Media._ID, Media.DATE_TAKEN, Media.DATE_MODIFIED, Media.DATE_ADDED, Media.WIDTH,
             Media.HEIGHT, Media.ORIENTATION, Media.IS_FAVORITE, Media.BUCKET_DISPLAY_NAME,
-            Media.RELATIVE_PATH,
+            Media.RELATIVE_PATH, MediaStore.MediaColumns.GENERATION_MODIFIED,
         )
         private val selection =
             "(${Media.RELATIVE_PATH} IS NULL OR (${Media.RELATIVE_PATH} NOT LIKE ? " +

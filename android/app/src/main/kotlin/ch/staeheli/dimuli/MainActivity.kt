@@ -380,12 +380,20 @@ class MainActivity : NativeActivity() {
 
     /**
      * Rust: `scanGallery(token: Long, withLocation: Boolean, sinceMs: Long, maxPhotos: Int) -> void`, JNI
-     * signature `(JZJI)V`. The token comes back with the terminal result ([nativeGalleryScanDone]).
+     * signature `(JZJI[J[J)V`. The token comes back with the terminal result ([nativeGalleryScanDone]).
      * Returns at once; the scan runs on the scanner's executors and reports through the natives.
      * GPS is read only if Rust passes `withLocation` and the OS granted ACCESS_MEDIA_LOCATION.
      */
-    fun scanGallery(token: Long, withLocation: Boolean, sinceMs: Long, maxPhotos: Int) =
-        scanner.scan(token, sinceMs, maxPhotos, withLocation, gallerySink)
+    fun scanGallery(token: Long, withLocation: Boolean, sinceMs: Long, maxPhotos: Int,
+                    knownIds: LongArray, knownStamps: LongArray) =
+        scanner.scan(token, sinceMs, maxPhotos, withLocation, knownIds, knownStamps, gallerySink)
+
+    /** Rust: `galleryVersion() -> String?`, JNI signature `()Ljava/lang/String;`. */
+    fun galleryVersion(): String? = try {
+        MediaStore.getVersion(this, MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    } catch (_: RuntimeException) {
+        null
+    }
 
     /**
      * Rust: `readLocations(token: Long, sinceMs: Long, maxPhotos: Int) -> void`, JNI signature `(JJI)V`.

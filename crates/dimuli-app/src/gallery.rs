@@ -14,6 +14,7 @@ use collage_core::{
 };
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
+use crate::analysis_cache::AnalysisCache;
 use crate::platform::{AccessFacts, BatchKind, GalleryBatch, ScanWindow};
 
 pub(crate) const ANALYSIS_DAYS: i64 = 730;
@@ -333,6 +334,9 @@ pub(crate) struct GalleryState {
     pub(crate) access: GalleryAccess,
     pub(crate) facts: AccessFacts,
     pub(crate) photos: BTreeMap<u64, PhotoInfo>,
+    pub(crate) cache: AnalysisCache,
+    pub(crate) stamps: BTreeMap<u64, i64>,
+    pub(crate) seen: BTreeSet<u64>,
     pub(crate) thumbnails: BTreeMap<u64, PathBuf>,
     pub(crate) scanning: bool,
     pub(crate) scan_complete: bool,
@@ -400,41 +404,61 @@ impl GalleryState {
                 let (Some(taken_utc_ms), Some(size)) = (record.taken_utc_ms, record.size) else {
                     continue;
                 };
-                if let Some(photo) = self.photos.get_mut(&id) {
-                    photo.taken_utc_ms = taken_utc_ms;
-                    photo.date_exact = record.date_exact;
-                    photo.utc_offset_min = record.utc_offset_min.unwrap_or_default();
-                    photo.size = size;
-                    photo.favorite = record.favorite.unwrap_or_default();
-                    photo.bucket = record.bucket;
-                } else if self.photos.len() < cap {
-                    self.photos.insert(
+                self.seen.insert(id);
+                if self.photos.contains_key(&id) || self.photos.len() < cap {
+                    let unchanged = record.change_stamp.is_some()
+                        && self.stamps.get(&id).copied() == record.change_stamp
+                        && self.photos.get(&id).is_some_and(|photo| photo.size == size);
+                    if !unchanged {
+                        if self.photos.contains_key(&id) {
+                            self.invalidate_photo(id);
+                        }
+                        if self.cache.entries.get(&id).is_some_and(|entry| {
+                            Some(entry.stamp) != record.change_stamp || entry.size != size
+                        }) || self.cache.locations.get(&id).is_some_and(|entry| {
+                            Some(entry.stamp) != record.change_stamp || entry.size != size
+                        }) {
+                            self.cache.remove(id);
+                        }
+                    }
+                    let mut photo = PhotoInfo {
                         id,
-                        PhotoInfo {
-                            id,
-                            taken_utc_ms,
-                            utc_offset_min: record.utc_offset_min.unwrap_or_default(),
-                            date_exact: record.date_exact,
-                            size,
-                            favorite: record.favorite.unwrap_or_default(),
-                            bucket: record.bucket,
-                            gps: None,
-                            altitude_m: None,
-                            front_camera: None,
-                            faces: None,
-                            scene: None,
-                            colors: None,
-                        },
-                    );
+                        taken_utc_ms,
+                        date_exact: record.date_exact,
+                        utc_offset_min: record.utc_offset_min.unwrap_or_default(),
+                        size,
+                        favorite: record.favorite.unwrap_or_default(),
+                        bucket: record.bucket,
+                        gps: None,
+                        altitude_m: None,
+                        front_camera: None,
+                        faces: None,
+                        scene: None,
+                        colors: None,
+                    };
+                    if let Some(stamp) = record.change_stamp {
+                        self.stamps.insert(id, stamp);
+                        if self.cache.apply_to(&mut photo, stamp, location_allowed) {
+                            self.colors_failed.insert(id);
+                        }
+                    } else {
+                        self.stamps.remove(&id);
+                    }
+                    self.photos.insert(id, photo);
                 }
                 continue;
             }
             let Some(photo) = self.photos.get_mut(&id) else {
                 continue;
             };
-            if location_allowed && let Some(gps) = record.gps {
-                photo.gps = Some(gps);
+            if location_allowed && (record.location_read || record.gps.is_some()) {
+                photo.gps = record.gps;
                 photo.altitude_m = record.altitude_m;
+                if record.location_read
+                    && let Some(stamp) = self.stamps.get(&id)
+                {
+                    self.cache.store_location(photo, *stamp);
+                }
             }
             if batch.kind == BatchKind::Extra {
                 if let Some(offset) = record.utc_offset_min {
@@ -452,6 +476,9 @@ impl GalleryState {
                 if let Some(scene) = record.scene {
                     photo.scene = Some(scene);
                 }
+                if let Some(stamp) = self.stamps.get(&id) {
+                    self.cache.store_extra(photo, *stamp, &record);
+                }
                 if let Some(thumbnail) = record.thumbnail {
                     self.thumbnails.insert(id, thumbnail);
                 }
@@ -459,7 +486,47 @@ impl GalleryState {
         }
     }
 
+    fn invalidate_photo(&mut self, id: u64) {
+        self.thumbnails.remove(&id);
+        self.requested_thumbs.remove(&id);
+        self.colors_failed.remove(&id);
+        self.previews.retain(|ids, _| !ids.contains(&id));
+        self.preview_failed.retain(|ids| !ids.contains(&id));
+        self.analyze_seq = self.analyze_seq.wrapping_add(1);
+        self.preview_seq = self.preview_seq.wrapping_add(1);
+        self.suggest_seq = self.suggest_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn complete_scan(&mut self) {
+        let deleted: Vec<_> = self
+            .photos
+            .keys()
+            .filter(|id| !self.seen.contains(id))
+            .copied()
+            .collect();
+        for id in deleted {
+            self.invalidate_photo(id);
+            self.photos.remove(&id);
+            self.stamps.remove(&id);
+        }
+        if self.access == GalleryAccess::Granted {
+            self.cache.retain(&self.seen);
+        }
+        self.card_keys.purge_missing(&self.photos);
+        self.suggestions
+            .retain(|s| s.photos.iter().all(|id| self.photos.contains_key(id)));
+        self.start_cards
+            .retain(|s| s.photos.iter().all(|id| self.photos.contains_key(id)));
+    }
+
+    pub(crate) fn clear_photos(&mut self) {
+        let cache = std::mem::take(&mut self.cache);
+        self.clear();
+        self.cache = cache;
+    }
+
     pub(crate) fn drop_locations(&mut self) {
+        self.cache.clear_locations();
         for photo in self.photos.values_mut() {
             photo.gps = None;
             photo.altitude_m = None;
@@ -530,6 +597,7 @@ mod tests {
             id,
             taken_utc_ms: Some(1_700_000_000_000 + i64::try_from(id).unwrap_or_default() * 60_000),
             date_exact: true,
+            change_stamp: Some(1),
             size: Some((640, 480)),
             ..PhotoRecord::default()
         }
@@ -577,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_base_keeps_existing_analysis_on_rescan() {
+    fn merge_base_keeps_analysis_only_for_an_unchanged_photo() {
         let mut gallery = GalleryState::default();
         let path = PathBuf::from("thumb.jpg");
         let faces = Some(FaceInfo {
@@ -585,7 +653,7 @@ mod tests {
             largest_area: 0.18,
         });
         let scene = Some(collage_core::suggest::SceneInfo { nature: 0.8 });
-        gallery.merge(batch(BatchKind::Base, vec![record(1)]), false);
+        gallery.merge(batch(BatchKind::Base, vec![record(1)]), true);
         gallery.merge(
             batch(
                 BatchKind::Extra,
@@ -593,23 +661,63 @@ mod tests {
                     id: 1,
                     faces,
                     scene,
+                    front_camera: Some(true),
+                    location_read: true,
+                    gps: Some(GeoPoint {
+                        lat: 46.0,
+                        lon: 8.0,
+                    }),
+                    utc_offset_min: Some(60),
+                    analysed: true,
                     thumbnail: Some(path.clone()),
                     ..PhotoRecord::default()
                 }],
             ),
-            false,
+            true,
         );
+        gallery.cache.store_colors(
+            1,
+            Some(ColorStats {
+                mean_saturation: 0.5,
+                saturated_share: 0.5,
+                hue_share: [0.0; 12],
+            }),
+        );
+        gallery
+            .previews
+            .insert(vec![1, 2], SharedPixelBuffer::new(2, 2));
         let update = PhotoRecord {
             taken_utc_ms: Some(9),
-            size: Some((800, 600)),
             ..record(1)
         };
-        gallery.merge(batch(BatchKind::Base, vec![update]), false);
+        gallery.merge(batch(BatchKind::Base, vec![update]), true);
         assert!(gallery.photos.get(&1).is_some_and(|p| p.taken_utc_ms == 9
-            && p.size == (800, 600)
+            && p.size == (640, 480)
             && p.faces == faces
-            && p.scene == scene));
+            && p.scene == scene
+            && p.colors.is_some()
+            && p.gps.is_some()
+            && p.front_camera == Some(true)
+            && p.utc_offset_min == 60));
         assert_eq!(gallery.thumbnail(1), Some(path.as_path()));
+        gallery.merge(
+            batch(
+                BatchKind::Base,
+                vec![PhotoRecord {
+                    change_stamp: Some(2),
+                    ..record(1)
+                }],
+            ),
+            true,
+        );
+        assert!(gallery.photos.get(&1).is_some_and(|p| p.faces.is_none()
+            && p.scene.is_none()
+            && p.colors.is_none()
+            && p.gps.is_none()
+            && p.front_camera.is_none()
+            && p.utc_offset_min == 0));
+        assert!(gallery.thumbnail(1).is_none());
+        assert!(gallery.previews.is_empty());
     }
 
     #[test]

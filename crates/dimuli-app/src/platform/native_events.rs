@@ -61,7 +61,7 @@ pub(super) fn access_facts(bits: i32) -> AccessFacts {
 }
 
 /// Number of longs per row in GalleryScanner.kt's layout table.
-pub(super) const STRIDE: usize = 18;
+pub(super) const STRIDE: usize = 19;
 /// Limits input copied from the Java arrays.
 pub(super) const MAX_BATCH_ROWS: usize = 1000;
 pub(super) const MAX_BATCH_STRINGS: usize = 512;
@@ -71,6 +71,8 @@ const KIND_LOCATIONS: i32 = 2;
 const FAVORITE: i64 = 1;
 const THUMBNAIL: i64 = 2;
 const EXIF_OFFSET: i64 = 4;
+const ANALYSED: i64 = 8;
+const LOCATION_READ: i64 = 16;
 const MIN_EDGE: u32 = 200;
 const FACE_BOX_FACTOR: f32 = 2.5;
 
@@ -129,6 +131,7 @@ fn gallery_record(
         eyes,
         thumb_width,
         thumb_height,
+        change_stamp,
     ] = row;
 
     let id = u64::try_from(id).ok().filter(|id| *id > 0)?;
@@ -142,6 +145,9 @@ fn gallery_record(
         .filter(|value| (-1080..=1080).contains(value));
     let mut photo = PhotoRecord {
         id,
+        change_stamp: (change_stamp != i64::MIN).then_some(change_stamp),
+        analysed: kind == BatchKind::Extra && flags & ANALYSED != 0,
+        location_read: kind != BatchKind::Base && flags & LOCATION_READ != 0,
         ..PhotoRecord::default()
     };
     if kind == BatchKind::Base {
@@ -237,8 +243,8 @@ fn scaled_f32(value: f64) -> f32 {
 mod tests {
     use super::*;
 
-    fn row(fields: &[(usize, i64)]) -> [i64; 18] {
-        let mut row = [i64::MIN; 18];
+    fn row(fields: &[(usize, i64)]) -> [i64; STRIDE] {
+        let mut row = [i64::MIN; STRIDE];
         for &(index, value) in fields {
             if let Some(slot) = row.get_mut(index) {
                 *slot = value;
@@ -247,7 +253,7 @@ mod tests {
         row
     }
 
-    fn base(fields: &[(usize, i64)]) -> [i64; 18] {
+    fn base(fields: &[(usize, i64)]) -> [i64; STRIDE] {
         let mut all = vec![
             (0, 7),
             (1, 5555),
@@ -269,6 +275,37 @@ mod tests {
             unreachable!()
         };
         batch.photos
+    }
+
+    const CHANGE_STAMP: usize = STRIDE - 1;
+
+    #[test]
+    fn gallery_batch_reads_the_change_stamp() {
+        assert_eq!(
+            records(KIND_BASE, &base(&[(CHANGE_STAMP, 123)]), &[], "")
+                .first()
+                .and_then(|p| p.change_stamp),
+            Some(123)
+        );
+        assert_eq!(
+            records(KIND_BASE, &base(&[]), &[], "")
+                .first()
+                .and_then(|p| p.change_stamp),
+            None
+        );
+    }
+
+    #[test]
+    fn gallery_batch_reads_analysed_and_location_flags() {
+        for (flags, analysed, location_read) in
+            [(ANALYSED, true, false), (LOCATION_READ, false, true)]
+        {
+            let photos = records(KIND_EXTRA, &row(&[(0, 7), (8, flags)]), &[], "");
+            assert_eq!(
+                photos.first().map(|p| (p.analysed, p.location_read)),
+                Some((analysed, location_read))
+            );
+        }
     }
 
     #[test]
@@ -336,8 +373,8 @@ mod tests {
     fn gallery_batch_rejects_malformed_shapes() {
         for (kind, rows, strings) in [
             (9, vec![], vec![]),
-            (0, vec![0; 17], vec![]),
-            (0, vec![0; 18 * 1001], vec![]),
+            (0, vec![0; STRIDE - 1], vec![]),
+            (0, vec![0; STRIDE * 1001], vec![]),
             (0, vec![], vec![String::new(); 513]),
         ] {
             assert!(gallery_batch_event(kind, &rows, &strings, "").is_none());

@@ -1084,7 +1084,12 @@ impl AppState {
             self.drop_gallery_locations();
         }
         if !access.readable() {
-            if previous.readable() || self.gallery.scanning || !self.gallery.photos.is_empty() {
+            if previous.readable()
+                || self.gallery.scanning
+                || !self.gallery.photos.is_empty()
+                || !self.gallery.cache.entries.is_empty()
+                || !self.gallery.cache.locations.is_empty()
+            {
                 self.clear_gallery();
                 return vec![GalleryCommand::CancelScan];
             }
@@ -1103,7 +1108,8 @@ impl AppState {
 
         let readable_scope_changed = previous.readable() && previous != access;
         if readable_scope_changed {
-            self.clear_gallery();
+            self.gallery.clear_photos();
+            self.cancel_pending_suggestion();
         } else if self.gallery.scanning {
             // The platform stops a scan when the app leaves the foreground without telling us; remember
             // that the app is back, so an incomplete end of this scan restarts it once.
@@ -1126,7 +1132,8 @@ impl AppState {
         }
         if !self.gallery.scan_complete || access == GalleryAccess::Partial {
             if access == GalleryAccess::Partial {
-                self.clear_gallery();
+                self.gallery.clear_photos();
+                self.cancel_pending_suggestion();
             }
             return self.start_gallery_scan();
         }
@@ -1251,10 +1258,14 @@ impl AppState {
         if result.seq != gallery.analyze_seq {
             return;
         }
-        gallery.colors_failed.extend(result.failed);
+        for id in result.failed {
+            gallery.colors_failed.insert(id);
+            gallery.cache.store_colors(id, None);
+        }
         for (id, stats) in result.colors {
             if let Some(photo) = gallery.photos.get_mut(&id) {
                 photo.colors = Some(stats);
+                gallery.cache.store_colors(id, Some(stats));
             }
         }
         gallery.dirty = true;
@@ -1424,6 +1435,7 @@ impl AppState {
                         Vec::new()
                     };
                 }
+                self.gallery.complete_scan();
                 if allowed {
                     if with_location {
                         self.gallery.locations_read = true;
@@ -1448,12 +1460,29 @@ impl AppState {
         self.gallery.scan_token
     }
 
+    pub(crate) fn known_photos(&self, with_location: bool) -> Vec<crate::platform::KnownPhoto> {
+        self.gallery.cache.known(with_location, 10_000)
+    }
+
+    pub(crate) fn sync_gallery_version(&mut self, version: Option<String>) {
+        if self.gallery.cache.sync_version(version) {
+            let pending = self.gallery.pending;
+            let scanning = self.gallery.scanning;
+            let holding = self.gallery.holding_start;
+            self.gallery.clear_photos();
+            self.gallery.pending = pending;
+            self.gallery.scanning = scanning;
+            self.gallery.holding_start = holding;
+        }
+    }
+
     fn start_gallery_scan(&mut self) -> Vec<GalleryCommand> {
         let with_location = self.location_allowed();
         let token = self.next_scan_token();
         self.gallery.scanning = true;
         self.gallery.holding_start = true;
         self.gallery.scan_complete = false;
+        self.gallery.seen.clear();
         self.gallery.pending = Some(ScanKind::Scan { with_location });
         vec![GalleryCommand::Scan {
             token,
@@ -2523,6 +2552,112 @@ mod tests {
     use collage_core::collage::MAX_SPACING;
     use slint::{Rgba8Pixel, SharedPixelBuffer};
 
+    fn incremental_state(location: bool) -> AppState {
+        let mut state = AppState::new();
+        if location {
+            state.settings.gallery.location = LocationConsent::Granted;
+        }
+        state.gallery_access_changed(readable_gallery(location), true);
+        state.gallery_batch(GalleryBatch {
+            kind: crate::platform::BatchKind::Base,
+            photos: vec![crate::platform::PhotoRecord {
+                id: 1,
+                change_stamp: Some(1),
+                taken_utc_ms: Some(100),
+                size: Some((640, 480)),
+                ..Default::default()
+            }],
+        });
+        state.gallery_batch(GalleryBatch {
+            kind: crate::platform::BatchKind::Extra,
+            photos: vec![crate::platform::PhotoRecord {
+                id: 1,
+                analysed: true,
+                location_read: location,
+                gps: location.then_some(collage_core::suggest::GeoPoint {
+                    lat: 46.0,
+                    lon: 8.0,
+                }),
+                faces: Some(collage_core::suggest::FaceInfo {
+                    count: 1,
+                    largest_area: 0.1,
+                }),
+                ..Default::default()
+            }],
+        });
+        state.gallery.cache.store_colors(1, Some(some_colors()));
+        state
+    }
+
+    #[test]
+    fn gallery_incremental_removes_deleted_photos_after_a_complete_scan() {
+        let mut state = incremental_state(false);
+        state.start_gallery_scan();
+        state.gallery_scan_done(state.gallery.scan_token, true);
+        assert!(state.gallery.photos.is_empty() && state.gallery.cache.entries.is_empty());
+    }
+
+    #[test]
+    fn gallery_incremental_keeps_photos_after_a_cancelled_scan() {
+        let mut state = incremental_state(false);
+        state.start_gallery_scan();
+        state.gallery_scan_done(state.gallery.scan_token, false);
+        assert_eq!(state.gallery.photos.len(), 1);
+        assert_eq!(state.gallery.cache.entries.len(), 1);
+    }
+
+    #[test]
+    fn gallery_incremental_partial_rescan_reuses_the_cache() {
+        let mut state = incremental_state(false);
+        state.gallery_scan_done(state.gallery.scan_token, true);
+        state.gallery_access_changed(
+            AccessFacts {
+                selected: true,
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(state.gallery.photos.is_empty());
+        assert_eq!(state.known_photos(false).len(), 1);
+    }
+
+    #[test]
+    fn gallery_incremental_suggestions_off_clears_the_cache() {
+        let mut state = incremental_state(true);
+        state.set_suggestions_enabled(false);
+        assert!(state.gallery.cache.entries.is_empty() && state.gallery.cache.locations.is_empty());
+    }
+
+    #[test]
+    fn gallery_incremental_revoked_access_clears_the_cache() {
+        let mut state = incremental_state(true);
+        state.gallery_access_changed(AccessFacts::default(), false);
+        assert!(state.gallery.cache.entries.is_empty() && state.gallery.cache.locations.is_empty());
+    }
+
+    #[test]
+    fn gallery_incremental_location_off_clears_only_locations() {
+        let mut state = incremental_state(true);
+        assert_eq!(state.gallery.cache.locations.len(), 1);
+        state.set_location_enabled(false);
+        assert_eq!(state.known_photos(false).len(), 1);
+        assert!(state.gallery.cache.locations.is_empty());
+        assert!(
+            state
+                .gallery
+                .photos
+                .values()
+                .all(|photo| photo.gps.is_none())
+        );
+    }
+
+    #[test]
+    fn gallery_incremental_failed_analysis_is_retried() {
+        let mut state = incremental_state(false);
+        state.gallery.cache.entries.get_mut(&1).unwrap().analysed = false;
+        assert!(state.known_photos(false).is_empty());
+    }
+
     #[test]
     fn gallery_suggest_installs_results_and_queues_new_data() {
         let mut state = AppState::new();
@@ -2538,6 +2673,7 @@ mod tests {
                 .map(|i| crate::platform::PhotoRecord {
                     id: u64::try_from(i).unwrap_or_default(),
                     taken_utc_ms: Some(today.days() * 86_400_000 + i * 60_000),
+                    change_stamp: Some(i),
                     size: Some((640, 480)),
                     ..Default::default()
                 })
@@ -3101,6 +3237,7 @@ mod tests {
             .collect();
         for id in suggestions.iter().flat_map(|item| item.photos.iter()) {
             state.gallery.photos.insert(*id, analyze_photo(*id));
+            state.gallery.seen.insert(*id);
         }
         state.gallery.suggestions = suggestions;
         state.gallery.refresh_card_keys();

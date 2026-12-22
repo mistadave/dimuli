@@ -3,6 +3,7 @@
 //! Data flows one way: UI callback or [`platform::PlatformEvent`] -> controller -> `AppState` / core -> view
 //! models -> Slint properties.
 
+mod analysis_cache;
 mod controller;
 #[allow(
     dead_code,

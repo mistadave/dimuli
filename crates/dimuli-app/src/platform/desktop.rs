@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use image::{ImageDecoder, codecs::jpeg::JpegEncoder, metadata::Orientation};
 
 use super::{
-    AccessFacts, BatchKind, GalleryBatch, PhotoRecord, Platform, PlatformEvent, ScanWindow,
-    post_event,
+    AccessFacts, BatchKind, GalleryBatch, KnownPhoto, PhotoRecord, Platform, PlatformEvent,
+    ScanWindow, post_event,
 };
 use crate::texts;
 
@@ -148,7 +148,8 @@ fn excluded_folder(path: &Path) -> bool {
 }
 
 fn base_record(id: u64, path: &Path) -> Option<PhotoRecord> {
-    let mtime = path.metadata().ok()?.modified().ok()?;
+    let metadata = path.metadata().ok()?;
+    let mtime = metadata.modified().ok()?;
     let taken = match mtime.duration_since(UNIX_EPOCH) {
         Ok(elapsed) => i64::try_from(elapsed.as_millis()).ok()?,
         Err(error) => -i64::try_from(error.duration().as_millis()).ok()?,
@@ -169,8 +170,17 @@ fn base_record(id: u64, path: &Path) -> Option<PhotoRecord> {
         ) => (height, width),
         _ => (width, height),
     };
+    let mut identity = path.as_os_str().as_encoded_bytes().to_vec();
+    let duration = match mtime.duration_since(UNIX_EPOCH) {
+        Ok(value) => value,
+        Err(error) => error.duration(),
+    };
+    identity.extend_from_slice(&duration.as_nanos().to_le_bytes());
+    identity.extend_from_slice(&metadata.len().to_le_bytes());
+    let stamp = i64::from_ne_bytes(crate::analysis_cache::fnv1a64(&identity).to_ne_bytes());
     Some(PhotoRecord {
         id,
+        change_stamp: Some(stamp),
         taken_utc_ms: Some(taken),
         date_exact: true,
         utc_offset_min: Some(0),
@@ -243,6 +253,7 @@ fn thumbnail_record(
     Some(PhotoRecord {
         id,
         size,
+        analysed: true,
         thumbnail: Some(thumbnail),
         ..PhotoRecord::default()
     })
@@ -268,6 +279,7 @@ fn run_scan(
     generation: u64,
     token: u64,
     post: &mut dyn FnMut(PlatformEvent),
+    known: &[KnownPhoto],
 ) -> io::Result<()> {
     let paths = list_gallery(dir)?;
     let files = {
@@ -300,6 +312,10 @@ fn run_scan(
             photos: batch.to_vec(),
         }));
     }
+    let known: BTreeMap<_, _> = known.iter().map(|photo| (photo.id, photo.stamp)).collect();
+    let started = std::time::Instant::now();
+    let mut skipped = 0;
+    let mut analysed = 0;
     for batch in records.chunks(GALLERY_BATCH_SIZE) {
         if state_lock(state).generation != generation {
             break;
@@ -307,10 +323,17 @@ fn run_scan(
         let photos: Vec<_> = batch
             .iter()
             .filter_map(|record| {
+                if record.change_stamp.is_some()
+                    && record.change_stamp == known.get(&record.id).copied()
+                {
+                    skipped += 1;
+                    return None;
+                }
                 let path = files.get(&record.id)?;
                 thumbnail_record(record.id, path, thumbs, state, generation)
             })
             .collect();
+        analysed += photos.len();
         if !photos.is_empty() {
             post(PlatformEvent::GalleryBatch(GalleryBatch {
                 kind: BatchKind::Extra,
@@ -318,6 +341,10 @@ fn run_scan(
             }));
         }
     }
+    log::info!(
+        "scan: stage2 analysed={analysed} known={skipped} ms={}",
+        started.elapsed().as_millis()
+    );
     let complete = state_lock(state).generation == generation;
     post(PlatformEvent::GalleryScanDone { token, complete });
     Ok(())
@@ -400,7 +427,18 @@ impl Platform for DesktopPlatform {
         log::info!("the desktop gallery has no system permission settings");
     }
 
-    fn scan_gallery(&self, token: u64, _with_location: bool, _window: ScanWindow) {
+    fn gallery_version(&self) -> Option<String> {
+        Some("desktop-v1".to_owned())
+    }
+
+    fn scan_gallery(
+        &self,
+        token: u64,
+        _with_location: bool,
+        _window: ScanWindow,
+        known: &[KnownPhoto],
+    ) {
+        let known = known.to_vec();
         let Some(dir) = self.gallery.clone() else {
             post_event(PlatformEvent::GalleryScanDone {
                 token,
@@ -429,7 +467,9 @@ impl Platform for DesktopPlatform {
                         post_event(event);
                     }
                 };
-                if let Err(error) = run_scan(&dir, &thumbs, &state, generation, token, &mut post) {
+                if let Err(error) =
+                    run_scan(&dir, &thumbs, &state, generation, token, &mut post, &known)
+                {
                     log::error!("cannot scan the desktop gallery: {error}");
                     post(PlatformEvent::GalleryScanDone {
                         token,
@@ -654,7 +694,15 @@ mod tests {
         let cache = root.join("cache");
         let state = Mutex::new(GalleryState::default());
         let mut events = Vec::new();
-        run_scan(&root, &cache, &state, 0, 7, &mut |event| events.push(event))?;
+        run_scan(
+            &root,
+            &cache,
+            &state,
+            0,
+            7,
+            &mut |event| events.push(event),
+            &[],
+        )?;
         let [
             PlatformEvent::GalleryBatch(base),
             PlatformEvent::GalleryBatch(extra),
@@ -682,18 +730,84 @@ mod tests {
     }
 
     #[test]
+    fn desktop_rescan_skips_known_photos() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_dir("gallery-rescan");
+        let gallery = root.join("gallery");
+        fs::create_dir(&gallery)?;
+        let first = gallery.join("a.png");
+        let second = gallery.join("b.png");
+        image::RgbImage::new(48, 32).save(&first)?;
+        image::RgbImage::new(48, 32).save(&second)?;
+        let cache = root.join("cache");
+        let state = Mutex::new(GalleryState::default());
+        let mut events = Vec::new();
+        run_scan(
+            &gallery,
+            &cache,
+            &state,
+            0,
+            1,
+            &mut |event| events.push(event),
+            &[],
+        )?;
+        let known: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                PlatformEvent::GalleryBatch(batch) if batch.kind == BatchKind::Base => {
+                    Some(&batch.photos)
+                }
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|p| p.change_stamp.map(|stamp| KnownPhoto { id: p.id, stamp }))
+            .collect();
+        assert_eq!(known.len(), 2);
+        events.clear();
+        image::RgbImage::new(64, 32).save(&second)?;
+        run_scan(
+            &gallery,
+            &cache,
+            &state,
+            0,
+            2,
+            &mut |event| events.push(event),
+            &known,
+        )?;
+        let extra: usize = events
+            .iter()
+            .filter_map(|event| match event {
+                PlatformEvent::GalleryBatch(batch) if batch.kind == BatchKind::Extra => {
+                    Some(batch.photos.len())
+                }
+                _ => None,
+            })
+            .sum();
+        assert_eq!(extra, 1);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn run_scan_checks_cancellation_after_base_batches() -> Result<(), Box<dyn std::error::Error>> {
         let root = temp_dir("gallery-cancel");
         image::RgbImage::new(48, 32).save(root.join("a.png"))?;
         let cache = root.join("cache");
         let state = Mutex::new(GalleryState::default());
         let mut events = Vec::new();
-        run_scan(&root, &cache, &state, 0, 7, &mut |event| {
-            if matches!(event, PlatformEvent::GalleryBatch(_)) {
-                state.lock().unwrap_or_else(|e| e.into_inner()).generation += 1;
-            }
-            events.push(event);
-        })?;
+        run_scan(
+            &root,
+            &cache,
+            &state,
+            0,
+            7,
+            &mut |event| {
+                if matches!(event, PlatformEvent::GalleryBatch(_)) {
+                    state.lock().unwrap_or_else(|e| e.into_inner()).generation += 1;
+                }
+                events.push(event);
+            },
+            &[],
+        )?;
         assert!(matches!(
             events.as_slice(),
             [

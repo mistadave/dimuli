@@ -1,0 +1,276 @@
+//! In-memory recognition results keyed by photo identity and modification stamp.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use collage_core::suggest::{ColorStats, FaceInfo, GeoPoint, PhotoInfo, SceneInfo};
+
+use crate::platform::{KnownPhoto, PhotoRecord};
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AnalysisEntry {
+    pub(crate) stamp: i64,
+    pub(crate) size: (u32, u32),
+    pub(crate) faces: Option<FaceInfo>,
+    pub(crate) scene: Option<SceneInfo>,
+    pub(crate) colors: Option<ColorStats>,
+    pub(crate) colors_failed: bool,
+    pub(crate) front_camera: Option<bool>,
+    pub(crate) exif_offset_min: Option<i16>,
+    pub(crate) analysed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LocationEntry {
+    pub(crate) stamp: i64,
+    pub(crate) size: (u32, u32),
+    pub(crate) gps: Option<GeoPoint>,
+    pub(crate) altitude_m: Option<f32>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AnalysisCache {
+    pub(crate) entries: BTreeMap<u64, AnalysisEntry>,
+    pub(crate) locations: BTreeMap<u64, LocationEntry>,
+    pub(crate) gallery_version: Option<String>,
+}
+
+impl AnalysisCache {
+    pub(crate) fn apply_to(
+        &self,
+        photo: &mut PhotoInfo,
+        stamp: i64,
+        location_allowed: bool,
+    ) -> bool {
+        let mut colors_failed = false;
+        if let Some(entry) = self.entries.get(&photo.id)
+            && entry.stamp == stamp
+            && entry.size == photo.size
+        {
+            photo.faces = entry.faces;
+            photo.scene = entry.scene;
+            photo.colors = entry.colors;
+            photo.front_camera = entry.front_camera;
+            if let Some(offset) = entry.exif_offset_min {
+                photo.utc_offset_min = offset;
+            }
+            colors_failed = entry.colors_failed;
+        }
+        if location_allowed
+            && let Some(location) = self.locations.get(&photo.id)
+            && location.stamp == stamp
+            && location.size == photo.size
+        {
+            photo.gps = location.gps;
+            photo.altitude_m = location.altitude_m;
+        }
+        colors_failed
+    }
+
+    pub(crate) fn store_extra(&mut self, photo: &PhotoInfo, stamp: i64, record: &PhotoRecord) {
+        let entry = self.entries.entry(photo.id).or_insert(AnalysisEntry {
+            stamp,
+            size: photo.size,
+            faces: None,
+            scene: None,
+            colors: None,
+            colors_failed: false,
+            front_camera: None,
+            exif_offset_min: None,
+            analysed: false,
+        });
+        entry.size = photo.size;
+        entry.faces = photo.faces;
+        entry.scene = photo.scene;
+        entry.front_camera = photo.front_camera;
+        if record.utc_offset_min.is_some() {
+            entry.exif_offset_min = record.utc_offset_min;
+        }
+        entry.analysed |= record.analysed;
+    }
+
+    pub(crate) fn store_colors(&mut self, id: u64, colors: Option<ColorStats>) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.colors = colors;
+            entry.colors_failed = colors.is_none();
+        }
+    }
+
+    pub(crate) fn store_location(&mut self, photo: &PhotoInfo, stamp: i64) {
+        self.locations.insert(
+            photo.id,
+            LocationEntry {
+                stamp,
+                size: photo.size,
+                gps: photo.gps,
+                altitude_m: photo.altitude_m,
+            },
+        );
+    }
+
+    pub(crate) fn known(&self, with_location: bool, limit: usize) -> Vec<KnownPhoto> {
+        let mut known: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(id, entry)| {
+                entry.analysed
+                    && (entry.colors.is_some() || entry.colors_failed)
+                    && (!with_location
+                        || self.locations.get(id).is_some_and(|location| {
+                            location.stamp == entry.stamp && location.size == entry.size
+                        }))
+            })
+            .map(|(&id, entry)| KnownPhoto {
+                id,
+                stamp: entry.stamp,
+            })
+            .collect();
+        known.sort_unstable_by_key(|photo| std::cmp::Reverse((photo.stamp, photo.id)));
+        known.truncate(limit);
+        known
+    }
+
+    pub(crate) fn remove(&mut self, id: u64) {
+        self.entries.remove(&id);
+        self.locations.remove(&id);
+    }
+
+    pub(crate) fn retain(&mut self, seen: &BTreeSet<u64>) {
+        self.entries.retain(|id, _| seen.contains(id));
+        self.locations.retain(|id, _| seen.contains(id));
+    }
+
+    pub(crate) fn clear_locations(&mut self) {
+        self.locations.clear();
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.clear_locations();
+    }
+
+    pub(crate) fn sync_version(&mut self, version: Option<String>) -> bool {
+        let changed = version.is_none() || self.gallery_version != version;
+        if changed {
+            self.clear();
+        }
+        self.gallery_version = version;
+        changed
+    }
+}
+
+pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn photo() -> PhotoInfo {
+        PhotoInfo {
+            id: 7,
+            taken_utc_ms: 0,
+            utc_offset_min: 0,
+            date_exact: false,
+            size: (640, 480),
+            gps: None,
+            altitude_m: None,
+            favorite: false,
+            bucket: None,
+            front_camera: None,
+            faces: None,
+            scene: None,
+            colors: None,
+        }
+    }
+
+    fn complete_cache() -> AnalysisCache {
+        let mut cache = AnalysisCache::default();
+        let mut photo = photo();
+        photo.faces = Some(FaceInfo {
+            count: 2,
+            largest_area: 0.1,
+        });
+        photo.scene = Some(SceneInfo { nature: 0.8 });
+        photo.front_camera = Some(true);
+        photo.gps = Some(GeoPoint {
+            lat: 46.0,
+            lon: 8.0,
+        });
+        cache.store_extra(
+            &photo,
+            100,
+            &PhotoRecord {
+                analysed: true,
+                utc_offset_min: Some(60),
+                ..PhotoRecord::default()
+            },
+        );
+        cache.store_colors(
+            photo.id,
+            Some(ColorStats {
+                mean_saturation: 0.5,
+                saturated_share: 0.5,
+                hue_share: [0.0; 12],
+            }),
+        );
+        cache.store_location(&photo, 100);
+        cache
+    }
+
+    #[test]
+    fn cache_applies_a_matching_entry() {
+        let cache = complete_cache();
+        let mut photo = photo();
+        cache.apply_to(&mut photo, 100, true);
+        assert_eq!(photo.faces.map(|f| f.count), Some(2));
+        assert!(photo.scene.is_some() && photo.colors.is_some() && photo.gps.is_some());
+        assert_eq!(photo.utc_offset_min, 60);
+        assert_eq!(photo.front_camera, Some(true));
+    }
+
+    #[test]
+    fn cache_ignores_other_stamps_or_sizes() {
+        let cache = complete_cache();
+        let mut other = photo();
+        cache.apply_to(&mut other, 99, true);
+        assert!(other.faces.is_none() && other.gps.is_none());
+        other.size = (100, 200);
+        cache.apply_to(&mut other, 100, true);
+        assert!(other.faces.is_none() && other.gps.is_none());
+    }
+
+    #[test]
+    fn known_photos_need_a_finished_analysis() {
+        let mut cache = complete_cache();
+        assert_eq!(cache.known(true, 10), [KnownPhoto { id: 7, stamp: 100 }]);
+        cache.clear_locations();
+        assert!(cache.known(true, 10).is_empty());
+        assert_eq!(cache.known(false, 10).len(), 1);
+        let entry = cache.entries.get_mut(&7).unwrap();
+        entry.colors = None;
+        assert!(cache.known(false, 10).is_empty());
+        cache.store_colors(7, None);
+        assert_eq!(cache.known(false, 10).len(), 1);
+        cache.entries.get_mut(&7).unwrap().analysed = false;
+        assert!(cache.known(false, 10).is_empty());
+    }
+
+    #[test]
+    fn fnv1a64_matches_the_published_vectors() {
+        assert_eq!(fnv1a64(b""), 0xcbf29ce484222325);
+        assert_eq!(fnv1a64(b"a"), 0xaf63dc4c8601ec8c);
+    }
+
+    #[test]
+    fn cache_version_changes_clear_both_maps() {
+        let mut cache = complete_cache();
+        cache.gallery_version = Some("first".into());
+        assert!(!cache.sync_version(Some("first".into())));
+        assert!(cache.sync_version(Some("second".into())));
+        assert!(cache.entries.is_empty() && cache.locations.is_empty());
+        assert!(cache.sync_version(None));
+    }
+}

@@ -598,8 +598,15 @@ impl Controller {
                     self.gallery_started.set(Some(started));
                     self.first_suggestions_started.set(Some(started));
                     self.first_preview_started.set(Some(started));
-                    self.platform
-                        .scan_gallery(token, with_location, analysis_window(now_ms()));
+                    let version = self.platform.gallery_version();
+                    self.state.borrow_mut().sync_gallery_version(version);
+                    let known = self.state.borrow().known_photos(with_location);
+                    self.platform.scan_gallery(
+                        token,
+                        with_location,
+                        analysis_window(now_ms()),
+                        &known,
+                    );
                 }
                 GalleryCommand::ReadLocations { token } => {
                     self.gallery_started.set(Some(Instant::now()));

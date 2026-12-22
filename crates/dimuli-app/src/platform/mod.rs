@@ -48,11 +48,26 @@ pub enum BatchKind {
     Locations,
 }
 
+/// Identity and change stamp of a previously analysed photo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownPhoto {
+    /// Platform photo ID.
+    pub id: u64,
+    /// Platform change stamp.
+    pub stamp: i64,
+}
+
 /// One platform gallery entry. Absent fields are not supplied by this batch.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct PhotoRecord {
     /// Platform photo ID.
     pub id: u64,
+    /// Change stamp, absent when the platform cannot establish one.
+    pub change_stamp: Option<i64>,
+    /// Recognition finished successfully.
+    pub analysed: bool,
+    /// The original location metadata was read, even if no GPS was present.
+    pub location_read: bool,
     /// Resolved capture or fallback time in UTC milliseconds.
     pub taken_utc_ms: Option<i64>,
     /// Whether the timestamp is an actual capture time.
@@ -126,7 +141,15 @@ pub trait Platform {
     fn open_app_settings(&self);
     /// Starts a gallery scan. Answers with gallery batches and one [`PlatformEvent::GalleryScanDone`]
     /// carrying `token`, also when the scan is cancelled or replaced.
-    fn scan_gallery(&self, token: u64, with_location: bool, window: ScanWindow);
+    fn scan_gallery(
+        &self,
+        token: u64,
+        with_location: bool,
+        window: ScanWindow,
+        known: &[KnownPhoto],
+    );
+    /// Version of the gallery identity namespace.
+    fn gallery_version(&self) -> Option<String>;
     /// Starts a location-only pass. Answers with location batches and one [`PlatformEvent::GalleryScanDone`]
     /// carrying `token`.
     fn read_locations(&self, token: u64, window: ScanWindow);
