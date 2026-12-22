@@ -152,10 +152,7 @@ fn collect(
     let small = SceneModel::load(models, SceneVariant::MobileNet)?;
     let large = SceneModel::load(models, SceneVariant::TinyClip)?;
     let nature = |model: &SceneModel, image: &image::DynamicImage| {
-        model
-            .classify(image, PREFILTER_THRESHOLD)
-            .ok()
-            .map(|scene| scene.nature)
+        model.classify(image, PREFILTER_THRESHOLD).ok()
     };
     let mut collected = Collected {
         faces: INPUTS.map(|input| (input, Vec::new())).into(),

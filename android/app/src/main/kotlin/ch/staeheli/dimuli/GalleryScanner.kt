@@ -33,10 +33,14 @@ import kotlin.math.roundToLong
 /** Image recognition on the native side; [GalleryScanner] itself has no JNI. */
 internal interface Recognizer {
     /**
-     * Analyses tightly packed RGBA [pixels] on the calling thread. Returns the face count and the largest
-     * face area in millionths (both -1 if unknown), or null if the native side is not available.
+     * Analyses tightly packed RGBA [pixels] on the calling thread. Returns the face count, the largest
+     * face area and the nature share, both in millionths (-1 if unknown), or null if the native side is
+     * not available.
      */
     fun analyse(pixels: ByteArray, width: Int, height: Int): LongArray?
+
+    /** How often the large scene model has run so far in this process; only for the log. */
+    fun largeRuns(): Long
 }
 
 /**
@@ -61,8 +65,9 @@ internal interface Recognizer {
  * | 14 | Detected faces (-1 if unknown) |
  * | 15 | Area of the largest face as share of the image in millionths (-1 if unknown) |
  * | 16 | MediaStore generation modified |
+ * | 17 | Nature share of the scene in millionths (-1 if unknown) |
  *
- * [KIND_BASE] supplies fields 0–9 and 16, [KIND_EXTRA] supplies 0, 4, 8 and 10–15, and
+ * [KIND_BASE] supplies fields 0–9 and 16, [KIND_EXTRA] supplies 0, 4, 8, 10–15 and 17, and
  * [KIND_LOCATIONS] supplies 0 and 11–13.
  */
 internal class GalleryScanner(context: Context, workers: Int, private val recognizer: Recognizer) {
@@ -373,6 +378,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                     words[offset + LENS] = -1
                     words[offset + FACES] = -1
                     words[offset + FACE_AREA] = -1
+                    words[offset + NATURE] = -1
                     val stamp = cursor.longOrAbsent(indices[10])
                     words[offset + GENERATION_MODIFIED] = stamp
                     synchronized(lock) {
@@ -412,6 +418,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         var facesNs = 0L
         var faces = 0L
         var unknown = 0
+        var natureKnown = 0
+        val largeRunsBefore = recognizer.largeRuns()
         var offsets = 0
         var lenses = 0
         var gps = 0
@@ -437,7 +445,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                         thumbNs += result.thumbNs
                         facesNs += result.facesNs
                         faces += result.words[FACES].coerceAtLeast(0)
-                        if (result.words[FACES] < 0) unknown++
+                        if (result.words[FACES] < 0 || result.words[NATURE] < 0) unknown++
+                        if (result.words[NATURE] >= 0) natureKnown++
                         if (result.words[UTC_OFFSET] != ABSENT) offsets++
                         if (result.lens != null) lenses++
                         if (result.words[LATITUDE] != ABSENT) gps++
@@ -457,11 +466,13 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
             pending.forEach { it.cancel(false) }
         }
         val ms = SystemClock.elapsedRealtime() - start
+        val largeRuns = (recognizer.largeRuns() - largeRunsBefore).coerceAtLeast(0)
         Log.i(
             TAG, "scan: stage2 analysed=$count window=${rows.size + known} known=$known workers=$workerCount " +
                 "location=$locationAllowed ms=$ms exif_ms=${exifNs / 1_000_000} " +
                 "thumb_ms=${thumbNs / 1_000_000} faces_ms=${facesNs / 1_000_000} " +
-                "faces_found=$faces unknown=$unknown offsets=$offsets lenses=$lenses gps=$gps",
+                "faces_found=$faces unknown=$unknown nature_known=$natureKnown large_runs=$largeRuns " +
+                "offsets=$offsets lenses=$lenses gps=$gps",
         )
     }
 
@@ -506,7 +517,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                             result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
                             if (!isCurrent(scanGeneration)) return null
                             val facesStart = SystemClock.elapsedRealtimeNanos()
-                            attemptPhotoStep { recogniseFaces(detect, result.words) }
+                            attemptPhotoStep { recognise(detect, result.words) }
                             result.facesNs = SystemClock.elapsedRealtimeNanos() - facesStart
                         } finally {
                             if (bitmap !== detect) bitmap.recycle()
@@ -518,7 +529,10 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                     loaded.recycle()
                 }
             }
-            if (result.words[FACES] >= 0) result.words[FLAGS] = result.words[FLAGS] or ANALYSED
+            // Analysed only with faces and scene; otherwise the next scan tries the photo again.
+            if (result.words[FACES] >= 0 && result.words[NATURE] >= 0) {
+                result.words[FLAGS] = result.words[FLAGS] or ANALYSED
+            }
             if (result.thumbNs == 0L) result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
             return result
         } catch (_: OperationCanceledException) {
@@ -646,8 +660,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         }
     }
 
-    /** Passes the pixels of [bitmap] (detection size) to the recogniser and stores its two face words. */
-    private fun recogniseFaces(bitmap: Bitmap, words: LongArray) {
+    /** Passes the pixels of [bitmap] (detection size) to the recogniser and stores its three words. */
+    private fun recognise(bitmap: Bitmap, words: LongArray) {
         // ARGB_8888 is laid out as R, G, B, A bytes in memory, the order the recogniser expects.
         val rgba = if (bitmap.config == Bitmap.Config.ARGB_8888 && bitmap.rowBytes == bitmap.width * 4) bitmap
         else bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
@@ -658,16 +672,17 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                 ?: ByteArray(size).also(pixelBuffer::set)
             rgba.copyPixelsToBuffer(ByteBuffer.wrap(pixels))
             val result = recognizer.analyse(pixels, rgba.width, rgba.height) ?: return
-            if (result.size != 2) return
+            if (result.size != 3) return
             words[FACES] = result[0]
             words[FACE_AREA] = result[1]
+            words[NATURE] = result[2]
         } finally {
             if (rgba !== bitmap) rgba.recycle()
         }
     }
 
     companion object {
-        const val STRIDE = 17
+        const val STRIDE = 18
 
         /** Token of requests that never report `done`. */
         private const val NO_TOKEN = 0L
@@ -703,6 +718,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         private const val FACES = 14
         private const val FACE_AREA = 15
         private const val GENERATION_MODIFIED = 16
+        private const val NATURE = 17
         private const val FAVORITE = 1L
         private const val THUMBNAIL_WRITTEN = 2L
         private const val OFFSET_FROM_EXIF = 4L
@@ -716,6 +732,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
             this[LENS] = -1
             this[FACES] = -1
             this[FACE_AREA] = -1
+            this[NATURE] = -1
         }
 
         private val columns = arrayOf(

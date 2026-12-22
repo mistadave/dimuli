@@ -43,6 +43,8 @@ class MainActivity : NativeActivity() {
     private val recognizer = object : Recognizer {
         override fun analyse(pixels: ByteArray, width: Int, height: Int): LongArray? =
             analyseNatively(pixels, width, height)
+
+        override fun largeRuns(): Long = largeRunsNatively()
     }
 
     /** Created on first use (the cache dir needs an attached context); one per activity, shut down in [onDestroy]. */
@@ -475,9 +477,13 @@ class MainActivity : NativeActivity() {
 
     /**
      * Rust: `native_analyse` in platform/android.rs, JNI signature `([BII)[J`. Blocks the calling scan
-     * worker and returns `[faces, largest face area in millionths]`, `[-1, -1]` if unknown.
+     * worker and returns `[faces, largest face area in millionths, nature in millionths]`; unknown
+     * values are -1.
      */
     private external fun nativeAnalyse(pixels: ByteArray, width: Int, height: Int): LongArray?
+
+    /** Rust: `native_large_runs`, JNI signature `()J`. Calls of the large scene model so far. */
+    private external fun nativeLargeRuns(): Long
 
     /**
      * Runs [task] on [io]. After [onDestroy] the executor rejects work; [onRejected] then reports the
@@ -507,6 +513,15 @@ class MainActivity : NativeActivity() {
         } catch (e: UnsatisfiedLinkError) {
             Log.w(TAG, "native side not ready", e)
             null
+        }
+
+    /** [nativeLargeRuns] with the same guard; 0 if the natives are not registered. */
+    private fun largeRunsNatively(): Long =
+        try {
+            nativeLargeRuns()
+        } catch (e: UnsatisfiedLinkError) {
+            Log.w(TAG, "native side not ready", e)
+            0L
         }
     // endregion
 

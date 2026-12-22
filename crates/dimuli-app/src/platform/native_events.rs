@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use collage_core::suggest::{FaceInfo, GeoPoint};
+use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo};
 
 use super::{AccessFacts, BatchKind, GalleryBatch, PhotoRecord, PlatformEvent};
 use crate::recognition::{Analysis, MAX_ANALYSIS_EDGE, Recognizer};
@@ -63,7 +63,7 @@ pub(super) fn access_facts(bits: i32) -> AccessFacts {
 }
 
 /// Number of longs per row in GalleryScanner.kt's layout table.
-pub(super) const STRIDE: usize = 17;
+pub(super) const STRIDE: usize = 18;
 
 /// Row offsets of GalleryScanner.kt's layout table.
 mod field {
@@ -84,10 +84,11 @@ mod field {
     pub(super) const FACES: usize = 14;
     pub(super) const FACE_AREA: usize = 15;
     pub(super) const CHANGE_STAMP: usize = 16;
+    pub(super) const NATURE: usize = 17;
 }
-/// Fixed-point scale of the face area share in a row.
+/// Fixed-point scale of the face area and nature shares in a row.
 const MILLIONTHS: i64 = 1_000_000;
-/// Marks an unknown count or area.
+/// Marks an unknown count, area or nature share.
 const UNKNOWN: i64 = -1;
 /// Limits input copied from the Java arrays.
 pub(super) const MAX_BATCH_ROWS: usize = 1000;
@@ -155,6 +156,7 @@ fn gallery_record(
     let face_count = row[field::FACES];
     let face_area = row[field::FACE_AREA];
     let change_stamp = row[field::CHANGE_STAMP];
+    let nature = row[field::NATURE];
 
     let id = u64::try_from(id).ok().filter(|id| *id > 0)?;
     let lookup = |index| {
@@ -168,7 +170,6 @@ fn gallery_record(
     let mut photo = PhotoRecord {
         id,
         change_stamp: (change_stamp != i64::MIN).then_some(change_stamp),
-        analysed: kind == BatchKind::Extra && flags & ANALYSED != 0,
         location_read: kind != BatchKind::Base && flags & LOCATION_READ != 0,
         ..PhotoRecord::default()
     };
@@ -206,6 +207,8 @@ fn gallery_record(
         }
         photo.front_camera = lookup(lens).and_then(|model| is_front_lens(model));
         photo.faces = face_info(face_count, face_area);
+        photo.scene = scene_info(nature);
+        photo.analysed = flags & ANALYSED != 0 && photo.faces.is_some() && photo.scene.is_some();
         if flags & THUMBNAIL != 0 && dir.is_absolute() {
             photo.thumbnail = Some(dir.join(format!("t-{id}.jpg")));
         }
@@ -251,27 +254,40 @@ fn face_info(count: i64, area: i64) -> Option<FaceInfo> {
     })
 }
 
-/// The two numbers `native_analyse` returns: face count and largest face area in millionths.
-pub(super) fn analysis_words(analysis: Analysis) -> [i64; 2] {
-    match analysis.faces {
-        Some(faces) if faces.largest_area.is_finite() => {
-            let share = f64::from(faces.largest_area).clamp(0.0, 1.0);
-            [
-                i64::from(faces.count),
-                (share * MILLIONTHS as f64).round() as i64,
-            ]
-        }
-        _ => [UNKNOWN; 2],
-    }
+/// Reads the nature word of a row; anything outside 0 to one million stays unknown.
+fn scene_info(nature: i64) -> Option<SceneInfo> {
+    (0..=MILLIONTHS).contains(&nature).then(|| SceneInfo {
+        nature: scaled_f32(nature as f64 / MILLIONTHS as f64),
+    })
 }
 
-/// Analyses a preview into the two numbers of [`analysis_words`]; unknown without a recogniser.
+fn millionths(share: f32) -> i64 {
+    (f64::from(share).clamp(0.0, 1.0) * MILLIONTHS as f64).round() as i64
+}
+
+/// The three numbers `native_analyse` returns: face count, largest face area and nature share,
+/// both shares in millionths. Faces and scene are unknown independently of each other.
+pub(super) fn analysis_words(analysis: Analysis) -> [i64; 3] {
+    let [count, area] = match analysis.faces {
+        Some(faces) if faces.largest_area.is_finite() => {
+            [i64::from(faces.count), millionths(faces.largest_area)]
+        }
+        _ => [UNKNOWN; 2],
+    };
+    let nature = match analysis.scene {
+        Some(scene) if scene.nature.is_finite() => millionths(scene.nature),
+        _ => UNKNOWN,
+    };
+    [count, area, nature]
+}
+
+/// Analyses a preview into the numbers of [`analysis_words`]; unknown without a recogniser.
 pub(super) fn recognise_words(
     recognizer: Option<&Recognizer>,
     rgba: &[u8],
     width: u32,
     height: u32,
-) -> [i64; 2] {
+) -> [i64; 3] {
     analysis_words(recognizer.map_or_else(Analysis::default, |model| {
         model.analyse(rgba, width, height)
     }))
@@ -361,7 +377,14 @@ mod tests {
         for (flags, analysed, location_read) in
             [(ANALYSED, true, false), (LOCATION_READ, false, true)]
         {
-            let photos = records(KIND_EXTRA, &row(&[(0, 7), (8, flags)]), &[], "");
+            let data = row(&[
+                (field::ID, 7),
+                (field::FLAGS, flags),
+                (field::FACES, 0),
+                (field::FACE_AREA, 0),
+                (field::NATURE, 0),
+            ]);
+            let photos = records(KIND_EXTRA, &data, &[], "");
             assert_eq!(
                 photos.first().map(|p| (p.analysed, p.location_read)),
                 Some((analysed, location_read))
@@ -537,40 +560,107 @@ mod tests {
         }
     }
 
+    fn scene_of(nature: i64) -> Option<SceneInfo> {
+        let data = row(&[(field::ID, 7), (field::FLAGS, 0), (field::NATURE, nature)]);
+        records(KIND_EXTRA, &data, &[], "")
+            .first()
+            .and_then(|photo| photo.scene)
+    }
+
     #[test]
-    fn analyse_words_round_trip() {
-        for (count, largest_area) in [(0, 0.0), (1, 0.000_001), (3, 0.123_456), (u8::MAX, 1.0)] {
-            let words = analysis_words(Analysis {
+    fn gallery_batch_reads_nature_in_millionths() {
+        for (word, nature) in [(800_000, 0.8), (0, 0.0), (1_000_000, 1.0), (1, 0.000_001)] {
+            assert!(scene_of(word).is_some_and(|scene| (scene.nature - nature).abs() < 1e-6));
+        }
+        for word in [-1, -2, 1_000_001, i64::MAX, i64::MIN] {
+            assert_eq!(scene_of(word), None, "{word}");
+        }
+    }
+
+    #[test]
+    fn analyse_words_carry_faces_and_scene_independently() {
+        let faces = FaceInfo {
+            count: 3,
+            largest_area: 0.123_456,
+        };
+        let scene = SceneInfo { nature: 0.654_321 };
+        for faces in [None, Some(faces)] {
+            for scene in [None, Some(scene)] {
+                let [count, area, nature] = analysis_words(Analysis { faces, scene });
+                let found = faces_of(count, area);
+                assert_eq!(found.is_some(), faces.is_some());
+                assert!(found.zip(faces).is_none_or(|(found, faces)| {
+                    found.count == faces.count
+                        && (found.largest_area - faces.largest_area).abs() < 1e-6
+                }));
+                let found = scene_of(nature);
+                assert_eq!(found.is_some(), scene.is_some());
+                assert!(
+                    found
+                        .zip(scene)
+                        .is_none_or(|(found, scene)| (found.nature - scene.nature).abs() < 1e-6)
+                );
+            }
+        }
+        for (count, largest_area) in [(0, 0.0), (1, 0.000_001), (u8::MAX, 1.0)] {
+            let [word, area, _] = analysis_words(Analysis {
                 faces: Some(FaceInfo {
                     count,
                     largest_area,
                 }),
+                scene: None,
             });
-            let [faces, area] = words;
             assert!(
-                faces_of(faces, area).is_some_and(|faces| faces.count == count
+                faces_of(word, area).is_some_and(|faces| faces.count == count
                     && (faces.largest_area - largest_area).abs() < 1e-6)
             );
         }
     }
 
     #[test]
+    fn analysed_flag_needs_faces_and_scene() {
+        for (faces, nature, expected) in [
+            (0, 0, true),
+            (2, 500_000, true),
+            (-1, 500_000, false),
+            (2, -1, false),
+            (-1, -1, false),
+        ] {
+            let data = row(&[
+                (field::ID, 7),
+                (field::FLAGS, ANALYSED),
+                (field::FACES, faces),
+                (field::FACE_AREA, faces.min(0)),
+                (field::NATURE, nature),
+            ]);
+            let analysed = records(KIND_EXTRA, &data, &[], "")
+                .first()
+                .map(|photo| photo.analysed);
+            assert_eq!(analysed, Some(expected), "{faces} {nature}");
+        }
+    }
+
+    #[test]
     fn unknown_analysis_becomes_minus_one() {
-        assert_eq!(analysis_words(Analysis::default()), [-1, -1]);
+        assert_eq!(analysis_words(Analysis::default()), [-1, -1, -1]);
         let invalid = Analysis {
             faces: Some(FaceInfo {
                 count: 1,
                 largest_area: f32::NAN,
             }),
+            scene: Some(SceneInfo { nature: f32::NAN }),
         };
-        assert_eq!(analysis_words(invalid), [-1, -1]);
+        assert_eq!(analysis_words(invalid), [-1, -1, -1]);
     }
 
     #[test]
     fn a_failed_model_load_gives_unknown() {
         let loaded = Recognizer::load(&|_| Err(io::ErrorKind::NotFound.into())).ok();
         assert!(loaded.is_none());
-        assert_eq!(recognise_words(loaded.as_ref(), &[0; 4], 1, 1), [-1, -1]);
+        assert_eq!(
+            recognise_words(loaded.as_ref(), &[0; 4], 1, 1),
+            [-1, -1, -1]
+        );
     }
 
     #[test]

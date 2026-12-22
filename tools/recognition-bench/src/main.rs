@@ -2,7 +2,7 @@ mod dataset;
 mod exif;
 mod faces;
 mod metrics;
-// The app's own face pipeline, so that the measurements never drift from it.
+// The app's own face and scene pipeline, so that the measurements never drift from it.
 #[allow(dead_code)]
 #[path = "../../../crates/dimuli-app/src/recognition/mod.rs"]
 mod recognition;
@@ -90,11 +90,11 @@ fn classify_scene(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The same decoding as for datasets; the folder name is irrelevant here.
     let photo = dataset::read(image.to_path_buf(), "other").ok_or("unreadable image")?;
-    let scene = scenes::SceneModel::load(models, variant)?
-        .classify(&photo.image, scenes::PREFILTER_THRESHOLD)?;
-    let prefilter = scene
-        .prefilter
+    let model = scenes::SceneModel::load(models, variant)?;
+    let nature = model.classify(&photo.image, scenes::PREFILTER_THRESHOLD)?;
+    let prefilter = model
+        .prefilter_share(&photo.image)?
         .map_or_else(|| "-".into(), |share| format!("{share:.6}"));
-    println!("nature={:.6} prefilter={prefilter}", scene.nature);
+    println!("nature={nature:.6} prefilter={prefilter}");
     Ok(())
 }

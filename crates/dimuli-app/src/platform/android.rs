@@ -149,6 +149,9 @@ impl AndroidPlatform {
                                 "recognition: ready version={RECOGNITION_VERSION} ms={}",
                                 started.elapsed().as_millis()
                             );
+                            if let Some(error) = model.scene_load_error() {
+                                log::error!("recognition: scenes unavailable: {error}");
+                            }
                             Some(Arc::new(model))
                         }
                         Ok(Err(error)) => {
@@ -534,7 +537,7 @@ impl Platform for AndroidPlatform {
 
 // jni 0.22.4's macro expansion calls AtomicBool::fetch_update (deprecated since Rust 1.99).
 #[allow(deprecated)]
-const NATIVES: [jni::NativeMethod<'static>; 10] = [
+const NATIVES: [jni::NativeMethod<'static>; 11] = [
     native_method! {
         fn native_back_pressed(),
         fn = native_back_pressed,
@@ -583,6 +586,11 @@ const NATIVES: [jni::NativeMethod<'static>; 10] = [
     native_method! {
         fn native_analyse(pixels: jbyte[], width: jint, height: jint) -> jlong[],
         fn = native_analyse,
+        error_policy = LogErrorAndDefault
+    },
+    native_method! {
+        fn native_large_runs() -> jlong,
+        fn = native_large_runs,
         error_policy = LogErrorAndDefault
     },
 ];
@@ -716,8 +724,9 @@ fn native_gallery_scan_done<'local>(
     Ok(())
 }
 
-/// Analyses one RGBA preview on the calling Kotlin worker and returns `[faces, area in millionths]`,
-/// `[-1, -1]` if unknown. Returns data only and never touches UI objects.
+/// Analyses one RGBA preview on the calling Kotlin worker and returns
+/// `[faces, area in millionths, nature in millionths]`; unknown values are -1. Returns data only
+/// and never touches UI objects.
 fn native_analyse<'local>(
     env: &mut Env<'local>,
     _this: JObject<'local>,
@@ -737,7 +746,20 @@ fn native_analyse<'local>(
             log::error!("recognition: analysis failed: {failure}");
         }
     }
-    let words = env.new_long_array(2)?;
+    let words = env.new_long_array(result.len())?;
     words.set_region(env, 0, &result)?;
     Ok(words)
+}
+
+/// Calls of the large scene model since the models were loaded, for the scan log. Does not wait
+/// for the models.
+fn native_large_runs<'local>(
+    _env: &mut Env<'local>,
+    _this: JObject<'local>,
+) -> jni::errors::Result<i64> {
+    let runs = RECOGNIZER
+        .get()
+        .and_then(Option::as_deref)
+        .map_or(0, Recognizer::large_runs);
+    Ok(i64::try_from(runs).unwrap_or(i64::MAX))
 }

@@ -14,7 +14,7 @@ use super::{
     AccessFacts, BatchKind, GalleryBatch, KnownPhoto, PhotoRecord, Platform, PlatformEvent,
     ScanWindow, post_event,
 };
-use crate::recognition::{RECOGNITION_VERSION, Recognizer};
+use crate::recognition::{Analysis, RECOGNITION_VERSION, Recognizer};
 use crate::texts;
 
 /// Desktop platform. "Picking" returns the paths given on the command line
@@ -224,6 +224,9 @@ fn load_desktop_recognizer(directory: &Path) -> Option<Recognizer> {
                 "recognition: ready version={RECOGNITION_VERSION} ms={}",
                 started.elapsed().as_millis()
             );
+            if let Some(error) = model.scene_load_error() {
+                log::error!("recognition: scenes unavailable: {error}");
+            }
             Some(model)
         }
         Err(error) => {
@@ -240,6 +243,15 @@ fn desktop_models_dir() -> PathBuf {
     )
 }
 
+/// Calls of the large scene model so far; 0 before the models are loaded.
+fn large_runs(state: &Mutex<GalleryState>) -> u64 {
+    let recognizer = Arc::clone(&state_lock(state).recognizer);
+    recognizer
+        .get()
+        .and_then(Option::as_ref)
+        .map_or(0, Recognizer::large_runs)
+}
+
 fn thumbnail_record(
     id: u64,
     path: &Path,
@@ -253,13 +265,15 @@ fn thumbnail_record(
     let image = collage_core::decode_image(path).ok()?;
     let recognizer = Arc::clone(&state_lock(state).recognizer);
     let model = recognizer.get_or_init(|| load_desktop_recognizer(&desktop_models_dir()));
-    let faces = model.as_ref().and_then(|model| {
+    let analysis = model.as_ref().map_or_else(Analysis::default, |model| {
         let preview = image
             .resize(512, 512, image::imageops::FilterType::Triangle)
             .to_rgba8();
-        model
-            .analyse(preview.as_raw(), preview.width(), preview.height())
-            .faces
+        let analysis = model.analyse(preview.as_raw(), preview.width(), preview.height());
+        if let Some(failure) = model.take_failure() {
+            log::error!("recognition: analysis failed: {failure}");
+        }
+        analysis
     });
     let mut bytes = Vec::new();
     let size = Some((image.width(), image.height()));
@@ -289,8 +303,9 @@ fn thumbnail_record(
     Some(PhotoRecord {
         id,
         size,
-        analysed: faces.is_some(),
-        faces,
+        analysed: analysis.is_complete(),
+        faces: analysis.faces,
+        scene: analysis.scene,
         thumbnail: Some(thumbnail),
         ..PhotoRecord::default()
     })
@@ -355,6 +370,8 @@ fn run_scan(
     let mut analysed = 0;
     let mut faces_found = 0u64;
     let mut unknown = 0;
+    let mut nature_known = 0;
+    let large_runs_before = large_runs(state);
     records.sort_unstable_by_key(|record| std::cmp::Reverse((record.taken_utc_ms, record.id)));
     for batch in records.chunks(GALLERY_BATCH_SIZE) {
         if state_lock(state).generation != generation {
@@ -374,7 +391,8 @@ fn run_scan(
             })
             .collect();
         analysed += photos.iter().filter(|photo| photo.analysed).count();
-        unknown += photos.iter().filter(|photo| photo.faces.is_none()).count();
+        unknown += photos.iter().filter(|photo| !photo.analysed).count();
+        nature_known += photos.iter().filter(|photo| photo.scene.is_some()).count();
         faces_found += photos
             .iter()
             .filter_map(|photo| photo.faces)
@@ -387,8 +405,9 @@ fn run_scan(
             }));
         }
     }
+    let large_runs = large_runs(state).saturating_sub(large_runs_before);
     log::info!(
-        "scan: stage2 analysed={analysed} known={skipped} faces_found={faces_found} unknown={unknown} ms={}",
+        "scan: stage2 analysed={analysed} known={skipped} faces_found={faces_found} unknown={unknown} nature_known={nature_known} large_runs={large_runs} ms={}",
         started.elapsed().as_millis()
     );
     let complete = state_lock(state).generation == generation;
@@ -810,6 +829,51 @@ mod tests {
                 if batch.kind == BatchKind::Extra && batch.photos.len() == 1
                     && batch.photos.iter().all(|photo| photo.faces.is_none() && !photo.analysed)
         )));
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn desktop_photo_is_analysed_only_with_faces_and_scene() -> io::Result<()> {
+        let root = temp_dir("gallery-scene");
+        let gallery = root.join("gallery");
+        fs::create_dir(&gallery)?;
+        image::RgbImage::new(48, 32)
+            .save(gallery.join("a.png"))
+            .map_err(io::Error::other)?;
+        // A models folder without the scene files: only faces can be recognised.
+        let faces_only = root.join("faces-only");
+        fs::create_dir(&faces_only)?;
+        for name in ["manifest.tsv", "yunet.onnx"] {
+            fs::copy(desktop_models_dir().join(name), faces_only.join(name))?;
+        }
+        for (models, complete) in [(desktop_models_dir(), true), (faces_only, false)] {
+            let state = Mutex::new(GalleryState {
+                recognizer: Arc::new(OnceLock::from(load_desktop_recognizer(&models))),
+                ..GalleryState::default()
+            });
+            let mut events = Vec::new();
+            run_scan(
+                &gallery,
+                &root.join(if complete {
+                    "cache-full"
+                } else {
+                    "cache-faces"
+                }),
+                &state,
+                0,
+                1,
+                &mut |event| events.push(event),
+                &[],
+            )?;
+            assert!(events.iter().any(|event| matches!(
+                event,
+                PlatformEvent::GalleryBatch(batch)
+                    if batch.kind == BatchKind::Extra && batch.photos.len() == 1
+                        && batch.photos.iter().all(|photo| photo.faces.is_some()
+                            && photo.scene.is_some() == complete
+                            && photo.analysed == complete)
+            )));
+        }
         fs::remove_dir_all(root)
     }
 

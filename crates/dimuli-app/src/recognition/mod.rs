@@ -1,4 +1,4 @@
-//! Shared local face recognition, independent of the UI and platform I/O.
+//! Shared local image recognition (faces and scenes), independent of the UI and platform I/O.
 
 use std::{
     fmt, io,
@@ -6,20 +6,26 @@ use std::{
     path::{Component, Path},
     sync::{
         OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
-use collage_core::suggest::FaceInfo;
+use collage_core::suggest::{FaceInfo, SceneInfo};
 use image::{DynamicImage, RgbaImage};
+use tract_onnx::prelude::TractResult;
 
 pub mod faces;
+pub(crate) mod scenes;
 use faces::FaceModel;
+use scenes::SceneModels;
 
 /// Bumped when preprocessing, thresholds or result meanings change.
-pub const RECOGNITION_VERSION: u32 = 1;
+/// This includes every change of [`SCENE_PREFILTER`].
+pub const RECOGNITION_VERSION: u32 = 2;
 const FACE_INPUT: usize = 320;
 const FACE_SCORE: f32 = 0.60;
+/// Share of the small scene model from which the cascade asks the large one.
+const SCENE_PREFILTER: f32 = 0.200;
 /// Longest edge of a preview that can be analysed.
 pub(crate) const MAX_ANALYSIS_EDGE: u32 = 512;
 
@@ -28,6 +34,7 @@ pub enum RecognitionError {
     Io(io::Error),
     Manifest,
     Model,
+    SceneModel,
 }
 
 impl fmt::Display for RecognitionError {
@@ -36,6 +43,7 @@ impl fmt::Display for RecognitionError {
             Self::Io(error) => write!(formatter, "model read failed: {}", error.kind()),
             Self::Manifest => formatter.write_str("invalid model manifest"),
             Self::Model => formatter.write_str("face model load failed"),
+            Self::SceneModel => formatter.write_str("scene model load failed"),
         }
     }
 }
@@ -49,6 +57,7 @@ impl From<io::Error> for RecognitionError {
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Analysis {
     pub faces: Option<FaceInfo>,
+    pub scene: Option<SceneInfo>,
 }
 
 /// Why the analysis of a preview failed.
@@ -75,7 +84,7 @@ struct FailureLog {
 }
 
 impl FailureLog {
-    fn record(&self, result: Result<FaceInfo, Failure>) -> Option<FaceInfo> {
+    fn record<T>(&self, result: Result<T, Failure>) -> Option<T> {
         result
             .map_err(|failure| {
                 // Later failures are not reported.
@@ -92,10 +101,14 @@ impl FailureLog {
 
 pub struct Recognizer {
     faces: FaceModel,
+    /// Without scene models the recogniser still finds faces.
+    scenes: Result<SceneModels, RecognitionError>,
+    large_runs: AtomicU64,
     failures: FailureLog,
 }
 
-fn face_file(manifest: &str) -> Result<&str, RecognitionError> {
+/// The file of one role in the manifest, `None` if the role is absent.
+fn role_file<'a>(manifest: &'a str, role: &str) -> Result<Option<&'a str>, RecognitionError> {
     let mut lines = manifest.lines();
     if lines.next() != Some("role\tfile\tsha256\tbytes\tlicence\tsource_url\tsource_sha256") {
         return Err(RecognitionError::Manifest);
@@ -103,7 +116,7 @@ fn face_file(manifest: &str) -> Result<&str, RecognitionError> {
     let mut result = None;
     for line in lines {
         let mut columns = line.split('\t');
-        if columns.next() != Some("faces") {
+        if columns.next() != Some(role) {
             continue;
         }
         let file = columns.next().ok_or(RecognitionError::Manifest)?;
@@ -116,28 +129,42 @@ fn face_file(manifest: &str) -> Result<&str, RecognitionError> {
         }
         result = Some(file);
     }
-    result.ok_or(RecognitionError::Manifest)
+    Ok(result)
 }
 
-fn safe_faces(run: impl FnOnce() -> Result<FaceInfo, ()>) -> Result<FaceInfo, Failure> {
+fn face_file(manifest: &str) -> Result<&str, RecognitionError> {
+    role_file(manifest, "faces")?.ok_or(RecognitionError::Manifest)
+}
+
+/// Runs one model; an error or panic becomes a [`Failure`].
+fn guarded<T, E>(run: impl FnOnce() -> Result<T, E>) -> Result<T, Failure> {
     match catch_unwind(AssertUnwindSafe(run)) {
-        Ok(result) => result.map_err(|()| Failure::Error),
+        Ok(result) => result.map_err(|_| Failure::Error),
         Err(_) => Err(Failure::Panic),
     }
 }
 
+impl Analysis {
+    /// A photo counts as analysed only if faces and scene are both known.
+    pub fn is_complete(&self) -> bool {
+        self.faces.is_some() && self.scene.is_some()
+    }
+}
+
 impl Recognizer {
-    /// Reads the selected model through the platform's asset reader.
+    /// Reads the selected models through the platform's asset reader. Only a failing face
+    /// model is an error; see [`Recognizer::scene_load_error`] for the scene models.
     pub fn load(read: &dyn Fn(&str) -> io::Result<Vec<u8>>) -> Result<Self, RecognitionError> {
         let manifest = read("manifest.tsv")?;
-        let file =
-            face_file(std::str::from_utf8(&manifest).map_err(|_| RecognitionError::Manifest)?)?;
-        let bytes = read(file)?;
+        let manifest = std::str::from_utf8(&manifest).map_err(|_| RecognitionError::Manifest)?;
+        let bytes = read(face_file(manifest)?)?;
         let faces = catch_unwind(AssertUnwindSafe(|| FaceModel::load(&bytes, FACE_INPUT)))
             .map_err(|_| RecognitionError::Model)?
             .map_err(|_| RecognitionError::Model)?;
         Ok(Self {
             faces,
+            scenes: SceneModels::load(manifest, read),
+            large_runs: AtomicU64::new(0),
             failures: FailureLog::default(),
         })
     }
@@ -151,21 +178,37 @@ impl Recognizer {
         {
             return Analysis::default();
         }
-        let faces = safe_faces(|| {
-            let image = RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or(())?;
-            let detection = self
-                .faces
-                .detect(&DynamicImage::ImageRgba8(image), FACE_SCORE)
-                .map_err(|_| ())?;
+        let Some(image) = RgbaImage::from_raw(width, height, rgba.to_vec()) else {
+            return Analysis::default();
+        };
+        let image = DynamicImage::ImageRgba8(image);
+        let faces = guarded(|| {
+            let detection = self.faces.detect(&image, FACE_SCORE)?;
             let (count, largest_area) = detection.summary(FACE_SCORE);
-            Ok(FaceInfo {
+            TractResult::Ok(FaceInfo {
                 count,
                 largest_area,
             })
         });
+        // Faces and scene are independent: one can be known while the other failed.
+        let nature = self.scenes.as_ref().ok().and_then(|models| {
+            let nature = guarded(|| models.nature(&image, SCENE_PREFILTER, &self.large_runs));
+            self.failures.record(nature)
+        });
         Analysis {
             faces: self.failures.record(faces),
+            scene: nature.map(|nature| SceneInfo { nature }),
         }
+    }
+
+    /// Why the scene models are not available, for the caller to log once after loading.
+    pub fn scene_load_error(&self) -> Option<&RecognitionError> {
+        self.scenes.as_ref().err()
+    }
+
+    /// How often the large scene model has run since loading.
+    pub fn large_runs(&self) -> u64 {
+        self.large_runs.load(Ordering::Relaxed)
     }
 
     /// The first failed analysis of this recogniser, returned exactly once so that callers log it once.
@@ -187,7 +230,7 @@ mod tests {
     const ROW: &str = "faces\tyunet.onnx\ta\t1\tMIT\tsource\ta";
 
     /// Reads from the app's model folder, also when the comparison program includes this module.
-    fn read_model(name: &str) -> io::Result<Vec<u8>> {
+    pub(super) fn read_model(name: &str) -> io::Result<Vec<u8>> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let models = if root.join("models/manifest.tsv").is_file() {
             root.join("models")
@@ -231,9 +274,9 @@ mod tests {
 
     #[test]
     fn analyse_turns_a_panic_or_model_error_into_unknown() {
-        assert_eq!(safe_faces(|| Err(())), Err(Failure::Error));
+        assert_eq!(guarded(|| Err::<(), ()>(())), Err(Failure::Error));
         assert_eq!(
-            safe_faces(|| std::panic::panic_any("test inference panic")),
+            guarded(|| -> Result<(), ()> { std::panic::panic_any("test inference panic") }),
             Err(Failure::Panic)
         );
     }
@@ -247,10 +290,29 @@ mod tests {
         let log = FailureLog::default();
         assert_eq!(log.record(Ok(found)), Some(found));
         assert_eq!(log.take(), None);
-        assert_eq!(log.record(Err(Failure::Panic)), None);
+        assert_eq!(log.record::<FaceInfo>(Err(Failure::Panic)), None);
         assert_eq!(log.take(), Some(Failure::Panic));
-        assert_eq!(log.record(Err(Failure::Error)), None);
+        assert_eq!(log.record::<FaceInfo>(Err(Failure::Error)), None);
         assert_eq!(log.take(), None);
+    }
+
+    #[test]
+    fn scene_failure_keeps_the_faces() {
+        let manifest = String::from_utf8(read_model("manifest.tsv").unwrap()).unwrap();
+        let faces = face_file(&manifest).unwrap().to_owned();
+        let broken = Recognizer::load(&|name| {
+            if name == "manifest.tsv" || name == faces {
+                read_model(name)
+            } else {
+                Ok(b"broken".to_vec())
+            }
+        })
+        .unwrap();
+        assert!(broken.scene_load_error().is_some());
+        let analysis = broken.analyse(&[0; 64 * 64 * 4], 64, 64);
+        assert!(analysis.faces.is_some());
+        assert_eq!(analysis.scene, None);
+        assert_eq!(broken.take_failure(), None);
     }
 
     #[test]
@@ -258,7 +320,13 @@ mod tests {
         let model = recognizer();
         for (width, height) in [(512, 16), (16, 512), (1, 1), (512, 512)] {
             let data = vec![0; (width * height * 4) as usize];
-            assert!(model.analyse(&data, width, height).faces.is_some());
+            let analysis = model.analyse(&data, width, height);
+            assert!(analysis.faces.is_some());
+            assert!(
+                analysis
+                    .scene
+                    .is_some_and(|scene| (0.0..=1.0).contains(&scene.nature))
+            );
         }
     }
 
