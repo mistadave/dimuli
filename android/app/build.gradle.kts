@@ -1,4 +1,5 @@
 import java.util.Properties
+import javax.inject.Inject
 
 plugins { id("com.android.application") }
 
@@ -106,6 +107,51 @@ val buildRust = tasks.register<Exec>("buildRust") {
 }
 
 tasks.named("preBuild") { dependsOn(buildRust) }
+
+// The recognition models ship once as assets (not per ABI): manifest.tsv and exactly the files it names.
+abstract class SyncModels : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val models: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val fileSystem: FileSystemOperations
+
+    @TaskAction
+    fun sync() {
+        val missing = models.files.filterNot { it.isFile }.map { it.name }
+        if (missing.isNotEmpty()) throw GradleException("Missing model files: $missing")
+        fileSystem.sync {
+            from(models)
+            into(outputDir.dir("models"))
+        }
+    }
+}
+
+val modelsDir = rootProject.layout.projectDirectory.dir("../crates/dimuli-app/models")
+val modelManifest = modelsDir.file("manifest.tsv")
+val syncModels = tasks.register<SyncModels>("syncModels") {
+    description = "Copies the recognition models into the generated assets"
+    models.from(modelManifest)
+    models.from(providers.fileContents(modelManifest).asText.map { text ->
+        text.lines().drop(1).filter { it.isNotBlank() }.map { line ->
+            val name = line.split('\t').getOrElse(1) { "" }
+            if (!Regex("[A-Za-z0-9][A-Za-z0-9._-]*").matches(name)) {
+                throw GradleException("Invalid file name in the model manifest")
+            }
+            modelsDir.file(name)
+        }.distinct()
+    })
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(syncModels, SyncModels::outputDir)
+    }
+}
 
 // Fail fast (before the long cargo build) when a release build has no complete signing data.
 // The message names keys and variables only, never values.

@@ -2,12 +2,14 @@
 //!
 //! Pure functions, so the mapping is covered by host tests; the JNI glue in `android.rs` stays thin.
 
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use collage_core::suggest::{FaceInfo, GeoPoint};
 
 use super::{AccessFacts, BatchKind, GalleryBatch, PhotoRecord, PlatformEvent};
+use crate::recognition::{Analysis, MAX_ANALYSIS_EDGE, Recognizer};
 
 /// Builds the event for the paths Kotlin copied into the cache. An empty list means the user
 /// cancelled when no copies failed; empty strings count as failed copies.
@@ -61,7 +63,32 @@ pub(super) fn access_facts(bits: i32) -> AccessFacts {
 }
 
 /// Number of longs per row in GalleryScanner.kt's layout table.
-pub(super) const STRIDE: usize = 19;
+pub(super) const STRIDE: usize = 17;
+
+/// Row offsets of GalleryScanner.kt's layout table.
+mod field {
+    pub(super) const ID: usize = 0;
+    pub(super) const DATE_TAKEN: usize = 1;
+    pub(super) const DATE_MODIFIED: usize = 2;
+    pub(super) const DATE_ADDED: usize = 3;
+    pub(super) const UTC_OFFSET: usize = 4;
+    pub(super) const WIDTH: usize = 5;
+    pub(super) const HEIGHT: usize = 6;
+    pub(super) const ORIENTATION: usize = 7;
+    pub(super) const FLAGS: usize = 8;
+    pub(super) const BUCKET: usize = 9;
+    pub(super) const LENS: usize = 10;
+    pub(super) const LATITUDE: usize = 11;
+    pub(super) const LONGITUDE: usize = 12;
+    pub(super) const ALTITUDE: usize = 13;
+    pub(super) const FACES: usize = 14;
+    pub(super) const FACE_AREA: usize = 15;
+    pub(super) const CHANGE_STAMP: usize = 16;
+}
+/// Fixed-point scale of the face area share in a row.
+const MILLIONTHS: i64 = 1_000_000;
+/// Marks an unknown count or area.
+const UNKNOWN: i64 = -1;
 /// Limits input copied from the Java arrays.
 pub(super) const MAX_BATCH_ROWS: usize = 1000;
 pub(super) const MAX_BATCH_STRINGS: usize = 512;
@@ -74,7 +101,6 @@ const EXIF_OFFSET: i64 = 4;
 const ANALYSED: i64 = 8;
 const LOCATION_READ: i64 = 16;
 const MIN_EDGE: u32 = 200;
-const FACE_BOX_FACTOR: f32 = 2.5;
 
 /// Decodes the fixed-width batches described in GalleryScanner.kt's KDoc.
 /// Malformed batch shapes are rejected. Malformed rows are skipped independently.
@@ -112,27 +138,23 @@ fn gallery_record(
     dictionary: &[Arc<str>],
     dir: &Path,
 ) -> Option<PhotoRecord> {
-    let &[
-        id,
-        taken,
-        modified,
-        added,
-        offset,
-        width,
-        height,
-        orientation,
-        flags,
-        bucket,
-        lens,
-        latitude,
-        longitude,
-        altitude,
-        face_count,
-        eyes,
-        thumb_width,
-        thumb_height,
-        change_stamp,
-    ] = row;
+    let id = row[field::ID];
+    let taken = row[field::DATE_TAKEN];
+    let modified = row[field::DATE_MODIFIED];
+    let added = row[field::DATE_ADDED];
+    let offset = row[field::UTC_OFFSET];
+    let width = row[field::WIDTH];
+    let height = row[field::HEIGHT];
+    let orientation = row[field::ORIENTATION];
+    let flags = row[field::FLAGS];
+    let bucket = row[field::BUCKET];
+    let lens = row[field::LENS];
+    let latitude = row[field::LATITUDE];
+    let longitude = row[field::LONGITUDE];
+    let altitude = row[field::ALTITUDE];
+    let face_count = row[field::FACES];
+    let face_area = row[field::FACE_AREA];
+    let change_stamp = row[field::CHANGE_STAMP];
 
     let id = u64::try_from(id).ok().filter(|id| *id > 0)?;
     let lookup = |index| {
@@ -183,21 +205,7 @@ fn gallery_record(
             photo.utc_offset_min = offset;
         }
         photo.front_camera = lookup(lens).and_then(|model| is_front_lens(model));
-        photo.faces = u8::try_from(face_count).ok().map(|count| {
-            let eyes_px = if count == 0 {
-                0.0
-            } else {
-                u16::try_from(eyes)
-                    .ok()
-                    .map_or(0.0, |value| f32::from(value) / 100.0)
-            };
-            let width = u32::try_from(thumb_width).unwrap_or_default();
-            let height = u32::try_from(thumb_height).unwrap_or_default();
-            FaceInfo {
-                count,
-                largest_area: face_area_share(eyes_px, width, height),
-            }
-        });
+        photo.faces = face_info(face_count, face_area);
         if flags & THUMBNAIL != 0 && dir.is_absolute() {
             photo.thumbnail = Some(dir.join(format!("t-{id}.jpg")));
         }
@@ -226,17 +234,72 @@ fn is_front_lens(model: &str) -> Option<bool> {
     })
 }
 
-fn face_area_share(eyes_px: f32, width: u32, height: u32) -> f32 {
-    if width == 0 || height == 0 || !eyes_px.is_finite() || eyes_px <= 0.0 {
-        return 0.0;
-    }
-    let side = f64::from(FACE_BOX_FACTOR) * f64::from(eyes_px);
-    scaled_f32((side * side / (f64::from(width) * f64::from(height))).min(1.0))
-}
-
 // The caller supplies bounded finite values, and this clamp also bounds any future caller.
 fn scaled_f32(value: f64) -> f32 {
     value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
+}
+
+/// Reads the two face words of a row; anything outside their ranges stays unknown.
+fn face_info(count: i64, area: i64) -> Option<FaceInfo> {
+    let count = u8::try_from(count).ok()?;
+    if !(UNKNOWN..=MILLIONTHS).contains(&area) {
+        return None;
+    }
+    Some(FaceInfo {
+        count,
+        largest_area: scaled_f32(area.max(0) as f64 / MILLIONTHS as f64),
+    })
+}
+
+/// The two numbers `native_analyse` returns: face count and largest face area in millionths.
+pub(super) fn analysis_words(analysis: Analysis) -> [i64; 2] {
+    match analysis.faces {
+        Some(faces) if faces.largest_area.is_finite() => {
+            let share = f64::from(faces.largest_area).clamp(0.0, 1.0);
+            [
+                i64::from(faces.count),
+                (share * MILLIONTHS as f64).round() as i64,
+            ]
+        }
+        _ => [UNKNOWN; 2],
+    }
+}
+
+/// Analyses a preview into the two numbers of [`analysis_words`]; unknown without a recogniser.
+pub(super) fn recognise_words(
+    recognizer: Option<&Recognizer>,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> [i64; 2] {
+    analysis_words(recognizer.map_or_else(Analysis::default, |model| {
+        model.analyse(rgba, width, height)
+    }))
+}
+
+/// Checks the size and RGBA buffer length of a preview before it is copied across JNI.
+pub(super) fn analyse_input_is_valid(width: i32, height: i32, length: usize) -> bool {
+    let edge = |value| {
+        u32::try_from(value)
+            .ok()
+            .filter(|value| (1..=MAX_ANALYSIS_EDGE).contains(value))
+    };
+    match (edge(width), edge(height)) {
+        (Some(width), Some(height)) => u64::from(width) * u64::from(height) * 4 == length as u64,
+        _ => false,
+    }
+}
+
+/// Reads at most `limit` bytes and fails for longer input, so a model file cannot exhaust memory.
+pub(super) fn read_limited(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -277,12 +340,10 @@ mod tests {
         batch.photos
     }
 
-    const CHANGE_STAMP: usize = STRIDE - 1;
-
     #[test]
     fn gallery_batch_reads_the_change_stamp() {
         assert_eq!(
-            records(KIND_BASE, &base(&[(CHANGE_STAMP, 123)]), &[], "")
+            records(KIND_BASE, &base(&[(field::CHANGE_STAMP, 123)]), &[], "")
                 .first()
                 .and_then(|p| p.change_stamp),
             Some(123)
@@ -400,17 +461,15 @@ mod tests {
     fn gallery_batch_decodes_extra_fields() {
         let dir = std::env::temp_dir();
         let data = row(&[
-            (0, 7),
-            (4, 60),
-            (8, 6),
-            (10, 0),
-            (14, 2),
-            (15, 4000),
-            (16, 256),
-            (17, 192),
+            (field::ID, 7),
+            (field::UTC_OFFSET, 60),
+            (field::FLAGS, 6),
+            (field::LENS, 0),
+            (field::FACES, 2),
+            (field::FACE_AREA, 125_000),
         ]);
         let photos = records(
-            1,
+            KIND_EXTRA,
             &data,
             &["Pixel 7 FRONT lens".into()],
             &dir.to_string_lossy(),
@@ -421,9 +480,9 @@ mod tests {
                 id: 7,
                 utc_offset_min: Some(60),
                 front_camera: Some(true),
-                faces: Some(collage_core::suggest::FaceInfo {
+                faces: Some(FaceInfo {
                     count: 2,
-                    largest_area: face_area_share(40.0, 256, 192)
+                    largest_area: 0.125
                 }),
                 thumbnail: Some(dir.join("t-7.jpg")),
                 ..PhotoRecord::default()
@@ -435,6 +494,107 @@ mod tests {
                 .and_then(|p| p.utc_offset_min),
             None
         );
+    }
+
+    fn faces_of(count: i64, area: i64) -> Option<FaceInfo> {
+        let data = row(&[
+            (field::ID, 7),
+            (field::FLAGS, 0),
+            (field::FACES, count),
+            (field::FACE_AREA, area),
+        ]);
+        records(KIND_EXTRA, &data, &[], "")
+            .first()
+            .and_then(|photo| photo.faces)
+    }
+
+    #[test]
+    fn gallery_batch_reads_face_area_in_millionths() {
+        for (count, area, share) in [
+            (2, 125_000, 0.125),
+            (1, 1_000_000, 1.0),
+            (1, 0, 0.0),
+            (0, -1, 0.0),
+        ] {
+            let faces = faces_of(count, area);
+            assert!(faces.is_some_and(|faces| i64::from(faces.count) == count
+                && (faces.largest_area - share).abs() < 1e-6));
+        }
+    }
+
+    #[test]
+    fn gallery_batch_rejects_out_of_range_area() {
+        for area in [1_000_001, -2, i64::MAX, i64::MIN] {
+            assert_eq!(faces_of(1, area), None);
+        }
+    }
+
+    #[test]
+    fn gallery_batch_keeps_unknown_faces_unknown() {
+        for count in [-1, 256, i64::MIN] {
+            assert_eq!(faces_of(count, -1), None);
+            assert_eq!(faces_of(count, 1000), None);
+        }
+    }
+
+    #[test]
+    fn analyse_words_round_trip() {
+        for (count, largest_area) in [(0, 0.0), (1, 0.000_001), (3, 0.123_456), (u8::MAX, 1.0)] {
+            let words = analysis_words(Analysis {
+                faces: Some(FaceInfo {
+                    count,
+                    largest_area,
+                }),
+            });
+            let [faces, area] = words;
+            assert!(
+                faces_of(faces, area).is_some_and(|faces| faces.count == count
+                    && (faces.largest_area - largest_area).abs() < 1e-6)
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_analysis_becomes_minus_one() {
+        assert_eq!(analysis_words(Analysis::default()), [-1, -1]);
+        let invalid = Analysis {
+            faces: Some(FaceInfo {
+                count: 1,
+                largest_area: f32::NAN,
+            }),
+        };
+        assert_eq!(analysis_words(invalid), [-1, -1]);
+    }
+
+    #[test]
+    fn a_failed_model_load_gives_unknown() {
+        let loaded = Recognizer::load(&|_| Err(io::ErrorKind::NotFound.into())).ok();
+        assert!(loaded.is_none());
+        assert_eq!(recognise_words(loaded.as_ref(), &[0; 4], 1, 1), [-1, -1]);
+    }
+
+    #[test]
+    fn analyse_input_is_checked() {
+        assert!(analyse_input_is_valid(1, 1, 4));
+        assert!(analyse_input_is_valid(512, 512, 512 * 512 * 4));
+        for (width, height, length) in [
+            (0, 1, 0),
+            (1, 0, 0),
+            (513, 1, 513 * 4),
+            (1, 513, 513 * 4),
+            (-1, -1, 4),
+            (i32::MIN, i32::MAX, 0),
+            (2, 2, 15),
+            (2, 2, 17),
+        ] {
+            assert!(!analyse_input_is_valid(width, height, length));
+        }
+    }
+
+    #[test]
+    fn oversized_assets_are_rejected() {
+        assert_eq!(read_limited(&[1, 2, 3][..], 3).ok(), Some(vec![1, 2, 3]));
+        assert!(read_limited(&[1, 2, 3, 4][..], 3).is_err());
     }
 
     #[test]
@@ -475,8 +635,6 @@ mod tests {
             (4, 60),
             (14, 2),
             (15, 4000),
-            (16, 256),
-            (17, 192),
             (11, 10_000_000),
             (12, 20_000_000),
         ]);
@@ -514,13 +672,6 @@ mod tests {
         ] {
             assert_eq!(is_front_lens(model), expected);
         }
-    }
-
-    #[test]
-    fn face_area_share_grows_and_clamps() {
-        assert!(face_area_share(10.0, 256, 192) < face_area_share(40.0, 256, 192));
-        assert!((face_area_share(1000.0, 256, 192) - 1.0).abs() < f32::EPSILON);
-        assert!(face_area_share(40.0, 0, 192).abs() < f32::EPSILON);
     }
 
     #[test]

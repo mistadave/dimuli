@@ -2,25 +2,38 @@
 // The only module allowed to use `unsafe` (docs/CODING_GUIDELINES.md §3): JNI needs it.
 #![allow(unsafe_code)]
 
+use std::ffi::CString;
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Once, OnceLock};
+use std::time::Instant;
 
 use jni::errors::LogErrorAndDefault;
-use jni::objects::{JLongArray, JObject, JObjectArray, JString};
+use jni::objects::{JByteArray, JLongArray, JObject, JObjectArray, JString};
 use jni::refs::Global;
 use jni::{Env, JValue, JavaVM, jni_sig, jni_str, native_method};
 use slint::android::AndroidApp;
 
 use super::native_events::{
-    MAX_BATCH_ROWS, MAX_BATCH_STRINGS, STRIDE, access_facts, gallery_batch_event,
-    images_picked_event, pick_failed_event, saved_event, shared_event,
+    MAX_BATCH_ROWS, MAX_BATCH_STRINGS, STRIDE, access_facts, analyse_input_is_valid,
+    analysis_words, gallery_batch_event, images_picked_event, pick_failed_event, read_limited,
+    recognise_words, saved_event, shared_event,
 };
 use super::{AccessFacts, KnownPhoto, Platform, PlatformEvent, ScanWindow, post_event};
+use crate::recognition::{Analysis, RECOGNITION_VERSION, Recognizer};
 use crate::texts;
 
 /// Local reference capacity per JNI call; `forget_images` makes one string per image (`MAX_IMAGES`) plus
 /// the array and an empty filler string, so this leaves generous headroom.
 const LOCAL_FRAME_CAPACITY: usize = 64;
+/// Largest model file read from the APK assets.
+const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The face recogniser shared by the Kotlin scan workers; `None` if it could not be loaded.
+/// Every path of [`AndroidPlatform::load_models`] sets it, so waiting workers cannot hang.
+static RECOGNIZER: OnceLock<Option<Arc<Recognizer>>> = OnceLock::new();
 
 /// Called by android-activity on its own `android_main` thread (may run more than once per process).
 ///
@@ -51,6 +64,7 @@ fn android_main(app: AndroidApp) {
         platform.close_app();
         return;
     }
+    platform.load_models();
     platform.collage_lost = match platform.with_activity(|env, activity| {
         env.call_method(
             activity,
@@ -108,6 +122,53 @@ impl AndroidPlatform {
             // against the Java signature at compile time.
             unsafe { env.register_native_methods(&class, &NATIVES) }
         })
+    }
+
+    /// Loads the recognition models from the APK assets on the `models` thread, once per process.
+    fn load_models(&self) {
+        static STARTED: Once = Once::new();
+        STARTED.call_once(|| {
+            let assets = self.app.asset_manager();
+            let spawned = std::thread::Builder::new()
+                .name("models".to_owned())
+                .spawn(move || {
+                    let started = Instant::now();
+                    let loaded = catch_unwind(AssertUnwindSafe(|| {
+                        Recognizer::load(&|name| {
+                            let path = CString::new(format!("models/{name}"))
+                                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+                            let asset = assets
+                                .open(&path)
+                                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+                            read_limited(asset, MAX_ASSET_BYTES)
+                        })
+                    }));
+                    let model = match loaded {
+                        Ok(Ok(model)) => {
+                            log::info!(
+                                "recognition: ready version={RECOGNITION_VERSION} ms={}",
+                                started.elapsed().as_millis()
+                            );
+                            Some(Arc::new(model))
+                        }
+                        Ok(Err(error)) => {
+                            log::error!("recognition: unavailable: {error}");
+                            None
+                        }
+                        Err(_) => {
+                            log::error!("recognition: unavailable: loading panicked");
+                            None
+                        }
+                    };
+                    // Only this thread sets the value, so it cannot be set already.
+                    let _ = RECOGNIZER.set(model);
+                });
+            if let Err(error) = spawned {
+                log::error!("recognition: unavailable: cannot start the loader: {error}");
+                // The closure was dropped without running, so nothing else sets the value.
+                let _ = RECOGNIZER.set(None);
+            }
+        });
     }
 
     /// Calls the Kotlin method `name(jpeg: ByteArray)`; it returns at once and reports the result
@@ -473,7 +534,7 @@ impl Platform for AndroidPlatform {
 
 // jni 0.22.4's macro expansion calls AtomicBool::fetch_update (deprecated since Rust 1.99).
 #[allow(deprecated)]
-const NATIVES: [jni::NativeMethod<'static>; 9] = [
+const NATIVES: [jni::NativeMethod<'static>; 10] = [
     native_method! {
         fn native_back_pressed(),
         fn = native_back_pressed,
@@ -517,6 +578,11 @@ const NATIVES: [jni::NativeMethod<'static>; 9] = [
     native_method! {
         fn native_gallery_scan_done(token: jlong, complete: jboolean),
         fn = native_gallery_scan_done,
+        error_policy = LogErrorAndDefault
+    },
+    native_method! {
+        fn native_analyse(pixels: jbyte[], width: jint, height: jint) -> jlong[],
+        fn = native_analyse,
         error_policy = LogErrorAndDefault
     },
 ];
@@ -648,4 +714,30 @@ fn native_gallery_scan_done<'local>(
         Err(_) => log::warn!("discarding a scan result with an invalid token"),
     }
     Ok(())
+}
+
+/// Analyses one RGBA preview on the calling Kotlin worker and returns `[faces, area in millionths]`,
+/// `[-1, -1]` if unknown. Returns data only and never touches UI objects.
+fn native_analyse<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    pixels: JByteArray<'local>,
+    width: i32,
+    height: i32,
+) -> jni::errors::Result<JLongArray<'local>> {
+    let mut result = analysis_words(Analysis::default());
+    // Check the sizes before copying the buffer out of the JVM.
+    if analyse_input_is_valid(width, height, pixels.len(env)?)
+        && let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height))
+    {
+        let recognizer = RECOGNIZER.wait().as_deref();
+        let rgba = env.convert_byte_array(&pixels)?;
+        result = recognise_words(recognizer, &rgba, width, height);
+        if let Some(failure) = recognizer.and_then(Recognizer::take_failure) {
+            log::error!("recognition: analysis failed: {failure}");
+        }
+    }
+    let words = env.new_long_array(2)?;
+    words.set_region(env, 0, &result)?;
+    Ok(words)
 }

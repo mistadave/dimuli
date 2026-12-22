@@ -11,9 +11,43 @@ collage-core = { path = "../../crates/collage-core" }
 tract-onnx = "=0.23.12"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
+# Same profile as the app, so that measurements match the shipped code.
+# Size optimised for the APK: the recognition runtime would otherwise exceed the allowed growth. On the
+# OnePlus it is not slower than opt-level 3.
 [profile.release]
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 strip = true
+
+[profile.release.package.tract-core]
+opt-level = "s"
+
+[profile.release.package.tract-data]
+opt-level = "s"
+
+[profile.release.package.tract-hir]
+opt-level = "s"
+
+[profile.release.package.tract-nnef]
+opt-level = "s"
+
+[profile.release.package.tract-onnx]
+opt-level = "s"
+
+[profile.release.package.tract-onnx-opl]
+opt-level = "s"
+
+[profile.release.package.tract-extra]
+opt-level = "s"
+
+[profile.release.package.ndarray]
+opt-level = "s"
+
+[profile.release.package.rustfft]
+opt-level = "s"
+
+[profile.release.package.prost]
+opt-level = "s"
 
 [lints.rust]
 unsafe_code = "deny"

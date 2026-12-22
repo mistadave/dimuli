@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.media.ExifInterface
-import android.media.FaceDetector
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
@@ -18,6 +17,7 @@ import android.util.Log
 import android.util.Size
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
@@ -29,6 +29,15 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+
+/** Image recognition on the native side; [GalleryScanner] itself has no JNI. */
+internal interface Recognizer {
+    /**
+     * Analyses tightly packed RGBA [pixels] on the calling thread. Returns the face count and the largest
+     * face area in millionths (both -1 if unknown), or null if the native side is not available.
+     */
+    fun analyse(pixels: ByteArray, width: Int, height: Int): LongArray?
+}
 
 /**
  * Scans Android's MediaStore on executors separate from the Activity's picker.
@@ -49,15 +58,14 @@ import kotlin.math.roundToLong
  * | 9, 10 | Bucket, lens dictionary indices (-1 if absent) |
  * | 11, 12 | Latitude, longitude in degrees times 10⁷ |
  * | 13 | Altitude in decimetres |
- * | 14 | Detected faces (-1 if not analysed) |
- * | 15 | Largest eye distance in thumbnail pixels times 100 (-1 if absent) |
- * | 16, 17 | Thumbnail width, height in pixels |
- * | 18 | MediaStore generation modified |
+ * | 14 | Detected faces (-1 if unknown) |
+ * | 15 | Area of the largest face as share of the image in millionths (-1 if unknown) |
+ * | 16 | MediaStore generation modified |
  *
- * [KIND_BASE] supplies fields 0–9 and 18, [KIND_EXTRA] supplies 0, 4, 8 and 10–17, and
+ * [KIND_BASE] supplies fields 0–9 and 16, [KIND_EXTRA] supplies 0, 4, 8 and 10–15, and
  * [KIND_LOCATIONS] supplies 0 and 11–13.
  */
-internal class GalleryScanner(context: Context, workers: Int) {
+internal class GalleryScanner(context: Context, workers: Int, private val recognizer: Recognizer) {
     /** Receives batches and a terminal result (tagged with the token of its scan) on the scan executor. */
     interface Sink {
         fun batch(kind: Int, data: LongArray, strings: Array<String>, dir: String)
@@ -78,6 +86,8 @@ internal class GalleryScanner(context: Context, workers: Int) {
     private var latestRows: List<PhotoRow>? = null
     private val analysed = mutableSetOf<Long>()
     private val knownMatches = mutableSetOf<Long>()
+    /** Pixel buffer of each analysing thread; replaced only when the preview size changes. */
+    private val pixelBuffer = ThreadLocal<ByteArray>()
 
     /** Counted down when the start-up cleanup of old thumbnails is over. */
     private val cleanupDone = CountDownLatch(1)
@@ -362,7 +372,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
                     else dictionary.getOrPut(bucket) { dictionary.size.toLong() }
                     words[offset + LENS] = -1
                     words[offset + FACES] = -1
-                    words[offset + EYE_DISTANCE] = -1
+                    words[offset + FACE_AREA] = -1
                     val stamp = cursor.longOrAbsent(indices[10])
                     words[offset + GENERATION_MODIFIED] = stamp
                     synchronized(lock) {
@@ -401,6 +411,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
         var thumbNs = 0L
         var facesNs = 0L
         var faces = 0L
+        var unknown = 0
         var offsets = 0
         var lenses = 0
         var gps = 0
@@ -426,6 +437,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
                         thumbNs += result.thumbNs
                         facesNs += result.facesNs
                         faces += result.words[FACES].coerceAtLeast(0)
+                        if (result.words[FACES] < 0) unknown++
                         if (result.words[UTC_OFFSET] != ABSENT) offsets++
                         if (result.lens != null) lenses++
                         if (result.words[LATITUDE] != ABSENT) gps++
@@ -449,7 +461,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
             TAG, "scan: stage2 analysed=$count window=${rows.size + known} known=$known workers=$workerCount " +
                 "location=$locationAllowed ms=$ms exif_ms=${exifNs / 1_000_000} " +
                 "thumb_ms=${thumbNs / 1_000_000} faces_ms=${facesNs / 1_000_000} " +
-                "faces_found=$faces offsets=$offsets lenses=$lenses gps=$gps",
+                "faces_found=$faces unknown=$unknown offsets=$offsets lenses=$lenses gps=$gps",
         )
     }
 
@@ -494,7 +506,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
                             result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
                             if (!isCurrent(scanGeneration)) return null
                             val facesStart = SystemClock.elapsedRealtimeNanos()
-                            attemptPhotoStep { readFaces(detect, bitmap, result.words) }
+                            attemptPhotoStep { recogniseFaces(detect, result.words) }
                             result.facesNs = SystemClock.elapsedRealtimeNanos() - facesStart
                         } finally {
                             if (bitmap !== detect) bitmap.recycle()
@@ -627,8 +639,6 @@ internal class GalleryScanner(context: Context, workers: Int) {
             synchronized(lock) {
                 if (written && isCurrent(scanGeneration) && temporary.renameTo(target)) {
                     words[FLAGS] = words[FLAGS] or THUMBNAIL_WRITTEN
-                    words[THUMB_WIDTH] = bitmap.width.toLong()
-                    words[THUMB_HEIGHT] = bitmap.height.toLong()
                 }
             }
         } finally {
@@ -636,40 +646,28 @@ internal class GalleryScanner(context: Context, workers: Int) {
         }
     }
 
-    /**
-     * Detects faces on [bitmap] (detection size). The eye distance is stored in pixels of [thumbnail], the
-     * image whose width and height go into the words, because Rust relates it to THUMB_WIDTH/THUMB_HEIGHT.
-     */
-    private fun readFaces(bitmap: Bitmap, thumbnail: Bitmap, words: LongArray) {
-        val width = bitmap.width and -2
-        // Detection pixels to thumbnail pixels; 1.0 when both are the same bitmap.
-        val toThumbnail = thumbnail.width.toDouble() / bitmap.width
-        if (width < 2 || bitmap.height < 2) return
-        val rgb = bitmap.copy(Bitmap.Config.RGB_565, false) ?: return
-        var even = rgb
+    /** Passes the pixels of [bitmap] (detection size) to the recogniser and stores its two face words. */
+    private fun recogniseFaces(bitmap: Bitmap, words: LongArray) {
+        // ARGB_8888 is laid out as R, G, B, A bytes in memory, the order the recogniser expects.
+        val rgba = if (bitmap.config == Bitmap.Config.ARGB_8888 && bitmap.rowBytes == bitmap.width * 4) bitmap
+        else bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
         try {
-            if (width != rgb.width) even = Bitmap.createBitmap(rgb, 0, 0, width, rgb.height)
-            val available = arrayOfNulls<FaceDetector.Face>(MAX_FACES)
-            val detected = FaceDetector(width, rgb.height, MAX_FACES).findFaces(even, available)
-            var count = 0L
-            var largest = -1L
-            for (index in 0 until minOf(detected, available.size)) {
-                val face = available[index] ?: continue
-                if (face.confidence() >= FaceDetector.Face.CONFIDENCE_THRESHOLD) {
-                    count++
-                    largest = maxOf(largest, (face.eyesDistance() * toThumbnail * 100.0).roundToLong())
-                }
-            }
-            words[FACES] = count
-            words[EYE_DISTANCE] = largest
+            if (rgba.rowBytes != rgba.width * 4) return
+            val size = rgba.byteCount
+            val pixels = pixelBuffer.get()?.takeIf { it.size == size }
+                ?: ByteArray(size).also(pixelBuffer::set)
+            rgba.copyPixelsToBuffer(ByteBuffer.wrap(pixels))
+            val result = recognizer.analyse(pixels, rgba.width, rgba.height) ?: return
+            if (result.size != 2) return
+            words[FACES] = result[0]
+            words[FACE_AREA] = result[1]
         } finally {
-            if (even !== rgb) even.recycle()
-            if (rgb !== bitmap) rgb.recycle()
+            if (rgba !== bitmap) rgba.recycle()
         }
     }
 
     companion object {
-        const val STRIDE = 19
+        const val STRIDE = 17
 
         /** Token of requests that never report `done`. */
         private const val NO_TOKEN = 0L
@@ -680,7 +678,6 @@ internal class GalleryScanner(context: Context, workers: Int) {
         private const val BATCH_SIZE = 200
         private const val BATCH_INTERVAL_MS = 1_000L
         private const val MAX_PHOTOS = 3_000
-        private const val MAX_FACES = 10
         private const val THUMB_EDGE = 256
         // Faces are detected on a larger bitmap than the stored thumbnail: small faces vanish at 256 px.
         private const val DETECT_EDGE = 512
@@ -704,10 +701,8 @@ internal class GalleryScanner(context: Context, workers: Int) {
         private const val LONGITUDE = 12
         private const val ALTITUDE = 13
         private const val FACES = 14
-        private const val EYE_DISTANCE = 15
-        private const val THUMB_WIDTH = 16
-        private const val THUMB_HEIGHT = 17
-        private const val GENERATION_MODIFIED = 18
+        private const val FACE_AREA = 15
+        private const val GENERATION_MODIFIED = 16
         private const val FAVORITE = 1L
         private const val THUMBNAIL_WRITTEN = 2L
         private const val OFFSET_FROM_EXIF = 4L
@@ -720,7 +715,7 @@ internal class GalleryScanner(context: Context, workers: Int) {
             this[BUCKET] = -1
             this[LENS] = -1
             this[FACES] = -1
-            this[EYE_DISTANCE] = -1
+            this[FACE_AREA] = -1
         }
 
         private val columns = arrayOf(

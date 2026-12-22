@@ -354,6 +354,7 @@ fn run_scan(
     let mut skipped = 0;
     let mut analysed = 0;
     let mut faces_found = 0u64;
+    let mut unknown = 0;
     records.sort_unstable_by_key(|record| std::cmp::Reverse((record.taken_utc_ms, record.id)));
     for batch in records.chunks(GALLERY_BATCH_SIZE) {
         if state_lock(state).generation != generation {
@@ -373,6 +374,7 @@ fn run_scan(
             })
             .collect();
         analysed += photos.iter().filter(|photo| photo.analysed).count();
+        unknown += photos.iter().filter(|photo| photo.faces.is_none()).count();
         faces_found += photos
             .iter()
             .filter_map(|photo| photo.faces)
@@ -386,7 +388,7 @@ fn run_scan(
         }
     }
     log::info!(
-        "scan: stage2 analysed={analysed} known={skipped} faces_found={faces_found} ms={}",
+        "scan: stage2 analysed={analysed} known={skipped} faces_found={faces_found} unknown={unknown} ms={}",
         started.elapsed().as_millis()
     );
     let complete = state_lock(state).generation == generation;

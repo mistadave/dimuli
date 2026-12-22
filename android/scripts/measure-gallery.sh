@@ -16,9 +16,10 @@ SERIAL=""
 RUNS=3
 # D-19 targets.
 MAX_FIRST_MS=2000
-MAX_SCAN_MS=30000
+# First scan limit, raised by the owner from 30 s (scan_limit_s: 180 in the phase 10.2 decision, 10.2-DECISION.md).
+MAX_SCAN_MS=180000
 MAX_VMHWM_KB=409600
-WAIT_SECONDS=120
+WAIT_SECONDS=600
 
 usage() { echo "usage: $0 [-s SERIAL] [-r RUNS]" >&2; exit 2; }
 while getopts "s:r:" opt; do
@@ -96,10 +97,18 @@ for run in $(seq 1 "$RUNS"); do
         anr="yes"
     fi
 
-    echo "RUN first_suggestions_ms=$first first_preview_ms=$preview scan_ms=$scan vmhwm_kb=$vmhwm anr=$anr"
+    echo "RUN first_suggestions_ms=$first first_preview_ms=$preview scan_ms=$scan analysed=$analysed vmhwm_kb=$vmhwm anr=$anr"
 
     ((first < MAX_FIRST_MS)) || failures+=("run $run first suggestions $first ms >= $MAX_FIRST_MS")
     ((scan < MAX_SCAN_MS)) || failures+=("run $run scan $scan ms >= $MAX_SCAN_MS")
+    # A run without working recognition would be fast and small, so it must not pass.
+    grep -q 'recognition: ready' <<<"$logs" || failures+=("run $run no 'recognition: ready' line")
+    unknown="$(sed -n 's/.*scan: stage2 .* unknown=\([0-9]*\).*/\1/p' <<<"$stage2_line")"
+    if ! [[ "$unknown" =~ ^[0-9]+$ ]]; then
+        failures+=("run $run no unknown= in the 'scan: stage2' line")
+    elif ((unknown * 100 > analysed)); then
+        failures+=("run $run unknown $unknown is more than 1 % of $analysed")
+    fi
     ((vmhwm < MAX_VMHWM_KB)) || failures+=("run $run VmHWM $vmhwm kB >= $MAX_VMHWM_KB")
     [ "$anr" = "no" ] || failures+=("run $run ANR")
 done

@@ -64,7 +64,9 @@ Bei Konflikten gilt: diese Datei > allgemeine Konventionen. Abweichungen nur mit
 - Native JNI-Einstiegspunkte nur mit `jni::native_method!` deklarieren (fängt Panics per `catch_unwind` ab,
   Fehlerpolitik `LogErrorAndDefault`) und per `RegisterNatives` registrieren; keine `extern "system" fn Java_...`.
 - Aufrufe aus Kotlin-Callbacks nie direkt auf UI-Objekte zugreifen lassen: Natives rufen nur
-  `platform::post_event` auf, das über `slint::invoke_from_event_loop` in den UI-Thread wechselt.
+  `platform::post_event` auf, das über `slint::invoke_from_event_loop` in den UI-Thread wechselt. Einzige Ausnahme ist
+  `native_analyse`: Es läuft synchron im Kotlin-Worker, gibt Daten (Gesichtszahl und -fläche) zurück und berührt keine
+  UI-Objekte.
 - JNI-Referenzen nicht über den Aufruf hinaus halten (lokale Referenzen); für langlebige Objekte `jni::refs::Global`
   (jni 0.22). `AndroidApp` und die Activity nie in einem `static` halten.
 
@@ -87,7 +89,7 @@ Bei Konflikten gilt: diese Datei > allgemeine Konventionen. Abweichungen nur mit
 
 - Kotlin nur für: Activity-Lifecycle, Photo Picker, MediaStore, Teilen-Intent, Edge-to-Edge auf Android 13/14,
   Back-Callback, das Umwandeln und Verkleinern ausgewählter Bilder beim Kopieren (`ImageDecoder`, braucht den
-  `ContentResolver`), den Neustart-Merker in `onSaveInstanceState` und die Galerie-Berechtigungen, die MediaStore-Abfrage mit EXIF, Vorschaubildern und Gesichterzählung für Auto-Collage (`GalleryScanner.kt`). `ShareProvider.kt` und `GalleryScanner.kt` sind die einzigen Kotlin-Dateien neben `MainActivity.kt`; beide enthalten kein JNI.
+  `ContentResolver`), den Neustart-Merker in `onSaveInstanceState` und die Galerie-Berechtigungen, die MediaStore-Abfrage mit EXIF, Vorschaubildern für Auto-Collage (`GalleryScanner.kt`; Gesichter zählt es nicht selbst, sondern reicht die Pixel über die Schnittstelle `Recognizer` an Rust). `ShareProvider.kt` und `GalleryScanner.kt` sind die einzigen Kotlin-Dateien neben `MainActivity.kt`; beide enthalten kein JNI.
 - Jede Kotlin-Funktion, die Rust aufruft oder von Rust aufgerufen wird, steht in `MainActivity.kt` im Abschnitt
   `// region JNI bridge`; Signaturen auf beiden Seiten identisch dokumentieren.
 - Kotlin löscht Dateien nur nach Prüfung des kanonischen Pfads (Elternordner `cacheDir/picked`, `cacheDir/share` bzw. `cacheDir/suggest`, festes Namensmuster). Jede von Rust aufgerufene Kotlin-Methode ist `public`, damit die R8-Regel `android/app/src/main/keepRules/jni-bridge.keep` sie behält.

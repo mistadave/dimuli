@@ -39,8 +39,14 @@ class MainActivity : NativeActivity() {
     /** Single worker for file copies; never block the UI thread with I/O. */
     private val io = Executors.newSingleThreadExecutor()
 
+    /** Lets the scanner reach the native recogniser; the JNI function itself is in the bridge region. */
+    private val recognizer = object : Recognizer {
+        override fun analyse(pixels: ByteArray, width: Int, height: Int): LongArray? =
+            analyseNatively(pixels, width, height)
+    }
+
     /** Created on first use (the cache dir needs an attached context); one per activity, shut down in [onDestroy]. */
-    private val scannerHolder = lazy { GalleryScanner(this, SCAN_WORKERS) }
+    private val scannerHolder = lazy { GalleryScanner(this, SCAN_WORKERS, recognizer) }
     private val scanner: GalleryScanner get() = scannerHolder.value
 
     /** Forwards scanner output to Rust. Runs on scanner threads, never on the android_main thread. */
@@ -468,6 +474,12 @@ class MainActivity : NativeActivity() {
     private external fun nativeGalleryScanDone(token: Long, complete: Boolean)
 
     /**
+     * Rust: `native_analyse` in platform/android.rs, JNI signature `([BII)[J`. Blocks the calling scan
+     * worker and returns `[faces, largest face area in millionths]`, `[-1, -1]` if unknown.
+     */
+    private external fun nativeAnalyse(pixels: ByteArray, width: Int, height: Int): LongArray?
+
+    /**
      * Runs [task] on [io]. After [onDestroy] the executor rejects work; [onRejected] then reports the
      * failure so the Rust side does not wait forever (and the JNI/UI thread does not throw).
      */
@@ -486,6 +498,15 @@ class MainActivity : NativeActivity() {
             call()
         } catch (e: UnsatisfiedLinkError) {
             Log.w(TAG, "native side not ready", e)
+        }
+
+    /** [nativeAnalyse] with the same guard as [native]; null if the natives are not registered. */
+    private fun analyseNatively(pixels: ByteArray, width: Int, height: Int): LongArray? =
+        try {
+            nativeAnalyse(pixels, width, height)
+        } catch (e: UnsatisfiedLinkError) {
+            Log.w(TAG, "native side not ready", e)
+            null
         }
     // endregion
 

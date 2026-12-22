@@ -4,6 +4,10 @@ use std::{
     fmt, io,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Component, Path},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use collage_core::suggest::FaceInfo;
@@ -16,7 +20,8 @@ use faces::FaceModel;
 pub const RECOGNITION_VERSION: u32 = 1;
 const FACE_INPUT: usize = 320;
 const FACE_SCORE: f32 = 0.60;
-const MAX_ANALYSIS_EDGE: u32 = 512;
+/// Longest edge of a preview that can be analysed.
+pub(crate) const MAX_ANALYSIS_EDGE: u32 = 512;
 
 #[derive(Debug)]
 pub enum RecognitionError {
@@ -46,8 +51,48 @@ pub struct Analysis {
     pub faces: Option<FaceInfo>,
 }
 
+/// Why the analysis of a preview failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Error,
+    Panic,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Error => "model error",
+            Self::Panic => "panic",
+        })
+    }
+}
+
+/// Keeps the first failure for the caller to log; this module is shared with a program without a logger.
+#[derive(Default)]
+struct FailureLog {
+    first: OnceLock<Failure>,
+    taken: AtomicBool,
+}
+
+impl FailureLog {
+    fn record(&self, result: Result<FaceInfo, Failure>) -> Option<FaceInfo> {
+        result
+            .map_err(|failure| {
+                // Later failures are not reported.
+                let _ = self.first.set(failure);
+            })
+            .ok()
+    }
+
+    fn take(&self) -> Option<Failure> {
+        let failure = *self.first.get()?;
+        (!self.taken.swap(true, Ordering::Relaxed)).then_some(failure)
+    }
+}
+
 pub struct Recognizer {
     faces: FaceModel,
+    failures: FailureLog,
 }
 
 fn face_file(manifest: &str) -> Result<&str, RecognitionError> {
@@ -74,8 +119,11 @@ fn face_file(manifest: &str) -> Result<&str, RecognitionError> {
     result.ok_or(RecognitionError::Manifest)
 }
 
-fn safe_faces(run: impl FnOnce() -> Result<FaceInfo, ()>) -> Option<FaceInfo> {
-    catch_unwind(AssertUnwindSafe(run)).ok()?.ok()
+fn safe_faces(run: impl FnOnce() -> Result<FaceInfo, ()>) -> Result<FaceInfo, Failure> {
+    match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(result) => result.map_err(|()| Failure::Error),
+        Err(_) => Err(Failure::Panic),
+    }
 }
 
 impl Recognizer {
@@ -88,7 +136,10 @@ impl Recognizer {
         let faces = catch_unwind(AssertUnwindSafe(|| FaceModel::load(&bytes, FACE_INPUT)))
             .map_err(|_| RecognitionError::Model)?
             .map_err(|_| RecognitionError::Model)?;
-        Ok(Self { faces })
+        Ok(Self {
+            faces,
+            failures: FailureLog::default(),
+        })
     }
 
     /// Analyses tightly packed RGBA pixels from an oriented preview; failed results remain unknown.
@@ -112,7 +163,14 @@ impl Recognizer {
                 largest_area,
             })
         });
-        Analysis { faces }
+        Analysis {
+            faces: self.failures.record(faces),
+        }
+    }
+
+    /// The first failed analysis of this recogniser, returned exactly once so that callers log it once.
+    pub fn take_failure(&self) -> Option<Failure> {
+        self.failures.take()
     }
 }
 
@@ -173,11 +231,26 @@ mod tests {
 
     #[test]
     fn analyse_turns_a_panic_or_model_error_into_unknown() {
-        assert_eq!(safe_faces(|| Err(())), None);
+        assert_eq!(safe_faces(|| Err(())), Err(Failure::Error));
         assert_eq!(
             safe_faces(|| std::panic::panic_any("test inference panic")),
-            None
+            Err(Failure::Panic)
         );
+    }
+
+    #[test]
+    fn only_the_first_failure_is_reported_once() {
+        let found = FaceInfo {
+            count: 1,
+            largest_area: 0.5,
+        };
+        let log = FailureLog::default();
+        assert_eq!(log.record(Ok(found)), Some(found));
+        assert_eq!(log.take(), None);
+        assert_eq!(log.record(Err(Failure::Panic)), None);
+        assert_eq!(log.take(), Some(Failure::Panic));
+        assert_eq!(log.record(Err(Failure::Error)), None);
+        assert_eq!(log.take(), None);
     }
 
     #[test]

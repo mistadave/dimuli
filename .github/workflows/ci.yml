@@ -32,6 +32,8 @@ jobs:
         run: |
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
           rustup override set 1.99.1
+      - name: Check model files
+        run: scripts/check-models.sh
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Check Clippy

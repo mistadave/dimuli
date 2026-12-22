@@ -29,9 +29,41 @@ panic = "deny"
 indexing_slicing = "deny"
 undocumented_unsafe_blocks = "deny"
 
+# Size optimised for the APK: the recognition runtime would otherwise exceed the allowed growth. On the
+# OnePlus it is not slower than opt-level 3.
 [profile.release]
-lto = "thin"
-codegen-units = 4
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package.tract-core]
+opt-level = "s"
+
+[profile.release.package.tract-data]
+opt-level = "s"
+
+[profile.release.package.tract-hir]
+opt-level = "s"
+
+[profile.release.package.tract-nnef]
+opt-level = "s"
+
+[profile.release.package.tract-onnx]
+opt-level = "s"
+
+[profile.release.package.tract-onnx-opl]
+opt-level = "s"
+
+[profile.release.package.tract-extra]
+opt-level = "s"
+
+[profile.release.package.ndarray]
+opt-level = "s"
+
+[profile.release.package.rustfft]
+opt-level = "s"
+
+[profile.release.package.prost]
+opt-level = "s"
 
 [profile.dev.package.tract-core]
 opt-level = 3
