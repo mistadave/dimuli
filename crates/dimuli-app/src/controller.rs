@@ -693,8 +693,9 @@ impl Controller {
                     "gallery: scan done complete={complete} photos={photos} gps={gps} after {elapsed} ms"
                 );
                 self.update_gallery(|state| state.gallery_scan_done(token, complete));
-                // A location read may follow the scan; report once everything is in.
-                if complete && self.state.borrow().gallery.pending.is_none() {
+                // A location read may follow the scan; report once everything is in, or as soon
+                // as a pass fails.
+                if !complete || self.state.borrow().gallery.pending.is_none() {
                     self.log_places();
                 }
             }

@@ -155,8 +155,8 @@ mod tests {
             .map(|id| {
                 photo(
                     id,
-                    // Every other day, so that twenty days span more than home needs.
-                    when(200 - 2 * i64::try_from(id).unwrap_or_default()),
+                    // Every fourth day: separate visits for home.
+                    when(400 - 4 * i64::try_from(id).unwrap_or_default()),
                     if id < count_at_home { Some(HOME) } else { None },
                 )
             })
@@ -215,17 +215,23 @@ mod tests {
         assert!(find_home(&photos).is_some_and(|point| haversine_m(point, HOME) < 1.0));
     }
 
-    /// `count` photos on every other day at `place`, starting `first_days_ago`.
-    fn visits(first_id: u64, first_days_ago: i64, count: u64, place: GeoPoint) -> Vec<PhotoInfo> {
+    /// `count` photos every `step` days at `place`, starting `first_days_ago`.
+    fn visits(
+        first_id: u64,
+        first_days_ago: i64,
+        count: u64,
+        step: i64,
+        place: GeoPoint,
+    ) -> Vec<PhotoInfo> {
         (0..count)
             .map(|i| {
-                let days_ago = first_days_ago - 2 * i64::try_from(i).unwrap_or_default();
+                let days_ago = first_days_ago - step * i64::try_from(i).unwrap_or_default();
                 photo(first_id + i, when(days_ago), Some(place))
             })
             .collect()
     }
 
-    /// `count` far apart places with `days` visits each.
+    /// `count` far apart places with `days` visits each, one after the other.
     fn spread_places(count: u32, days: u64) -> Vec<PhotoInfo> {
         (0..count)
             .flat_map(|n| {
@@ -233,7 +239,7 @@ mod tests {
                     lat: 40.0 + f64::from(n),
                     ..HOME
                 };
-                visits(u64::from(n) * 100, 700 - i64::from(n) * 40, days, place)
+                visits(u64::from(n) * 100, 700 - i64::from(n) * 70, days, 4, place)
             })
             .collect()
     }
@@ -246,7 +252,7 @@ mod tests {
 
     #[test]
     fn days_without_location_do_not_count_against_home() {
-        // Ten located days among sixty days with photos.
+        // Fifteen located days among ninety days with photos.
         assert!(find_home(&daily(15, 90)).is_some());
     }
 
@@ -254,9 +260,7 @@ mod tests {
     fn home_needs_days_spread_over_weeks() {
         let params = SuggestParams::default();
         // Fourteen holiday days are many days but one stay only.
-        let holiday: Vec<_> = (0..14_u32)
-            .map(|i| photo(u64::from(i), when(40 - i64::from(i)), Some(AWAY)))
-            .collect();
+        let holiday = visits(0, 40, 14, 1, AWAY);
         assert!(find_home(&holiday).is_none());
         // Few days spread over months win over the longer holiday.
         let mut photos = holiday;
@@ -270,16 +274,63 @@ mod tests {
     }
 
     #[test]
+    fn a_single_long_stay_is_not_home() {
+        assert!(find_home(&visits(0, 100, 35, 1, AWAY)).is_none());
+        // Longer than any trip it is home after all.
+        assert!(find_home(&visits(0, 100, 61, 1, AWAY)).is_some());
+    }
+
+    #[test]
+    fn a_month_of_separate_visits_makes_a_home() {
+        let three = |days: [i64; 3]| {
+            let photos: Vec<_> = days
+                .into_iter()
+                .flat_map(|first| visits(first as u64 * 100, first, 2, 1, HOME))
+                .collect();
+            find_home(&photos)
+        };
+        assert!(three([100, 85, 70]).is_some());
+        // Too short a span, and only two visits.
+        assert!(three([100, 90, 80]).is_none());
+        let mut two = visits(0, 100, 3, 1, HOME);
+        two.extend(visits(10, 60, 3, 1, HOME));
+        assert!(find_home(&two).is_none());
+    }
+
+    #[test]
+    fn a_day_elsewhere_separates_two_visits_of_home() {
+        // Thirty days at home every other day are one visit until photos elsewhere lie between.
+        let mut photos = visits(0, 100, 15, 2, HOME);
+        assert!(find_home(&photos).is_none());
+        photos.push(photo(100, when(91), Some(AWAY)));
+        photos.push(photo(101, when(81), Some(AWAY)));
+        photos.sort_by_key(|photo| photo.taken_utc_ms);
+        assert!(find_home(&photos).is_some());
+    }
+
+    #[test]
     fn places_nearby_count_together_for_home() {
-        // Flat and work, 3 km apart: together a fifth of the days, each alone far below.
-        // The other places were single stays, too short to be home.
+        // Flat and work, 3 km apart: together a quarter of the days, each alone too short a span.
         let work = GeoPoint {
             lat: HOME.lat + 0.027,
             ..HOME
         };
         let mut photos = spread_places(4, 10);
-        photos.extend(visits(1000, 300, 7, HOME));
-        photos.extend(visits(1100, 200, 6, work));
+        photos.extend(visits(1000, 300, 7, 4, HOME));
+        photos.extend(visits(1100, 200, 6, 4, work));
+        assert!(find_home(&photos).is_some_and(|point| haversine_m(point, HOME) < 1.0));
+    }
+
+    #[test]
+    fn a_spot_between_flat_and_work_is_not_home() {
+        // Flat and work are 8 km apart; a cafe halfway is within reach of both.
+        let north = |km: f64| GeoPoint {
+            lat: HOME.lat + km / 111.2,
+            ..HOME
+        };
+        let mut photos = visits(0, 700, 100, 4, HOME);
+        photos.extend(visits(1000, 698, 60, 4, north(8.0)));
+        photos.extend(visits(2000, 101, 2, 4, north(4.0)));
         assert!(find_home(&photos).is_some_and(|point| haversine_m(point, HOME) < 1.0));
     }
 

@@ -1,5 +1,6 @@
 //! Trips and mountain days, built from photo locations independently of events.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
 
@@ -29,13 +30,20 @@ pub struct PlaceDiagnostics {
     pub above_high: usize,
     /// Groups of mountain photos large enough to be suggested.
     pub mountains: usize,
+    /// Runs away from home with too few photos.
+    pub dropped_few: usize,
+    /// Runs away from home longer than a trip.
+    pub dropped_long: usize,
+    /// Runs that only led to routine places.
+    pub dropped_routine: usize,
 }
 
 impl fmt::Display for PlaceDiagnostics {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "home={} gps={} far={} trips={} altitude={} above1000={} above1500={} mountains={}",
+            "home={} gps={} far={} trips={} altitude={} above1000={} above1500={} mountains={} \
+             dropped_few={} dropped_long={} dropped_routine={}",
             if self.home_known { "known" } else { "unknown" },
             self.gps,
             self.far,
@@ -44,55 +52,101 @@ impl fmt::Display for PlaceDiagnostics {
             self.above_scenic,
             self.above_high,
             self.mountains,
+            self.dropped_few,
+            self.dropped_long,
+            self.dropped_routine,
         )
     }
 }
 
-/// Runs of photos away from home, from the first to the last located photo of each, as index ranges
-/// into the time-ordered `photos`. Photos without a location in between belong to the run. A located
-/// photo near home or more than `trip_max_gap_days` without a far one ends it.
-fn runs(photos: &[&PhotoInfo], places: &Places<'_>, params: &SuggestParams) -> Vec<Range<usize>> {
+/// Photos of one absence from home.
+struct Run {
+    /// Index range into the time-ordered photos, from the first to the last located far photo.
+    range: Range<usize>,
+    /// Located far photos in the range.
+    far: usize,
+}
+
+/// Runs of photos away from home. Photos without a location in between belong to the run.
+///
+/// A located photo near home ends a run, as do more than `trip_max_gap_days` without a far one.
+/// Such a pause is also not bridged when more than one of its days has photos without a location:
+/// those were likely taken back home. Days without any photo do not matter.
+fn runs(
+    photos: &[&PhotoInfo],
+    is_far: impl Fn(&PhotoInfo) -> Option<bool>,
+    params: &SuggestParams,
+) -> Vec<Run> {
     let mut runs = Vec::new();
-    // First and last index of the open run, and the local day of the last.
-    let mut open: Option<(usize, usize, i64)> = None;
-    let close = |open: &mut Option<(usize, usize, i64)>, runs: &mut Vec<Range<usize>>| {
-        if let Some((first, last, _)) = open.take() {
-            runs.push(first..last.saturating_add(1));
-        }
-    };
+    // The open run and the local day of its last far photo.
+    let mut open: Option<(Run, i64)> = None;
+    // Days of photos without a location since that photo.
+    let mut unlocated = BTreeSet::new();
     for (index, photo) in photos.iter().enumerate() {
-        match places.is_far(photo, params) {
-            None => {}
-            Some(false) => close(&mut open, &mut runs),
+        let day = photo.local_day();
+        match is_far(photo) {
+            None => {
+                unlocated.insert(day);
+            }
+            Some(false) => runs.extend(open.take().map(|(run, _)| run)),
             Some(true) => {
-                let day = photo.local_day();
-                if open
-                    .is_some_and(|(_, _, last)| day.saturating_sub(last) > params.trip_max_gap_days)
+                if let Some((_, last)) = open
+                    && (day.saturating_sub(last) > params.trip_max_gap_days
+                        || unlocated
+                            .iter()
+                            .filter(|&&other| other > last && other < day)
+                            .count()
+                            > 1)
                 {
-                    close(&mut open, &mut runs);
+                    runs.extend(open.take().map(|(run, _)| run));
                 }
-                let first = open.map_or(index, |(first, _, _)| first);
-                open = Some((first, index, day));
+                let (first, far) = open
+                    .take()
+                    .map_or((index, 0), |(run, _)| (run.range.start, run.far));
+                let run = Run {
+                    range: first..index.saturating_add(1),
+                    far: far + 1,
+                };
+                open = Some((run, day));
+                unlocated.clear();
             }
         }
     }
-    close(&mut open, &mut runs);
+    runs.extend(open.map(|(run, _)| run));
     runs
+}
+
+/// Why a run is not worth suggesting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dropped {
+    TooFew,
+    TooLong,
 }
 
 /// First local day and length in days of a run that is worth suggesting.
 ///
-/// A run over several days needs fewer photos than a day out. Longer than `trip_max_days` it is a
-/// move or a commute rather than a trip.
-fn trip_span(run: &[&PhotoInfo], params: &SuggestParams) -> Option<(i64, i64)> {
-    let (first, last) = date_range(run)?;
+/// A run over several days needs fewer photos than a day out, but either needs a few located ones.
+/// Longer than `trip_max_days` it is a move or a commute rather than a trip.
+fn trip_span(
+    photos: &[&PhotoInfo],
+    run: &Run,
+    params: &SuggestParams,
+) -> Result<(i64, i64), Dropped> {
+    let photos = photos.get(run.range.clone()).ok_or(Dropped::TooFew)?;
+    let (first, last) = date_range(photos).ok_or(Dropped::TooFew)?;
     let days = last.saturating_sub(first).saturating_add(1);
+    if days > params.trip_max_days {
+        return Err(Dropped::TooLong);
+    }
     let min = if days > 1 {
         params.trip_multi_day_min
     } else {
         params.trip_min
     };
-    (run.len() >= min && days <= params.trip_max_days).then_some((first, days))
+    if photos.len() < min || run.far < params.trip_min_located {
+        return Err(Dropped::TooFew);
+    }
+    Ok((first, days))
 }
 
 fn is_mountain(photo: &PhotoInfo, places: &Places<'_>, params: &SuggestParams) -> bool {
@@ -102,12 +156,21 @@ fn is_mountain(photo: &PhotoInfo, places: &Places<'_>, params: &SuggestParams) -
     let Some(altitude) = photo.altitude_m.filter(|altitude| altitude.is_finite()) else {
         return false;
     };
-    // Living high up makes the surroundings of home ordinary.
-    let at_high_home = places.home.as_ref().is_some_and(|home| {
-        home.altitude_m
-            .is_some_and(|m| m >= params.mountain_scenic_altitude_m)
-            && haversine_m(home.point, gps) <= params.home_radius_m
-    });
+    // Living or working high up makes the surroundings ordinary.
+    let everyday = places
+        .home
+        .iter()
+        .map(|home| (home.point, home.altitude_m))
+        .chain(
+            places
+                .routine
+                .iter()
+                .map(|place| (place.point, place.altitude_m)),
+        )
+        .any(|(point, height)| {
+            height.is_some_and(|m| m >= params.mountain_scenic_altitude_m)
+                && haversine_m(point, gps) <= params.home_radius_m
+        });
     // Lower down only clear nature counts: unknown faces or a portrait are not enough.
     let scenic = altitude >= params.mountain_scenic_altitude_m
         && photo
@@ -116,19 +179,19 @@ fn is_mountain(photo: &PhotoInfo, places: &Places<'_>, params: &SuggestParams) -
         && photo
             .faces
             .is_some_and(|faces| faces.count == 0 || faces.largest_area <= params.selfie_face_area);
-    !at_high_home && (altitude > params.mountain_altitude_m || scenic)
+    !everyday && (altitude > params.mountain_altitude_m || scenic)
 }
 
 /// Mountain photos of one trip or of consecutive days, only groups of `mountain_min` or more.
 fn mountain_runs<'a>(
     photos: &[&'a PhotoInfo],
-    runs: &[Range<usize>],
+    runs: &[Run],
     places: &Places<'_>,
     params: &SuggestParams,
 ) -> Vec<Vec<&'a PhotoInfo>> {
     let mut trip_of = vec![None; photos.len()];
     for (trip, run) in runs.iter().enumerate() {
-        if let Some(slots) = trip_of.get_mut(run.clone()) {
+        if let Some(slots) = trip_of.get_mut(run.range.clone()) {
             slots.fill(Some(trip));
         }
     }
@@ -151,10 +214,10 @@ pub(crate) fn groups<'a>(
     places: &Places<'_>,
     params: &SuggestParams,
 ) -> Vec<Group<'a>> {
-    let runs = runs(photos, places, params);
+    let runs = runs(photos, |photo| places.is_far(photo, params), params);
     let trips = runs.iter().filter_map(|run| {
-        let run = photos.get(run.clone())?;
-        let (first, days) = trip_span(run, params)?;
+        let (first, days) = trip_span(photos, run, params).ok()?;
+        let run = photos.get(run.range.clone())?;
         Some(group(
             Criterion::Trip,
             SuggestionTitle::Trip {
@@ -198,7 +261,22 @@ pub(crate) fn diagnostics(
     params: &SuggestParams,
 ) -> PlaceDiagnostics {
     let places = Places::find(photos, today, params);
-    let runs = runs(photos, &places, params);
+    let found = runs(photos, |photo| places.is_far(photo, params), params);
+    let spans: Vec<_> = found
+        .iter()
+        .map(|run| trip_span(photos, run, params))
+        .collect();
+    // Runs that exist only because routine places count as away from home.
+    let dropped_routine = runs(photos, |photo| places.is_distant(photo, params), params)
+        .iter()
+        .filter(|run| {
+            photos.get(run.range.clone()).is_some_and(|photos| {
+                photos
+                    .iter()
+                    .all(|photo| places.is_far(photo, params) != Some(true))
+            })
+        })
+        .count();
     let located = || {
         photos
             .iter()
@@ -215,10 +293,7 @@ pub(crate) fn diagnostics(
         far: located()
             .filter(|photo| places.is_far(photo, params) == Some(true))
             .count(),
-        trips: runs
-            .iter()
-            .filter_map(|run| trip_span(photos.get(run.clone())?, params))
-            .count(),
+        trips: spans.iter().filter(|span| span.is_ok()).count(),
         altitude: altitudes().count(),
         above_scenic: altitudes()
             .filter(|&m| m >= params.mountain_scenic_altitude_m)
@@ -226,7 +301,13 @@ pub(crate) fn diagnostics(
         above_high: altitudes()
             .filter(|&m| m > params.mountain_altitude_m)
             .count(),
-        mountains: mountain_runs(photos, &runs, &places, params).len(),
+        mountains: mountain_runs(photos, &found, &places, params).len(),
+        dropped_few: spans.iter().filter(|s| **s == Err(Dropped::TooFew)).count(),
+        dropped_long: spans
+            .iter()
+            .filter(|s| **s == Err(Dropped::TooLong))
+            .count(),
+        dropped_routine,
     }
 }
 
@@ -359,8 +440,9 @@ mod tests {
             gallery.at(400, hour, None);
         }
         gallery.at(402, 9, Some(AWAY));
-        gallery.at(402, 10, None);
-        assert_eq!(gallery.trips(), [(3, 6)]);
+        gallery.at(402, 10, Some(AWAY));
+        gallery.at(402, 11, None);
+        assert_eq!(gallery.trips(), [(3, 7)]);
     }
 
     #[test]
@@ -550,7 +632,93 @@ mod tests {
         let got = gallery.diagnostics();
         assert_eq!(
             got.to_string(),
-            "home=known gps=76 far=15 trips=1 altitude=15 above1000=15 above1500=15 mountains=1"
+            "home=known gps=76 far=15 trips=1 altitude=15 above1000=15 above1500=15 mountains=1 \
+             dropped_few=0 dropped_long=0 dropped_routine=0"
         );
+    }
+
+    #[test]
+    fn single_far_photos_do_not_join_everyday_photos_into_a_trip() {
+        let mut gallery = Gallery::at_home(0, 300);
+        gallery.at(401, 12, Some(AWAY));
+        for day in [402, 403] {
+            for hour in 9..13 {
+                gallery.at(day, hour, None);
+            }
+        }
+        gallery.at(404, 12, Some(AWAY));
+        assert!(gallery.trips().is_empty());
+        assert_eq!(gallery.diagnostics().dropped_few, 2);
+    }
+
+    #[test]
+    fn a_trip_needs_three_located_photos() {
+        let mut gallery = Gallery::at_home(0, 300);
+        gallery.at(400, 9, Some(AWAY));
+        for hour in 10..17 {
+            gallery.at(400, hour, None);
+        }
+        gallery.at(400, 18, Some(AWAY));
+        assert!(gallery.trips().is_empty());
+        gallery.at(400, 19, Some(AWAY));
+        assert_eq!(gallery.trips(), [(1, 10)]);
+    }
+
+    #[test]
+    fn a_trip_with_a_day_without_location_stays_one_trip() {
+        let mut gallery = Gallery::at_home(0, 300);
+        gallery.stay(400, 1, AWAY);
+        for hour in [9, 13, 18] {
+            gallery.at(401, hour, None);
+        }
+        gallery.stay(402, 1, AWAY);
+        assert_eq!(gallery.trips(), [(3, 9)]);
+    }
+
+    #[test]
+    fn a_stay_of_five_weeks_is_a_trip_and_no_routine() {
+        let mut gallery = Gallery::at_home(0, 300);
+        gallery.stay(400, 35, AWAY);
+        assert_eq!(gallery.trips(), [(35, 105)]);
+    }
+
+    #[test]
+    fn an_old_workplace_is_no_trip_destination() {
+        let mut gallery = Gallery::default();
+        // Before the two years that decide about home; day 0 is 700 days ago.
+        for week in 0..10 {
+            for day in 0..4 {
+                gallery.at(-400 + 7 * week + day, 12, Some(AWAY));
+            }
+        }
+        gallery.everyday(0, 300, HOME);
+        gallery.stay(400, 3, AWAY);
+        assert!(gallery.trips().is_empty());
+        let got = gallery.diagnostics();
+        assert!(got.home_known);
+        assert!(got.dropped_routine > 0);
+    }
+
+    #[test]
+    fn a_high_workplace_is_no_mountain_suggestion() {
+        let mut gallery = Gallery::at_home(0, 600);
+        for week in 0..10 {
+            for day in 0..4 {
+                gallery.add(7 * week + day, 12, |b| {
+                    b.gps(AWAY.lat, AWAY.lon).altitude(1700.0)
+                });
+            }
+        }
+        gallery.0.sort_by_key(|photo| photo.taken_utc_ms);
+        assert!(gallery.only(Criterion::Mountains).is_empty());
+    }
+
+    #[test]
+    fn diagnostics_count_absences_that_are_too_long() {
+        let mut gallery = Gallery::at_home(0, 500);
+        for day in (510..=573).step_by(3) {
+            gallery.stay(day, 1, AWAY);
+        }
+        assert_eq!(gallery.diagnostics().dropped_long, 1);
     }
 }

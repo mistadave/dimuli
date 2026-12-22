@@ -395,9 +395,11 @@ pub struct SuggestParams {
     pub home_radius_m: f64,
     /// Minimum days with photos in the home area.
     pub home_min_days: usize,
-    /// Minimum local days from the first to the last visit of the home area, which keeps a single
-    /// stay elsewhere from becoming home.
+    /// Minimum local days from the first to the last visit of the home area. An area spanning no
+    /// more than `trip_max_days` also needs `home_min_visits`.
     pub home_min_span_days: i64,
+    /// Separate visits such an area needs, so that a single long stay elsewhere is not home.
+    pub home_min_visits: usize,
     /// Allowed distance in days from a past anniversary.
     pub on_this_day_tolerance_days: i64,
     /// Minimum photos in an anniversary suggestion.
@@ -408,11 +410,15 @@ pub struct SuggestParams {
     pub trip_min: usize,
     /// Minimum photos on a trip over several days.
     pub trip_multi_day_min: usize,
-    /// Largest difference in local days between two photos away from home within one trip.
+    /// Minimum located photos away from home on a trip.
+    pub trip_min_located: usize,
+    /// Largest difference in local days between two photos away from home within one trip, also
+    /// used as the pause that separates two visits of home.
     pub trip_max_gap_days: i64,
     /// Longest trip in local days; a longer absence is a move or a commute.
     pub trip_max_days: i64,
-    /// Days with photos from which a far place is routine, such as work, and no trip destination.
+    /// Days with photos from which a far place is routine, such as work, and no trip destination,
+    /// when they also span more than `trip_max_days`.
     pub trip_routine_days: usize,
     /// Minimum distinct days represented at a revisited place.
     pub revisit_min_days: usize,
@@ -503,11 +509,13 @@ impl Default for SuggestParams {
             home_radius_m: 5000.0,
             home_min_days: 5,
             home_min_span_days: 28,
+            home_min_visits: 3,
             on_this_day_tolerance_days: 1,
             on_this_day_min: 3,
             trip_home_distance_m: 50_000.0,
             trip_min: 8,
             trip_multi_day_min: 5,
+            trip_min_located: 3,
             trip_max_gap_days: 3,
             trip_max_days: 60,
             trip_routine_days: 30,
