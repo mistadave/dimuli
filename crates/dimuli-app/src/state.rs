@@ -7798,6 +7798,66 @@ mod tests {
     }
 
     #[test]
+    fn stored_locations_and_altitude_are_back_after_a_restart() {
+        let point = GeoPoint {
+            lat: 46.0,
+            lon: 8.0,
+        };
+        let record = |location: bool| PhotoRecord {
+            id: 1,
+            change_stamp: Some(1),
+            taken_utc_ms: Some(100),
+            size: Some((640, 480)),
+            analysed: true,
+            faces: Some(FaceInfo {
+                count: 0,
+                largest_area: 0.0,
+            }),
+            scene: Some(SceneInfo { nature: 0.5 }),
+            location_read: location,
+            gps: location.then_some(point),
+            altitude_m: location.then_some(1800.0),
+            ..PhotoRecord::default()
+        };
+        let mut first = answered_state();
+        first.settings.gallery.storage = StorageConsent::Allowed;
+        first.settings.gallery.location = LocationConsent::Granted;
+        // Stored locations need a consent to the text that mentions storing them.
+        first.settings.gallery.location_consent_version = CONSENT_TEXT_VERSION;
+        first.start_gallery(readable_gallery(true));
+        first.sync_gallery_version(Some("gallery-1".to_owned()));
+        for kind in [BatchKind::Base, BatchKind::Extra] {
+            first.gallery_batch(GalleryBatch {
+                kind,
+                photos: vec![record(kind == BatchKind::Extra)],
+            });
+        }
+        first.gallery.cache.store_colors(1, None);
+        let (analysis, locations) = first.gallery.cache.complete_results();
+
+        let mut second = answered_state();
+        second.settings = first.settings;
+        second.start_gallery(readable_gallery(true));
+        second.sync_gallery_version(Some("gallery-1".to_owned()));
+        second.install_stored("gallery-1", analysis, locations);
+        second.gallery_batch(GalleryBatch {
+            kind: BatchKind::Base,
+            photos: vec![record(false)],
+        });
+        let photo = second.gallery.photos.get(&1);
+        assert_eq!(photo.and_then(|p| p.gps), Some(point));
+        assert_eq!(photo.and_then(|p| p.altitude_m), Some(1800.0));
+
+        // Locations that arrive later ask for new suggestions.
+        second.gallery.dirty = false;
+        second.gallery_batch(GalleryBatch {
+            kind: BatchKind::Locations,
+            photos: vec![record(true)],
+        });
+        assert!(second.gallery.dirty);
+    }
+
+    #[test]
     fn consent_loaded_results_make_photos_known() {
         let mut first = answered_state();
         first.settings.gallery.storage = StorageConsent::Allowed;

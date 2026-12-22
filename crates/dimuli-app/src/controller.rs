@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use collage_core::suggest::Criterion;
+use collage_core::suggest::{Criterion, SuggestParams, place_diagnostics};
 use collage_core::{CoreError, render};
 use slint::ComponentHandle;
 
@@ -694,6 +694,10 @@ impl Controller {
                     "gallery: scan done complete={complete} photos={photos} gps={gps} after {elapsed} ms"
                 );
                 self.update_gallery(|state| state.gallery_scan_done(token, complete));
+                // A location read may follow the scan; report once everything is in.
+                if complete && self.state.borrow().gallery.pending.is_none() {
+                    self.log_places();
+                }
             }
             PlatformEvent::LargeImage { token, id, image } => {
                 self.large_image(token, id, image);
@@ -881,6 +885,21 @@ impl Controller {
             .finish(&mut self.state.borrow_mut(), analysis, locations);
         if let Some((token, with_location)) = scan {
             self.start_platform_scan(token, with_location);
+        }
+    }
+
+    /// Logs counts that tell why trip or mountain suggestions are missing; no places or dates.
+    fn log_places(&self) {
+        let photos = self.state.borrow().gallery.snapshot();
+        let today = today_from(now_ms(), self.platform.local_utc_offset_min());
+        let spawned = std::thread::Builder::new()
+            .name("places".into())
+            .spawn(move || {
+                let counts = place_diagnostics(&photos, today, &SuggestParams::default());
+                log::info!("places: {counts}");
+            });
+        if let Err(error) = spawned {
+            log::error!("cannot start place diagnostics: {error}");
         }
     }
 

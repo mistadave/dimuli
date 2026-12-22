@@ -9,10 +9,12 @@ mod date;
 mod fixtures;
 pub mod geo;
 mod holiday;
+mod home;
 mod library;
 mod place;
 mod select;
 mod time;
+mod trip;
 
 pub use analysis::{is_group_photo, is_landscape, is_selfie};
 pub use color::{HUE_BINS, SATURATION_FOR_HUE, color_stats};
@@ -21,6 +23,7 @@ pub use date::{
     previous_month,
 };
 pub use select::{fill_start, pick_for_start};
+pub use trip::PlaceDiagnostics;
 
 /// A position in geographic degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -355,8 +358,8 @@ pub struct SuggestParams {
     pub min_select: usize,
     /// Largest number of photos a suggestion may select.
     pub max_select: usize,
-    /// Overlap above which two suggestions are duplicates. Selfies, group photos and landscapes are
-    /// only compared within their criterion, except for the start screen.
+    /// Overlap above which two suggestions are duplicates. Trips, mountains, selfies, group photos
+    /// and landscapes are only compared within their criterion, except for the start screen.
     pub dedupe_jaccard: f32,
     /// Age in days at which the recency score is halved.
     pub recency_half_life_days: f32,
@@ -386,16 +389,31 @@ pub struct SuggestParams {
     pub place_radius_m: f64,
     /// Minimum photos at the same place.
     pub place_min: usize,
-    /// Minimum share of gallery days associated with home.
+    /// Minimum share of the days with a location that the home area needs, from 0 to 1.
     pub home_day_share: f32,
+    /// Radius in metres of the home area: places this close count together, such as flat and work.
+    pub home_radius_m: f64,
+    /// Minimum days with photos in the home area.
+    pub home_min_days: usize,
+    /// Minimum local days from the first to the last visit of the home area, which keeps a single
+    /// stay elsewhere from becoming home.
+    pub home_min_span_days: i64,
     /// Allowed distance in days from a past anniversary.
     pub on_this_day_tolerance_days: i64,
     /// Minimum photos in an anniversary suggestion.
     pub on_this_day_min: usize,
     /// Minimum distance in metres from home for a trip.
     pub trip_home_distance_m: f64,
-    /// Minimum photos on a trip.
+    /// Minimum photos on a trip within one day.
     pub trip_min: usize,
+    /// Minimum photos on a trip over several days.
+    pub trip_multi_day_min: usize,
+    /// Largest difference in local days between two photos away from home within one trip.
+    pub trip_max_gap_days: i64,
+    /// Longest trip in local days; a longer absence is a move or a commute.
+    pub trip_max_days: i64,
+    /// Days with photos from which a far place is routine, such as work, and no trip destination.
+    pub trip_routine_days: usize,
     /// Minimum distinct days represented at a revisited place.
     pub revisit_min_days: usize,
     /// Minimum interval in days between visits.
@@ -414,8 +432,10 @@ pub struct SuggestParams {
     pub year_review_min: usize,
     /// Minimum photos on a holiday.
     pub holiday_min: usize,
-    /// Altitude threshold for mountain photos in metres.
+    /// Altitude in metres above which every photo is a mountain photo.
     pub mountain_altitude_m: f32,
+    /// Altitude in metres from which a photo of nature without a large face is a mountain photo.
+    pub mountain_scenic_altitude_m: f32,
     /// Minimum mountain photos.
     pub mountain_min: usize,
     /// Lowest solar elevation for golden or blue hour.
@@ -480,10 +500,17 @@ impl Default for SuggestParams {
             place_radius_m: 1000.0,
             place_min: 5,
             home_day_share: 0.20,
+            home_radius_m: 5000.0,
+            home_min_days: 5,
+            home_min_span_days: 28,
             on_this_day_tolerance_days: 1,
             on_this_day_min: 3,
             trip_home_distance_m: 50_000.0,
             trip_min: 8,
+            trip_multi_day_min: 5,
+            trip_max_gap_days: 3,
+            trip_max_days: 60,
+            trip_routine_days: 30,
             revisit_min_days: 3,
             revisit_gap_days: 7,
             weekend_min: 6,
@@ -494,6 +521,7 @@ impl Default for SuggestParams {
             year_review_min: 10,
             holiday_min: 4,
             mountain_altitude_m: 1500.0,
+            mountain_scenic_altitude_m: 1000.0,
             mountain_min: 4,
             golden_min_deg: -4.0,
             golden_max_deg: 6.0,
@@ -528,17 +556,32 @@ pub(crate) struct Group<'a> {
     pub(crate) whole: bool,
 }
 
+/// Photos in capture order with bursts collapsed to one.
+fn timeline<'a>(photos: &'a [PhotoInfo], params: &SuggestParams) -> Vec<&'a PhotoInfo> {
+    let mut sorted: Vec<_> = photos.iter().collect();
+    sorted.sort_unstable_by_key(|photo| (photo.taken_utc_ms, photo.id));
+    select::collapse_bursts(&sorted, params.burst_gap_ms)
+}
+
+/// Counts what trip and mountain detection sees in a gallery, for diagnostics without personal data.
+pub fn place_diagnostics(
+    photos: &[PhotoInfo],
+    today_local: Date,
+    params: &SuggestParams,
+) -> PlaceDiagnostics {
+    trip::diagnostics(&timeline(photos, params), today_local, params)
+}
+
 /// Finds suggestions using local dates and returns them in descending score order.
 ///
 /// The caller supplies the date and all metadata. Hidden criteria produce no suggestions.
 pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) -> Vec<Suggestion> {
-    let mut sorted: Vec<_> = photos.iter().collect();
-    sorted.sort_unstable_by_key(|photo| (photo.taken_utc_ms, photo.id));
-
-    let collapsed = select::collapse_bursts(&sorted, params.burst_gap_ms);
+    let collapsed = timeline(photos, params);
     let events = time::events(&collapsed, params);
     let mut groups = time::groups(&collapsed, &events, today_local, params);
-    groups.extend(place::groups(&collapsed, &events, today_local, params));
+    let places = home::Places::find(&collapsed, today_local, params);
+    groups.extend(trip::groups(&collapsed, &places, params));
+    groups.extend(place::groups(&collapsed, places, params));
     groups.extend(holiday::groups(&collapsed, today_local, params));
     groups.extend(library::groups(&collapsed, params));
     groups.extend(analysis::groups(&collapsed, params));

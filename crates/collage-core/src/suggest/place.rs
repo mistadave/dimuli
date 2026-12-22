@@ -1,94 +1,21 @@
-//! Location-based gallery suggestions, using only photo metadata.
+//! Place and light suggestions, using only photo metadata; trips and mountains are in `trip`.
 
-use std::{cmp::Reverse, collections::BTreeSet};
+use std::collections::BTreeSet;
 
-use super::geo::{cluster_places, haversine_m, spherical_centroid, sun_elevation_deg, valid_point};
+use super::geo::sun_elevation_deg;
+use super::home::Places;
 use super::time::date_range;
-use super::{Criterion, Date, GeoPoint, Group, PhotoInfo, SuggestParams, SuggestionTitle};
-
-const HOME_LOOKBACK_DAYS: i64 = 730;
-
-fn place_clusters<'a>(photos: &[&'a PhotoInfo], radius: f64) -> Vec<Vec<&'a PhotoInfo>> {
-    let (with_gps, points): (Vec<_>, Vec<_>) = photos
-        .iter()
-        .copied()
-        .filter_map(|photo| photo.gps.map(|point| (photo, point)))
-        .unzip();
-    cluster_places(&points, radius)
-        .into_iter()
-        .map(|indices| {
-            indices
-                .into_iter()
-                .filter_map(|i| with_gps.get(i).copied())
-                .collect()
-        })
-        .collect()
-}
-
-fn home(
-    photos: &[&PhotoInfo],
-    clusters: &[Vec<&PhotoInfo>],
-    today: Date,
-    min_share: f32,
-) -> Option<(GeoPoint, usize)> {
-    let last = today.days();
-    let window = (last - HOME_LOOKBACK_DAYS)..=last;
-    let in_window = |photo: &&PhotoInfo| window.contains(&photo.local_day());
-    let total = photos
-        .iter()
-        .copied()
-        .filter(in_window)
-        .map(PhotoInfo::local_day)
-        .collect::<BTreeSet<_>>()
-        .len();
-    if total == 0 {
-        return None;
-    }
-    let (days, Reverse(index)) = clusters
-        .iter()
-        .enumerate()
-        .map(|(index, cluster)| {
-            let days = cluster
-                .iter()
-                .copied()
-                .filter(in_window)
-                .map(PhotoInfo::local_day)
-                .collect::<BTreeSet<_>>()
-                .len();
-            (days, Reverse(index))
-        })
-        .max()?;
-    if days == 0
-        || !min_share.is_finite()
-        || (days as f32 / total as f32) < min_share.clamp(0.0, 1.0)
-    {
-        return None;
-    }
-    let centroid = spherical_centroid(
-        clusters
-            .get(index)?
-            .iter()
-            .copied()
-            .filter(in_window)
-            .filter_map(|photo| photo.gps),
-    )?;
-    Some((centroid, index))
-}
+use super::{Criterion, Date, Group, PhotoInfo, SuggestParams, SuggestionTitle};
 
 pub(crate) fn groups<'a>(
     photos: &[&'a PhotoInfo],
-    events: &[Vec<&'a PhotoInfo>],
-    today: Date,
+    places: Places<'a>,
     params: &SuggestParams,
 ) -> Vec<Group<'a>> {
-    let clusters = place_clusters(photos, params.place_radius_m);
-    if clusters.is_empty() {
-        return Vec::new();
-    }
-    let home = home(photos, &clusters, today, params.home_day_share);
+    let home = places.home.map(|home| home.cluster);
     let mut groups = Vec::new();
-    for (index, photos) in clusters.into_iter().enumerate() {
-        if home.is_some_and(|(_, home_index)| index == home_index) {
+    for (index, photos) in places.clusters.into_iter().enumerate() {
+        if home == Some(index) {
             continue;
         }
         let Some((first, last)) = date_range(&photos) else {
@@ -123,49 +50,6 @@ pub(crate) fn groups<'a>(
             (false, None) => {}
         }
     }
-    for event in events {
-        if let Some((home_point, _)) = home
-            && event.len() >= params.trip_min
-            && let Some(centroid) = spherical_centroid(event.iter().filter_map(|photo| photo.gps))
-            && haversine_m(home_point, centroid) > params.trip_home_distance_m
-            && let Some((first, last)) = date_range(event)
-        {
-            let days =
-                u16::try_from(last.saturating_sub(first).saturating_add(1)).unwrap_or(u16::MAX);
-            groups.push(group(
-                Criterion::Trip,
-                SuggestionTitle::Trip {
-                    days,
-                    first: Date::from_days(first),
-                },
-                event.clone(),
-            ));
-        }
-        let mountains: Vec<_> = event
-            .iter()
-            .copied()
-            .filter(|photo| {
-                photo.gps.is_some_and(valid_point)
-                    && photo
-                        .altitude_m
-                        .is_some_and(|m| m.is_finite() && m > params.mountain_altitude_m)
-            })
-            .collect();
-        if mountains.len() >= params.mountain_min
-            && let Some(top) = mountains
-                .iter()
-                .filter_map(|photo| photo.altitude_m)
-                .max_by(f32::total_cmp)
-        {
-            let altitude_m = ((top / 10.0).round() * 10.0).clamp(0.0, f32::from(u16::MAX)) as u16;
-            groups.push(group(
-                Criterion::Mountains,
-                SuggestionTitle::Mountains { altitude_m },
-                mountains,
-            ));
-        }
-    }
-
     let golden: Vec<_> = photos
         .iter()
         .copied()
@@ -223,7 +107,8 @@ fn group(criterion: Criterion, title: SuggestionTitle, photos: Vec<&PhotoInfo>) 
 mod tests {
     use super::*;
     use crate::suggest::fixtures::{PhotoBuilder, fixed_today};
-    use crate::suggest::{Suggestion, SuggestionTitle, suggest};
+    use crate::suggest::geo::haversine_m;
+    use crate::suggest::{GeoPoint, Suggestion, SuggestionTitle, suggest};
 
     const DAY_MS: i64 = 86_400_000;
     const HOME: GeoPoint = GeoPoint {
@@ -270,7 +155,8 @@ mod tests {
             .map(|id| {
                 photo(
                     id,
-                    when(100 - i64::try_from(id).unwrap_or_default()),
+                    // Every other day, so that twenty days span more than home needs.
+                    when(200 - 2 * i64::try_from(id).unwrap_or_default()),
                     if id < count_at_home { Some(HOME) } else { None },
                 )
             })
@@ -288,9 +174,10 @@ mod tests {
         suggest(photos, fixed_today(), &params)
     }
 
-    fn find_home(photos: &[PhotoInfo]) -> Option<(GeoPoint, usize)> {
+    fn find_home(photos: &[PhotoInfo]) -> Option<GeoPoint> {
         let refs: Vec<_> = photos.iter().collect();
-        home(&refs, &place_clusters(&refs, 1000.0), fixed_today(), 0.2)
+        let places = Places::find(&refs, fixed_today(), &SuggestParams::default());
+        places.home.map(|home| home.point)
     }
 
     #[test]
@@ -325,13 +212,75 @@ mod tests {
         for p in photos.iter_mut().skip(30).take(18) {
             p.gps = Some(AWAY);
         }
-        assert!(find_home(&photos).is_some_and(|(point, _)| haversine_m(point, HOME) < 1.0));
+        assert!(find_home(&photos).is_some_and(|point| haversine_m(point, HOME) < 1.0));
+    }
+
+    /// `count` photos on every other day at `place`, starting `first_days_ago`.
+    fn visits(first_id: u64, first_days_ago: i64, count: u64, place: GeoPoint) -> Vec<PhotoInfo> {
+        (0..count)
+            .map(|i| {
+                let days_ago = first_days_ago - 2 * i64::try_from(i).unwrap_or_default();
+                photo(first_id + i, when(days_ago), Some(place))
+            })
+            .collect()
+    }
+
+    /// `count` far apart places with `days` visits each.
+    fn spread_places(count: u32, days: u64) -> Vec<PhotoInfo> {
+        (0..count)
+            .flat_map(|n| {
+                let place = GeoPoint {
+                    lat: 40.0 + f64::from(n),
+                    ..HOME
+                };
+                visits(u64::from(n) * 100, 700 - i64::from(n) * 40, days, place)
+            })
+            .collect()
     }
 
     #[test]
-    fn home_requires_twenty_percent_of_photo_days() {
-        assert!(find_home(&daily(10, 60)).is_none());
-        assert!(find_home(&daily(12, 60)).is_some());
+    fn home_requires_twenty_percent_of_located_days() {
+        assert!(find_home(&spread_places(5, 16)).is_some());
+        assert!(find_home(&spread_places(6, 16)).is_none());
+    }
+
+    #[test]
+    fn days_without_location_do_not_count_against_home() {
+        // Ten located days among sixty days with photos.
+        assert!(find_home(&daily(15, 90)).is_some());
+    }
+
+    #[test]
+    fn home_needs_days_spread_over_weeks() {
+        let params = SuggestParams::default();
+        // Fourteen holiday days are many days but one stay only.
+        let holiday: Vec<_> = (0..14_u32)
+            .map(|i| photo(u64::from(i), when(40 - i64::from(i)), Some(AWAY)))
+            .collect();
+        assert!(find_home(&holiday).is_none());
+        // Few days spread over months win over the longer holiday.
+        let mut photos = holiday;
+        photos.extend(
+            (0..u64::try_from(params.home_min_days).unwrap_or_default())
+                .map(|i| photo(100 + i, when(400 - 60 * i as i64), Some(HOME))),
+        );
+        assert!(find_home(&photos).is_some_and(|point| haversine_m(point, HOME) < 1.0));
+        photos.pop();
+        assert!(find_home(&photos).is_none());
+    }
+
+    #[test]
+    fn places_nearby_count_together_for_home() {
+        // Flat and work, 3 km apart: together a fifth of the days, each alone far below.
+        // The other places were single stays, too short to be home.
+        let work = GeoPoint {
+            lat: HOME.lat + 0.027,
+            ..HOME
+        };
+        let mut photos = spread_places(4, 10);
+        photos.extend(visits(1000, 300, 7, HOME));
+        photos.extend(visits(1100, 200, 6, work));
+        assert!(find_home(&photos).is_some_and(|point| haversine_m(point, HOME) < 1.0));
     }
 
     #[test]
