@@ -71,7 +71,7 @@
     {
       "number": "10.3",
       "name": "Trip and Scene Suggestions",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "10.4",
@@ -80,9 +80,9 @@
     }
   ],
   "next": {
-    "command": "$gsd-execute-phase 10.3",
-    "label": "Execute Phase 10.3",
-    "reason": "Phase 10.3 — 7 verified plans ready to execute"
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step",
+    "reason": "Phase 14 of 16 · 81% · executing"
   },
-  "updated_at": "2026-12-22T22:28:05.008Z"
+  "updated_at": "2026-12-22T22:50:19.435Z"
 }
