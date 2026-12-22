@@ -173,7 +173,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 10. Review Follow-ups and Release Prep | 12/12 | Complete    | 2026-12-18 |
 | 10.1. Auto-Collage | 24/24 | Complete    | 2026-12-18 |
 | 10.1.1. GitHub Actions CI and APK Builds | 1/1 | Complete    | 2026-12-18 |
-| 10.2. On-Device Image Recognition | 9/16 | In Progress | - |
+| 10.2. On-Device Image Recognition | 12/16 | In Progress | - |
 | 10.3. Trip and Scene Suggestions | 0/0 | Not started | - |
 | 10.4. Place Names from OpenStreetMap | 0/0 | Not started | - |
 
@@ -354,7 +354,7 @@ Plans:
 **Goal:** A modern on-device model replaces the framework `FaceDetector`, so that group photos and selfies are recognised reliably and real landscapes are told apart from other subjects (owner decision of 2026-12-18 after testing Phase 10.1 on their own photos: group photos were titled as landscapes, and a tyre counted as a landscape). Where recognition holds, the neutral title "Farbige Momente" can become "Landschaften" again. Constraints: runs fully on the device, no INTERNET permission, no telemetry, no person recognition. Research first: library and model (licence, APK size, 16 KB alignment, scan time against D-19); new dependencies need the owner's approval. Corresponds to milestone 15 in `docs/PLAN.md`.
 **Requirements**: TBD
 **Depends on:** Phase 10.1.1
-**Plans:** 9/16 plans executed
+**Plans:** 12/16 plans executed
 
 The numbers follow the eight steps of the outline reviewed by the owner (10.2-16 was split off from 10.2-12 and runs right before it); work that does not depend on the model choice runs in parallel with the measurement track (waves 1-4), so the owner checkpoints do not block it.
 
@@ -382,13 +382,13 @@ Plans:
 - [x] 10.2-06-PLAN.md — Face recognition in the Android scan, FaceDetector removed, models once as APK assets, size gate <= 30 MB growth
 
 **Wave 7** *(blocked on Wave 6 completion)*
-- [ ] 10.2-08-PLAN.md — Scene recognition in the scan on desktop and Android, landscapes from image content, time and memory
+- [x] 10.2-08-PLAN.md — Scene recognition in the scan on desktop and Android, landscapes from image content, time and memory
 
 **Wave 8** *(blocked on Wave 7 completion)*
-- [ ] 10.2-16-PLAN.md — Deletion first: every switch, revoked access and the start delete stored data, no backup or device transfer (nothing is stored yet)
+- [x] 10.2-16-PLAN.md — Deletion first: every switch, revoked access and the start delete stored data, no backup or device transfer (nothing is stored yet)
 
 **Wave 9** *(blocked on Wave 8 completion)*
-- [ ] 10.2-12-PLAN.md — Storage, renewed consent and texts (D-21) together, later opt-in in the settings, documents
+- [x] 10.2-12-PLAN.md — Storage, renewed consent and texts (D-21) together, later opt-in in the settings, documents
 
 **Wave 10** *(blocked on Wave 9 completion)*
 - [ ] 10.2-13-PLAN.md — Calibration with the owner's photos, quality bar D-20, selfie origin D-09, real scan time (owner decides)

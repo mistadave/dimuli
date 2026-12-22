@@ -4,16 +4,16 @@ current_phase: "10.2"
 current_phase_name: On-Device Image Recognition
 current_plan: 8
 status: executing
-stopped_at: Completed 10.2-06-PLAN.md
+stopped_at: Completed 10.2-12-PLAN.md
 last_updated: "2026-12-22T08:56:30.604Z"
 last_activity: 2026-12-22
-last_activity_desc: Phase 10.2 plan 06 complete
+last_activity_desc: Phase 10.2 plans 08, 16 and 12 complete
 state_head: b01d695abd2605a02e495f1a8bbd9f055b5b804b
 progress:
   total_phases: 16
   completed_phases: 12
   total_plans: 88
-  completed_plans: 80
+  completed_plans: 83
   percent: 75
 ---
 
@@ -33,7 +33,7 @@ Current Plan: 8
 Total Plans in Phase: 16
 Plan: 8 of 16
 Status: Ready to execute
-Last activity: 2026-12-22 — Phase 10.2 plan 06 complete
+Last activity: 2026-12-22 — Phase 10.2 plans 08, 16 and 12 complete
 
 Progress: [████████░░] 75% of phases
 
@@ -140,6 +140,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-22T08:56:30.198Z
-Stopped at: Completed 10.2-06-PLAN.md
-Next action: 10.2-08, then the visible scan progress (D-29 in 10.2-CONTEXT.md). 10.2-03 Tasks 2–3 with owner photos remain for 10.2-13.
+Stopped at: Completed 10.2-12-PLAN.md
+Next action: 10.2-13 calibration with the owner photos (needs the photo folder), including the selfie rule (only 2 selfie suggestions on the phone); then 10.2-14 and acceptance 10.2-15. 10.2-03 Tasks 2–3 are covered by 10.2-13.
 Resume file: None
