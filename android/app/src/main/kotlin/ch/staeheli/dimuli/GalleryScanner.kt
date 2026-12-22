@@ -74,6 +74,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
     /** Receives batches and a terminal result (tagged with the token of its scan) on the scan executor. */
     interface Sink {
         fun batch(kind: Int, data: LongArray, strings: Array<String>, dir: String)
+        /** [done] of the [total] photos in the analysis window of the scan [token] are finished. */
+        fun progress(token: Long, done: Int, total: Int)
         fun done(token: Long, complete: Boolean)
     }
 
@@ -149,7 +151,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
             }
             val selected = window(rows, sinceMs, maxPhotos)
             val unknown = selected.filterNot { it.stamp != ABSENT && known[it.id] == it.stamp }
-            analyseWindow(unknown, withLocation, scanGeneration, sink, selected.size - unknown.size)
+            analyseWindow(unknown, withLocation, token, scanGeneration, sink, selected.size - unknown.size)
         }
     }
 
@@ -420,7 +422,9 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         .take(maxPhotos.coerceIn(0, MAX_PHOTOS))
         .toList()
 
-    private fun analyseWindow(rows: List<PhotoRow>, withLocation: Boolean, scanGeneration: Long, sink: Sink, known: Int) {
+    private fun analyseWindow(
+        rows: List<PhotoRow>, withLocation: Boolean, token: Long, scanGeneration: Long, sink: Sink, known: Int,
+    ) {
         val start = SystemClock.elapsedRealtime()
         val locationAllowed = mayReadLocation(withLocation)
         val completions = ExecutorCompletionService<Analysis?>(workerPool)
@@ -439,6 +443,15 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         var lenses = 0
         var gps = 0
         var lastFlush = start
+        // Known photos count as finished from the start.
+        var done = known
+        var reported = -1
+
+        fun reportProgress() {
+            if (done == reported || !isCurrent(scanGeneration)) return
+            sink.progress(token, done, rows.size + known)
+            reported = done
+        }
 
         fun submitNext() {
             if (next < rows.size) {
@@ -448,12 +461,15 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         }
 
         try {
+            reportProgress()
             repeat(minOf(rows.size, workerCount)) { submitNext() }
             while (pending.isNotEmpty() && isCurrent(scanGeneration)) {
                 val waitMs = (BATCH_INTERVAL_MS - (SystemClock.elapsedRealtime() - lastFlush)).coerceAtLeast(1)
                 val finished = completions.poll(waitMs, TimeUnit.MILLISECONDS)
                 if (finished != null) {
                     pending.remove(finished)
+                    // Also a photo that a thumbnail request has already analysed (null result).
+                    done++
                     finished.get()?.let { result ->
                         count++
                         exifNs += result.exifNs
@@ -473,10 +489,12 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                 if (batch.size == BATCH_SIZE || now - lastFlush >= BATCH_INTERVAL_MS) {
                     emit(KIND_EXTRA, batch, scanGeneration, sink)
                     batch.clear()
+                    reportProgress()
                     lastFlush = now
                 }
             }
             emit(KIND_EXTRA, batch, scanGeneration, sink)
+            reportProgress()
         } finally {
             pending.forEach { it.cancel(false) }
         }

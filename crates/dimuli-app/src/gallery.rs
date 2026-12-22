@@ -347,6 +347,8 @@ pub(crate) struct GalleryState {
     /// A readable access report arrived while the current scan ran (the platform may have cancelled it
     /// meanwhile). If that scan then ends incomplete it is started once more.
     pub(crate) resume_seen: bool,
+    /// Finished and total photos of the running pass; `None` while the total is unknown.
+    pub(crate) progress: Option<(u32, u32)>,
     pub(crate) awaiting_photo_answer: bool,
     pub(crate) suggestions: Vec<Suggestion>,
     pub(crate) start_cards: Vec<Suggestion>,

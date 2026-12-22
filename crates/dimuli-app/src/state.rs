@@ -1406,6 +1406,17 @@ impl AppState {
         self.gallery.preview_in_flight = false;
     }
 
+    /// Takes over the progress of the running pass. The shown number never falls and never passes the
+    /// total; reports of other passes or without a total are ignored.
+    pub(crate) fn gallery_progress(&mut self, token: u64, done: u32, total: u32) {
+        let gallery = &mut self.gallery;
+        if token != gallery.scan_token || gallery.pending.is_none() || total == 0 {
+            return;
+        }
+        let before = gallery.progress.map_or(0, |(done, _)| done);
+        gallery.progress = Some((done.max(before).min(total), total));
+    }
+
     /// Ends the scan pass identified by `token`. A done event of an older, cancelled or replaced pass is
     /// ignored. An incomplete pass that saw the app resume meanwhile is started once more (the platform may
     /// have cancelled it on stop); the marker is cleared first, so a failing pass cannot loop.
@@ -1417,6 +1428,7 @@ impl AppState {
             return Vec::new();
         };
         self.gallery.scanning = false;
+        self.gallery.progress = None;
         if !complete {
             self.gallery.holding_start = false;
         }
@@ -1457,6 +1469,7 @@ impl AppState {
     fn next_scan_token(&mut self) -> u64 {
         self.gallery.scan_token = self.gallery.scan_token.wrapping_add(1);
         self.gallery.resume_seen = false;
+        self.gallery.progress = None;
         self.gallery.scan_token
     }
 
@@ -3081,6 +3094,49 @@ mod tests {
         );
         assert_eq!(s.gallery.photos.len(), 1);
         assert_eq!(s.known_photos(false).len(), 1);
+    }
+
+    #[test]
+    fn scan_progress_never_falls_and_never_exceeds_the_total() {
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        assert_eq!(s.gallery.progress, None);
+        for (done, total, expected) in [
+            (320, 963, (320, 963)),
+            (100, 963, (320, 963)),
+            (2000, 963, (963, 963)),
+        ] {
+            s.gallery_progress(1, done, total);
+            assert_eq!(s.gallery.progress, Some(expected));
+        }
+    }
+
+    #[test]
+    fn scan_progress_ignores_outdated_scans_and_a_missing_total() {
+        let mut s = AppState::new();
+        s.gallery_progress(0, 1, 2);
+        s.gallery_access_changed(readable_gallery(false), true);
+        s.gallery_progress(9, 1, 2);
+        s.gallery_progress(1, 0, 0);
+        assert_eq!(s.gallery.progress, None);
+    }
+
+    #[test]
+    fn scan_progress_ends_with_the_scan_and_restarts_with_the_next() {
+        for complete in [true, false] {
+            let mut s = AppState::new();
+            s.gallery_access_changed(readable_gallery(false), true);
+            s.gallery_progress(1, 5, 9);
+            s.gallery_scan_done(1, complete);
+            assert_eq!(s.gallery.progress, None);
+            s.gallery_progress(1, 6, 9);
+            assert_eq!(s.gallery.progress, None);
+        }
+        let mut s = AppState::new();
+        s.gallery_access_changed(readable_gallery(false), true);
+        s.gallery_progress(1, 5, 9);
+        s.start_gallery_scan();
+        assert_eq!(s.gallery.progress, None);
     }
 
     #[test]

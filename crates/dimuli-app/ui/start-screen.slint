@@ -76,6 +76,14 @@ export component StartScreen inherits Rectangle {
                 font-weight: 700;
                 color: Theme.on-surface;
             }
+            // Always there with a fixed height, so that the cards stay in place when the scan ends.
+            Text {
+                height: Theme.status-line-height;
+                text: Backend.scan-status;
+                overflow: elide;
+                font-size: Theme.font-s;
+                color: Theme.on-surface-muted;
+            }
             HorizontalLayout {
                 spacing: Theme.spacing-s;
                 alignment: start;

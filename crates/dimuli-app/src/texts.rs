@@ -241,6 +241,14 @@ pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
 }
 
 /// "1 Bild" / "n Bilder".
+/// The line shown while the gallery is scanned; without numbers until the total is known.
+pub(crate) fn scan_progress(progress: Option<(u32, u32)>) -> String {
+    match progress {
+        Some((done, total)) => format!("Fotos werden analysiert … {done} von {total}"),
+        None => "Fotos werden analysiert …".to_owned(),
+    }
+}
+
 pub(crate) fn photo_count(n: usize) -> String {
     if n == 1 {
         "1 Bild".to_owned()

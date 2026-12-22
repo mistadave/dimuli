@@ -62,6 +62,8 @@ export global Backend {
     in property <bool> suggestions-visible;
     // The gallery scan or the analysis is still running.
     in property <bool> suggestions-scanning;
+    // Progress line of the running scan (start screen and catalogue), empty otherwise.
+    in property <string> scan-status;
     // Only selected photos are readable (Android partial access).
     in property <bool> suggestions-partial;
     // The best suggestions of the start screen.

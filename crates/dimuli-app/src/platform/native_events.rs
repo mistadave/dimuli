@@ -62,6 +62,15 @@ pub(super) fn access_facts(bits: i32) -> AccessFacts {
     }
 }
 
+/// Builds the progress event of a scan pass; negative numbers are invalid.
+pub(super) fn gallery_progress_event(token: i64, done: i32, total: i32) -> Option<PlatformEvent> {
+    Some(PlatformEvent::GalleryProgress {
+        token: u64::try_from(token).ok()?,
+        done: u32::try_from(done).ok()?,
+        total: u32::try_from(total).ok()?,
+    })
+}
+
 /// Number of longs per row in GalleryScanner.kt's layout table.
 pub(super) const STRIDE: usize = 18;
 
@@ -661,6 +670,21 @@ mod tests {
             recognise_words(loaded.as_ref(), &[0; 4], 1, 1),
             [-1, -1, -1]
         );
+    }
+
+    #[test]
+    fn gallery_progress_rejects_negative_numbers() {
+        assert_eq!(
+            gallery_progress_event(3, 320, 963),
+            Some(PlatformEvent::GalleryProgress {
+                token: 3,
+                done: 320,
+                total: 963
+            })
+        );
+        for (token, done, total) in [(-1, 0, 1), (1, -1, 1), (1, 0, -1)] {
+            assert_eq!(gallery_progress_event(token, done, total), None);
+        }
     }
 
     #[test]

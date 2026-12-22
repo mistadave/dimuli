@@ -519,6 +519,9 @@ impl Controller {
                 self.schedule_analyze();
                 self.schedule_suggest();
             }
+            PlatformEvent::GalleryProgress { token, done, total } => {
+                self.update(|state| state.gallery_progress(token, done, total));
+            }
             PlatformEvent::GalleryScanDone { token, complete } => {
                 let current = {
                     let gallery = &self.state.borrow().gallery;

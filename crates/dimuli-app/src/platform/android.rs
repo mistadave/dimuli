@@ -18,8 +18,8 @@ use slint::android::AndroidApp;
 
 use super::native_events::{
     MAX_BATCH_ROWS, MAX_BATCH_STRINGS, STRIDE, access_facts, analyse_input_is_valid,
-    analysis_words, gallery_batch_event, images_picked_event, pick_failed_event, read_limited,
-    recognise_words, saved_event, shared_event,
+    analysis_words, gallery_batch_event, gallery_progress_event, images_picked_event,
+    pick_failed_event, read_limited, recognise_words, saved_event, shared_event,
 };
 use super::{AccessFacts, KnownPhoto, Platform, PlatformEvent, ScanWindow, post_event};
 use crate::recognition::{Analysis, RECOGNITION_VERSION, Recognizer};
@@ -537,7 +537,7 @@ impl Platform for AndroidPlatform {
 
 // jni 0.22.4's macro expansion calls AtomicBool::fetch_update (deprecated since Rust 1.99).
 #[allow(deprecated)]
-const NATIVES: [jni::NativeMethod<'static>; 11] = [
+const NATIVES: [jni::NativeMethod<'static>; 12] = [
     native_method! {
         fn native_back_pressed(),
         fn = native_back_pressed,
@@ -576,6 +576,11 @@ const NATIVES: [jni::NativeMethod<'static>; 11] = [
     native_method! {
         fn native_gallery_batch(kind: jint, data: jlong[], strings: java.lang.String[], dir: java.lang.String),
         fn = native_gallery_batch,
+        error_policy = LogErrorAndDefault
+    },
+    native_method! {
+        fn native_gallery_progress(token: jlong, done: jint, total: jint),
+        fn = native_gallery_progress,
         error_policy = LogErrorAndDefault
     },
     native_method! {
@@ -706,6 +711,21 @@ fn native_gallery_batch<'local>(
         post_event(event);
     } else {
         log::warn!("discarding invalid gallery batch: {values} values, {count} strings");
+    }
+    Ok(())
+}
+
+/// Kotlin reports how many photos of the running pass are finished.
+fn native_gallery_progress<'local>(
+    _env: &mut Env<'local>,
+    _this: JObject<'local>,
+    token: i64,
+    done: i32,
+    total: i32,
+) -> jni::errors::Result<()> {
+    match gallery_progress_event(token, done, total) {
+        Some(event) => post_event(event),
+        None => log::warn!("discarding invalid scan progress"),
     }
     Ok(())
 }

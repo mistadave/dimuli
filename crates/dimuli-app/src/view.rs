@@ -384,6 +384,8 @@ pub(crate) struct Snapshot {
     suggestions_visible: bool,
     /// The gallery is scanned or analysed right now.
     suggestions_scanning: bool,
+    /// Progress line of the running scan on the start screen and in the catalogue, else empty.
+    scan_status: String,
     /// Only selected photos are readable.
     suggestions_partial: bool,
     /// The start picks as cards; filled only while the start screen shows the section.
@@ -725,6 +727,15 @@ impl Models {
         } else {
             Vec::new()
         };
+        let shows_scan_status = suggestions_visible
+            || (state.screen == crate::state::Screen::Catalog
+                && state.settings.gallery.suggestions
+                && gallery.access.readable());
+        let scan_status = if shows_scan_status && gallery.scanning {
+            crate::texts::scan_progress(gallery.progress)
+        } else {
+            String::new()
+        };
         let catalog = if state.screen == crate::state::Screen::Catalog && gallery.access.readable()
         {
             catalog_entries(gallery, state.location_allowed(), &SuggestParams::default())
@@ -785,6 +796,7 @@ impl Models {
             gallery_card_permanent: gallery.access == GalleryAccess::DeniedPermanently,
             suggestions_visible,
             suggestions_scanning: gallery_working(gallery),
+            scan_status,
             suggestions_partial: gallery.access == GalleryAccess::Partial,
             start_suggestions,
             explain: explainer_flags(state.screen, gallery.access, gallery.facts),
@@ -914,6 +926,7 @@ impl Models {
         backend.set_gallery_card_permanent(snapshot.gallery_card_permanent);
         backend.set_suggestions_visible(snapshot.suggestions_visible);
         backend.set_suggestions_scanning(snapshot.suggestions_scanning);
+        backend.set_scan_status(snapshot.scan_status.into());
         backend.set_suggestions_partial(snapshot.suggestions_partial);
         backend.set_explain_location(snapshot.explain.0);
         backend.set_explain_rationale(snapshot.explain.1);
@@ -1792,6 +1805,32 @@ mod tests {
             .collect();
         state.gallery.refresh_card_keys();
         state
+    }
+
+    #[test]
+    fn view_scan_status_shows_on_start_and_catalogue_while_scanning() {
+        let models = Models::new();
+        let mut state = gallery_with_start_picks(GalleryAccess::Granted);
+        assert_eq!(models.snapshot(&state).scan_status, "");
+        state.gallery.scanning = true;
+        for screen in [crate::state::Screen::Start, crate::state::Screen::Catalog] {
+            state.screen = screen;
+            state.gallery.progress = None;
+            assert_eq!(
+                models.snapshot(&state).scan_status,
+                "Fotos werden analysiert …"
+            );
+            state.gallery.progress = Some((320, 963));
+            assert_eq!(
+                models.snapshot(&state).scan_status,
+                "Fotos werden analysiert … 320 von 963"
+            );
+        }
+        state.screen = crate::state::Screen::Settings;
+        assert_eq!(models.snapshot(&state).scan_status, "");
+        state.screen = crate::state::Screen::Start;
+        state.settings.gallery.suggestions = false;
+        assert_eq!(models.snapshot(&state).scan_status, "");
     }
 
     #[test]

@@ -183,6 +183,10 @@ pub enum PlatformEvent {
     GalleryAccessChanged(AccessFacts),
     /// New gallery metadata is available.
     GalleryBatch(GalleryBatch),
+    /// `done` of the `total` photos in the analysis window of the pass `token` are finished; already
+    /// known photos count as finished. Sent while the pass analyses, at least about once a second when
+    /// photos finish.
+    GalleryProgress { token: u64, done: u32, total: u32 },
     /// The gallery pass started with `token` finished. An interrupted or failed pass reports false. The
     /// app ignores the event unless `token` belongs to the pass it is waiting for.
     GalleryScanDone { token: u64, complete: bool },

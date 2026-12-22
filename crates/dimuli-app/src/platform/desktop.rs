@@ -196,6 +196,8 @@ fn base_record(id: u64, path: &Path) -> Option<PhotoRecord> {
 }
 
 const GALLERY_BATCH_SIZE: usize = 200;
+/// A slow scan still shows results and progress this often.
+const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Only a process-owned directory directly under the system temp directory can be removed.
 fn remove_thumbnail_dir(path: &Path) -> io::Result<()> {
@@ -366,43 +368,52 @@ fn run_scan(
     }
     let known: BTreeMap<_, _> = known.iter().map(|photo| (photo.id, photo.stamp)).collect();
     let started = std::time::Instant::now();
-    let mut skipped = 0;
+    let large_runs_before = large_runs(state);
+    records.sort_unstable_by_key(|record| std::cmp::Reverse((record.taken_utc_ms, record.id)));
+    let is_known = |record: &PhotoRecord| {
+        record.change_stamp.is_some() && record.change_stamp == known.get(&record.id).copied()
+    };
+    let skipped = records.iter().filter(|record| is_known(record)).count();
+    let total = u32::try_from(records.len()).unwrap_or(u32::MAX);
+    // Known photos count as finished from the start.
+    let mut done = u32::try_from(skipped).unwrap_or(u32::MAX);
     let mut analysed = 0;
     let mut faces_found = 0u64;
     let mut unknown = 0;
     let mut nature_known = 0;
-    let large_runs_before = large_runs(state);
-    records.sort_unstable_by_key(|record| std::cmp::Reverse((record.taken_utc_ms, record.id)));
-    for batch in records.chunks(GALLERY_BATCH_SIZE) {
+    if state_lock(state).generation == generation {
+        post(PlatformEvent::GalleryProgress { token, done, total });
+    }
+    let mut photos = Vec::new();
+    let mut flushed = std::time::Instant::now();
+    let mut remaining = records.iter().filter(|record| !is_known(record)).peekable();
+    while let Some(record) = remaining.next() {
         if state_lock(state).generation != generation {
             break;
         }
-        let photos: Vec<_> = batch
-            .iter()
-            .filter_map(|record| {
-                if record.change_stamp.is_some()
-                    && record.change_stamp == known.get(&record.id).copied()
-                {
-                    skipped += 1;
-                    return None;
-                }
-                let path = files.get(&record.id)?;
-                thumbnail_record(record.id, path, thumbs, state, generation)
-            })
-            .collect();
-        analysed += photos.iter().filter(|photo| photo.analysed).count();
-        unknown += photos.iter().filter(|photo| !photo.analysed).count();
-        nature_known += photos.iter().filter(|photo| photo.scene.is_some()).count();
-        faces_found += photos
-            .iter()
-            .filter_map(|photo| photo.faces)
-            .map(|faces| u64::from(faces.count))
-            .sum::<u64>();
-        if !photos.is_empty() {
-            post(PlatformEvent::GalleryBatch(GalleryBatch {
-                kind: BatchKind::Extra,
-                photos,
-            }));
+        done = done.saturating_add(1);
+        if let Some(photo) = files
+            .get(&record.id)
+            .and_then(|path| thumbnail_record(record.id, path, thumbs, state, generation))
+        {
+            analysed += usize::from(photo.analysed);
+            unknown += usize::from(!photo.analysed);
+            nature_known += usize::from(photo.scene.is_some());
+            faces_found += photo.faces.map_or(0, |faces| u64::from(faces.count));
+            photos.push(photo);
+        }
+        if photos.len() == GALLERY_BATCH_SIZE
+            || flushed.elapsed() >= PROGRESS_INTERVAL
+            || remaining.peek().is_none()
+        {
+            if !photos.is_empty() {
+                post(PlatformEvent::GalleryBatch(GalleryBatch {
+                    kind: BatchKind::Extra,
+                    photos: std::mem::take(&mut photos),
+                }));
+            }
+            post(PlatformEvent::GalleryProgress { token, done, total });
+            flushed = std::time::Instant::now();
         }
     }
     let large_runs = large_runs(state).saturating_sub(large_runs_before);
@@ -777,7 +788,13 @@ mod tests {
         )?;
         let [
             PlatformEvent::GalleryBatch(base),
+            PlatformEvent::GalleryProgress {
+                done: 0, total: 3, ..
+            },
             PlatformEvent::GalleryBatch(extra),
+            PlatformEvent::GalleryProgress {
+                done: 3, total: 3, ..
+            },
             PlatformEvent::GalleryScanDone {
                 token: 7,
                 complete: true,
@@ -829,6 +846,62 @@ mod tests {
                 if batch.kind == BatchKind::Extra && batch.photos.len() == 1
                     && batch.photos.iter().all(|photo| photo.faces.is_none() && !photo.analysed)
         )));
+        fs::remove_dir_all(root)
+    }
+
+    fn progress_of(events: &[PlatformEvent]) -> Vec<(u32, u32)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PlatformEvent::GalleryProgress { done, total, .. } => Some((*done, *total)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn desktop_scan_reports_progress_and_counts_known_photos_as_done() -> io::Result<()> {
+        let root = temp_dir("gallery-progress");
+        let gallery = root.join("gallery");
+        fs::create_dir(&gallery)?;
+        for name in ["a.png", "b.png", "c.png"] {
+            image::RgbImage::new(48, 32)
+                .save(gallery.join(name))
+                .map_err(io::Error::other)?;
+        }
+        let state = state_without_recognition();
+        let mut events = Vec::new();
+        let cache = root.join("cache");
+        run_scan(&gallery, &cache, &state, 0, 1, &mut |e| events.push(e), &[])?;
+        let progress = progress_of(&events);
+        assert_eq!(progress.first(), Some(&(0, 3)));
+        assert_eq!(progress.last(), Some(&(3, 3)));
+        assert!(progress.is_sorted());
+        let known: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                PlatformEvent::GalleryBatch(batch) if batch.kind == BatchKind::Base => {
+                    Some(&batch.photos)
+                }
+                _ => None,
+            })
+            .flatten()
+            .take(2)
+            .filter_map(|p| p.change_stamp.map(|stamp| KnownPhoto { id: p.id, stamp }))
+            .collect();
+        events.clear();
+        run_scan(
+            &gallery,
+            &cache,
+            &state,
+            0,
+            2,
+            &mut |e| events.push(e),
+            &known,
+        )?;
+        let progress = progress_of(&events);
+        assert_eq!(progress.first(), Some(&(2, 3)));
+        assert_eq!(progress.last(), Some(&(3, 3)));
         fs::remove_dir_all(root)
     }
 

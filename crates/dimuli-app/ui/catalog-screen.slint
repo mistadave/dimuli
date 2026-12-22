@@ -12,6 +12,20 @@ export component CatalogScreen inherits Rectangle {
             title: Texts.catalog-title;
         }
 
+        // Always there with a fixed height, so that the rows stay in place when the scan ends.
+        HorizontalLayout {
+            height: Theme.status-line-height;
+            padding-left: Theme.spacing-m;
+            padding-right: Theme.spacing-m;
+            Text {
+                text: Backend.scan-status;
+                overflow: elide;
+                font-size: Theme.font-s;
+                color: Theme.on-surface-muted;
+                vertical-alignment: center;
+            }
+        }
+
         ScrollView {
             VerticalLayout {
                 padding: Theme.spacing-m;

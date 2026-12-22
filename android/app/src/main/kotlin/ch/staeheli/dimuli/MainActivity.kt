@@ -57,6 +57,10 @@ class MainActivity : NativeActivity() {
             native { nativeGalleryBatch(kind, data, strings, dir) }
         }
 
+        override fun progress(token: Long, done: Int, total: Int) {
+            native { nativeGalleryProgress(token, done, total) }
+        }
+
         override fun done(token: Long, complete: Boolean) {
             native { nativeGalleryScanDone(token, complete) }
         }
@@ -478,6 +482,9 @@ class MainActivity : NativeActivity() {
 
     /** Rust: `native_gallery_batch`. Sends a GalleryScanner batch. */
     private external fun nativeGalleryBatch(kind: Int, data: LongArray, strings: Array<String>, dir: String)
+
+    /** Rust: `native_gallery_progress`, JNI signature `(JII)V`. Progress of the scan pass `token`. */
+    private external fun nativeGalleryProgress(token: Long, done: Int, total: Int)
 
     /** Rust: `native_gallery_scan_done`, JNI signature `(JZ)V`. Terminal result of the scan pass `token`. */
     private external fun nativeGalleryScanDone(token: Long, complete: Boolean)
