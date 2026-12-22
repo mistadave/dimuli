@@ -4,16 +4,16 @@ current_phase: "10.2"
 current_phase_name: On-Device Image Recognition
 current_plan: 8
 status: executing
-stopped_at: Completed 10.2-05-PLAN.md
+stopped_at: Completed 10.2-06-PLAN.md
 last_updated: "2026-12-22T08:56:30.604Z"
 last_activity: 2026-12-22
-last_activity_desc: Phase 10.2 plan 05 complete
+last_activity_desc: Phase 10.2 plan 06 complete
 state_head: b01d695abd2605a02e495f1a8bbd9f055b5b804b
 progress:
   total_phases: 16
   completed_phases: 12
   total_plans: 88
-  completed_plans: 79
+  completed_plans: 80
   percent: 75
 ---
 
@@ -33,7 +33,7 @@ Current Plan: 8
 Total Plans in Phase: 16
 Plan: 8 of 16
 Status: Ready to execute
-Last activity: 2026-12-22 — Phase 10.2 plan 05 complete
+Last activity: 2026-12-22 — Phase 10.2 plan 06 complete
 
 Progress: [████████░░] 75% of phases
 
@@ -112,6 +112,8 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-06: A1 (back on API 33) and A2 (edge-to-edge on API 33) confirmed on dimuli_api33 without code change; check-apk.sh proves 16 KB alignment, no permissions, minSdk 33/targetSdk 37 on the full APK
 - [Phase 10.2]: Owner provisionally approved the cascade and model versioning; measurements and final acceptance remain for 10.2-13.
 - [Phase 10.2]: Owner raised the first-scan limit from 30 s to about 3 minutes (`scan_limit_s: 180`) after the OnePlus measured 117 s for the cascade; the cascade stays.
+- [Phase 10.2]: Owner raised the release APK growth limit from 30 MB to 40 MB; both ABIs stay in the APK.
+- [Phase 10.2]: Owner asked for version 0.3.0 (versionCode 4) before acceptance, to verify the app update on the phone.
 
 ### Pending Todos
 
@@ -137,6 +139,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-22T08:56:30.198Z
-Stopped at: Completed 10.2-05-PLAN.md
-Next action: 10.2-06. 10.2-03 Tasks 2–3 with owner photos remain for 10.2-13.
+Stopped at: Completed 10.2-06-PLAN.md
+Next action: 10.2-08. 10.2-03 Tasks 2–3 with owner photos remain for 10.2-13.
 Resume file: None
