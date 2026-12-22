@@ -1,6 +1,6 @@
 # Plan: dimuli im Google Play Store veröffentlichen
 
-Stand: 16.11.2026. Entwurf, noch nichts davon umgesetzt. Die Play-Regeln ändern sich laufend; vor jedem Schritt
+Stand: 22.12.2026. Entwurf; umgesetzt sind bisher nur die mit „Erledigt“ markierten Punkte. Die Play-Regeln ändern sich laufend; vor jedem Schritt
 die offizielle Play-Console-Hilfe prüfen.
 
 ## Ausgangslage
@@ -69,8 +69,10 @@ die offizielle Play-Console-Hilfe prüfen.
 - `android/app/build/outputs/mapping/release/mapping.txt` **pro veröffentlichter Version archivieren**, sonst sind
   Absturzberichte des obfuskierten Codes nicht lesbar.
 - `bundleRelease` erzeugt ein **AAB** mit `arm64-v8a` (Gerät) und `x86_64`; Play liefert pro Gerät nur die passende ABI.
-- Rust-Release-Profil prüfen (`lto`, `codegen-units = 1`, `strip`) für eine kleinere `libdimuli.so`;
-  vorher/nachher Größe und Startzeit messen.
+- **Erledigt:** Rust-Release-Profil (`lto = "fat"`, `codegen-units = 1`, `opt-level = "s"` für die Laufzeit-Crates der
+  Bilderkennung). Die Startzeit vorher/nachher ist nicht gemessen.
+- Größengrenze: das Release-APK darf höchstens 77 271 799 Byte groß sein (`check-apk.sh`, Zuwachs höchstens 40 MB durch die
+  Erkennung; gemessen 73 410 258 Byte mit beiden ABIs).
 - Native Debug-Symbole für Play bereitstellen, damit Abstürze in Android vitals lesbar sind.
 - `check-apk.sh` erweitern oder `bundletool` nutzen, damit Alignment, Berechtigungen und SDK-Stufen auch für das
   AAB geprüft werden.
@@ -81,7 +83,8 @@ die offizielle Play-Console-Hilfe prüfen.
 - Endgültiges Icon (adaptiv: Vorder- und Hintergrund) einsetzen, dazu 512×512-PNG für den Store.
 - Anzeige „Über“ bzw. Lizenzen: **erledigt** (Stand: Info-Bildschirm über Zahnrad → Einstellungen mit `AboutSlint`, Version und allen
   Lizenztexten; Rust-Crates per `scripts/update-licenses.sh` (`cargo-about`), Slint/Skia/Kotlin von Hand in
-  `crates/dimuli-app/licenses/`, siehe `docs/ARCHITECTURE.md`).
+  `crates/dimuli-app/licenses/`, siehe `docs/ARCHITECTURE.md`). Die Lizenzen der Modellgewichte (YuNet und TinyCLIP MIT,
+  MobileNetV4 Apache-2.0) sind dort und in `crates/dimuli-app/models/LICENCES.txt` enthalten.
 - Erledigt (16.11.2026): eigener Code unter Apache-2.0 (`LICENSE`, `license = "Apache-2.0"` in `Cargo.toml`).
 - Abschließender Gerätetest auf API 33/34/36/37 (Emulator) und auf dem OnePlus; Speicher mit 36 Bildern.
 
@@ -92,11 +95,14 @@ die offizielle Play-Console-Hilfe prüfen.
 - **Fakten zur Auto-Collage** für Datenschutzerklärung und Formular:
   - Alles wird auf dem Gerät verarbeitet; ohne `INTERNET`-Berechtigung kann die App nichts senden.
   - Zugriff nur auf Wunsch, nach einem eigenen Erklärbildschirm; die App funktioniert auch ohne.
-  - Gelesen werden Aufnahmezeit, Größe, Favoriten-Markierung, Albumname, Objektivname und kleine Vorschaubilder für Farben und die Anzahl Gesichter
-    (keine Personenerkennung). GPS wird nur nach einer zweiten, getrennten Zustimmung gelesen.
-  - Nach Zustimmung werden Gesichtszahl und -fläche, Motivwert, Farbwerte und Kameraangabe in `analysis.bin` und
-    Aufnahmeorte (nur mit Ortszustimmung) in `locations.bin` gespeichert, nur im App-Speicher, ohne Backup und
-    Geräteübertragung, jederzeit löschbar. Daneben bleiben Einstellungen und Zustimmungen gespeichert. Vorschaubilder
+  - Gelesen werden Aufnahmezeit, Größe, Favoriten-Markierung, Albumname, Objektivname und kleine Vorschaubilder für Farben,
+    Motive (Naturwert) und Gesichter (Anzahl und Größe, keine Personenerkennung). GPS wird nur nach einer zweiten, getrennten Zustimmung gelesen.
+  - Nach Zustimmung speichert `analysis.bin` je Foto ID, Änderungsstempel, Größe, Gesichtszahl und -fläche, Motivwert,
+    Farbwerte, Kameraangabe und Zeitzonen-Abstand; `locations.bin` nur mit Ortszustimmung Aufnahmeort und Höhe. Beides nur
+    im App-Speicher, ohne Backup und Geräteübertragung, jederzeit löschbar.
+  - Gelöscht wird: beides beim Ausschalten der Vorschläge und beim Entzug des Fotozugriffs (spätestens beim nächsten Start),
+    die Orte beim Ausschalten der Ortsdaten oder Entzug des Ortsrechts. Bei „Nur ausgewählte Fotos“ entfernt der nächste
+    vollständige Scan die Einträge abgewählter Fotos. Daneben bleiben Einstellungen und Zustimmungen gespeichert. Vorschaubilder
     liegen vorübergehend im App-Cache; sie werden beim nächsten App-Start und beim Ausschalten der Vorschläge gelöscht.
   - „Datensicherheit“ bleibt „keine Daten erhoben oder geteilt“, weil nichts das Gerät verlässt.
 - **Foto- und Video-Berechtigungen:** Erklärung in der Play Console ausfüllen, warum `READ_MEDIA_IMAGES` nötig ist (Vorschläge brauchen die ganze
@@ -142,6 +148,8 @@ die offizielle Play-Console-Hilfe prüfen.
 - **Ablehnung wegen `READ_MEDIA_IMAGES`** (D-20): Google erlaubt die Berechtigung nur Apps, deren Kernfunktion breiten Zugriff auf die Galerie braucht. Der
   Besitzer hat sich am 15.12.2026 trotzdem für eine einzige Variante mit Auto-Collage entschieden. Bei einer Ablehnung bleibt als Ausweg eine Store-Variante
   ohne Auto-Collage.
+- **APK-Größe und Speicher:** Die Bilderkennung bringt rund 36 MB und mehr Speicherbedarf (gemessen 365 MB Spitze beim
+  Scan auf dem OnePlus 9 Pro); auf schwachen Geräten ist sie nicht gemessen.
 - **Upload-Schlüssel verlieren** → Updates blockiert, bis der Support ihn zurücksetzt.
 - **Speicher auf schwachen Geräten:** Play verteilt an viele Geräte; Absturzrate in Android vitals beobachten
   (Dekodiergrenzen 64 MP / 256 MiB gelten bereits).

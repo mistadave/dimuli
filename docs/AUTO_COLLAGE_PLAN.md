@@ -1,14 +1,15 @@
 # Plan: Auto-Collage (Vorschläge aus der Galerie)
 
-Stand: 18.12.2026. Umgesetzt in Phase 10.1, Abnahme durch den Besitzer ausstehend. Gehört zu Meilenstein 14 in [`PLAN.md`](PLAN.md).
+Stand: 22.12.2026. Umgesetzt in Phase 10.1 und vom Besitzer abgenommen (Meilenstein 14 in [`PLAN.md`](PLAN.md)). Phase 10.2
+(Meilenstein 15) hat die Bilderkennung, die gespeicherten Ergebnisse und die große Vorschau ergänzt; ihre Abnahme steht aus.
 Reihenfolge: nach Meilenstein 13, **vor** dem Play Store (Meilenstein 10). Das Signieren für den Store ist der
 allerletzte Schritt.
 
 ## Ziel
 
 dimuli schlägt Collagen aus der Galerie des Geräts vor: Bilder vom gleichen Tag, Ereignis, Ort usw. Jeder Vorschlag
-erscheint als **Mini-Vorschau**, also als kleine, fertig gesetzte Collage. Antippen öffnet ihn im Editor wie eine
-normale Auswahl.
+erscheint als **Mini-Vorschau**, also als kleine, fertig gesetzte Collage. Antippen öffnet die große Vorschau; von dort
+öffnet „Als Collage bearbeiten“ ihn im Editor wie eine normale Auswahl.
 
 - **Automatisch:** Der Startbildschirm zeigt **2–3 Vorschläge** (die bestbewerteten über alle Kriterien).
 - **Kriterienkatalog:** Über „Mehr Vorschläge“ öffnet sich ein eigener Bildschirm mit allen Kriterien. Wer ein
@@ -127,13 +128,14 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
 `DeniedPermanently` (System fragt nicht mehr; ein Knopf öffnet die App-Einstellungen). Der Zustand wird bei jedem
 `onResume` neu geprüft, weil der Nutzer ihn in den Systemeinstellungen ändern kann.
 
-**Scan in Kotlin** (io-Executor, nie im UI-Thread):
+**Scan in Kotlin** (eigene Threads, nie im UI-Thread):
 
 1. MediaStore-Abfrage `Images.Media` mit den Spalten `_ID`, `DATE_TAKEN` (Ersatz: `DATE_ADDED`), `WIDTH`, `HEIGHT`,
    `ORIENTATION`, `IS_FAVORITE`, `BUCKET_DISPLAY_NAME` und `RELATIVE_PATH`. Ausgeschlossen werden `Pictures/dimuli`
    (eigene Exporte), Screenshots (`RELATIVE_PATH` bzw. Bucket „Screenshots“) und Bilder unter 200 px Kante.
    Diese Abfrage erfasst die ganze Galerie (für K4 „An diesem Tag“) und ist billig.
-2. **Analysefenster** für die teuren Schritte: die letzten 24 Monate, höchstens 3000 Bilder, dazu die Bilder von K4.
+2. **Analysefenster** für die teuren Schritte: die letzten 24 Monate, höchstens 3000 Bilder, neueste zuerst. Fotos mit
+   gespeicherten, unveränderten Ergebnissen werden übersprungen.
 3. EXIF über die eingebaute Klasse `android.media.ExifInterface` (keine neue Abhängigkeit): `OffsetTimeOriginal`. Den
    Objektivnamen `LensModel` kennt die Klasse nicht (sie liefert immer null); ihn liest `collage_core::exif` aus den
    ersten 128 KB der Datei. Ohne Objektivnamen ist die Kamera unbekannt. GPS-Breite/-Länge und `GPSAltitude` nur mit Ortsdaten-Zustimmung (siehe oben), dann über
@@ -141,48 +143,19 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
    die GPS-Tags nach.
 4. Vorschaubild mit `ContentResolver.loadThumbnail(uri, 512×512)` einmal dekodiert, daraus das 256er-Vorschaubild → `cacheDir/suggest/t-<id>.jpg`. Das Verzeichnis
    wird beim Start geleert, so wie `picked/`.
-5. Gesichter zählen mit `android.media.FaceDetector` auf dem 512er-Bild (kleine Gesichter gehen bei 256 px verloren; RGB_565, gerade Breite, höchstens 10
-   Gesichter); dazu die Fläche des größten Gesichts relativ zur Bildfläche (Augenabstand in Pixeln des 256er-Vorschaubilds umgerechnet, damit die Fläche gleich bleibt).
-6. Ergebnisse gehen **in Paketen** (z. B. je 200 Bilder) per JNI an Rust: zuerst alle MediaStore-Daten, dann EXIF und
-   Gesichter. So erscheinen zeitbasierte Vorschläge sofort und GPS- bzw. bildbasierte danach.
+5. Gesichter und Naturwert erkennt Rust auf dem 512er-Bild (`native_analyse`, Modelle aus den APK-Assets): YuNet liefert
+   Gesichtszahl und Fläche des größten Gesichts, die Szenenmodelle den Naturwert (keine Personenerkennung).
+6. Ergebnisse gehen **in Paketen** (höchstens 200 Bilder, mindestens etwa jede Sekunde) per JNI an Rust: zuerst alle
+   MediaStore-Daten, dann EXIF und Erkennung. So erscheinen zeitbasierte Vorschläge sofort und die übrigen laufend danach.
 
 **Öffnen eines Vorschlags:** `open_photos(ids)`. Kotlin kopiert die Originale über denselben Weg wie der Picker
 (`cacheDir/picked`, Umwandlung von HEIC/WebP, Verkleinern) und meldet `ImagesPicked`. Ab da läuft alles wie bisher.
 
-## Datenmodell (collage-core, neues Modul `suggest`)
+## Datenmodell (collage-core, Modul `suggest`)
 
-```rust
-pub struct PhotoInfo {
-    pub id: u64,                    // MediaStore _ID
-    pub taken_utc_ms: i64,
-    pub utc_offset_min: i16,        // aus OffsetTimeOriginal, sonst Zeitzone des Geräts zum Zeitpunkt
-    pub size: (u32, u32),           // bereits nach ORIENTATION gedreht
-    pub gps: Option<GeoPoint>,      // lat/lon in Grad
-    pub altitude_m: Option<f32>,
-    pub favorite: bool,
-    pub bucket: Option<String>,     // Album/Ordner
-    pub front_camera: Option<bool>, // aus LensModel, falls erkennbar
-    pub faces: Option<FaceInfo>,    // { count: u8, largest_area: f32 }
-    pub scene: Option<SceneInfo>,   // { nature: f32 }, 0 bis 1
-    pub colors: Option<ColorStats>, // im Rust-Code aus dem Vorschaubild berechnet
-}
-
-pub struct Suggestion {
-    pub criterion: Criterion,       // K1..K18
-    pub title: SuggestionTitle,     // Daten für den Titel; Text baut dimuli-app (texts.rs)
-    pub photos: Vec<u64>,           // ausgewählte Bilder, 3..=9 (Standard, je Vorschlag stabil variiert), höchstens MAX_IMAGES
-    pub group_size: usize,          // wie viele Bilder die Gruppe insgesamt hat
-    pub score: f32,
-}
-
-pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) -> Vec<Suggestion>;
-pub fn color_stats(rgb: &RgbImage) -> ColorStats;           // Histogramm, Sättigung
-pub fn sun_elevation_deg(utc_ms: i64, at: GeoPoint) -> f32; // NOAA-Näherung, offline
-pub fn easter_sunday(year: i32) -> Date;                    // Gauß/Computus
-```
-
-Alles ist rein und auf dem Host testbar. Schwellen stehen als Konstanten in `SuggestParams::default()`, damit Tests
-und Feinschliff sie ändern können.
+Ein Foto ist ein `PhotoInfo` (Zeit, Größe, Favorit, Album, GPS, Höhe, Frontkamera, `FaceInfo`, `SceneInfo`, `ColorStats`),
+ein Vorschlag eine `Suggestion`. Die Signaturen und Module stehen in [`ARCHITECTURE.md`](ARCHITECTURE.md) („Auto-Collage“).
+Alles ist rein und auf dem Host testbar; Schwellen stehen in `SuggestParams::default()`.
 
 ## Kriterien
 
@@ -207,7 +180,7 @@ und Feinschliff sie ändern können.
 | K15 | **Farbthema / Schwarzweiss** | `color_stats` auf dem Vorschaubild. Schwarzweiss bei mittlerer Sättigung < 0,05. Farbthema, wenn ein Farbton-Bereich (12 Bereiche, HSV) > 40 % der gesättigten Pixel hat (Sättigung > 0,25) **und** er mindestens 30 % des ganzen Bildes abdeckt (Anteil an den gesättigten Pixeln × Anteil gesättigter Pixel; sonst zählt eine weisse Zeichnung mit blauen Strichen als „blau“). Gruppe je Bereich, ≥ 6 Bilder | Vorschaubild | „Blautöne“, „Schwarzweiss“ |
 | K16 | **Gleiche Ausrichtung** | (a) Regel bei der Auswahl: Innerhalb jeder Gruppe wird eine einheitliche Ausrichtung bevorzugt. (b) Eigener Vorschlag: Hat eine K1/K2-Gruppe mit ≥ 8 Bildern ≥ 4 Hoch- bzw. Querformate, gibt es eine Variante nur damit (Seitenverhältnis-Toleranz ±10 % für quadratisch) | Größe | „Hochformat · 12. Juli“ |
 | K17 | **Gruppenfotos** | Mindestens 3 erkannte Gesichter, je mindestens 4 Bilder pro Monat. Gruppen-Selfies zählen auch für K14. Doppelte nur innerhalb von K17 | Gesichter | „Gruppenfotos · Juli 2026“ |
-| K18 | **Landschaften** | Naturwert ab 0,60, bekannte Gesichtsdaten mit 0 Gesichtern oder größter Gesichtsfläche von höchstens 2 % des Bildes. Auch Hochformat und kleine Personen. Je mindestens 4 Bilder pro Monat. Startwerte, Kalibrierung mit Besitzerfotos in Phase 10.2. Doppelte nur innerhalb von K18 | Motiv- und Gesichtsdaten | „Landschaften · Juli 2026“ |
+| K18 | **Landschaften** | Naturwert ab 0,60, bekannte Gesichtsdaten mit 0 Gesichtern oder größter Gesichtsfläche von höchstens 2 % des Bildes. Auch Hochformat und kleine Personen. Je mindestens 4 Bilder pro Monat. Vom Besitzer am 22.12.2026 übernommen, ohne Messung mit sortiertem Fotoordner. Doppelte nur innerhalb von K18 | Motiv- und Gesichtsdaten | „Landschaften · Juli 2026“ |
 
 **„Zuhause“** ist der K3-Ort mit den meisten verschiedenen Tagen im Analysefenster, wenn er an ≥ 20 % der Tage mit
 Bildern vorkommt. Ohne GPS-Daten gibt es kein Zuhause, und K5 entfällt.
@@ -257,13 +230,16 @@ Bildern vorkommt. Ohne GPS-Daten gibt es kein Zuhause, und K5 entfällt.
 - **Mit Erlaubnis:** Ein Abschnitt „Vorschläge“ mit 2–3 Karten nebeneinander (Mini-Vorschau, Titel, „n Bilder“)
   und dem Knopf „Mehr Vorschläge“. Während der Analyse zeigen die Karten Platzhalter. Bei `Partial` erscheint der
   Hinweis „Nur ausgewählte Fotos“ mit dem Knopf „Auswahl ändern“.
-- Antippen öffnet den Vorschlag. Ist schon eine Collage da, kommt zuerst die bestehende Rückfrage „Neue Collage“.
+- Antippen öffnet die große Vorschau (blätterbar); „Als Collage bearbeiten“ öffnet den Editor. Ist schon eine Collage da,
+  kommt erst hier die bestehende Rückfrage „Neue Collage“.
+- Solange gescannt wird, zeigen Start, Katalog und Kriterienliste die Zeile „Fotos werden analysiert … n von m“ mit
+  Fortschrittsbalken; gezeigte Startkarten behalten ihren Platz.
 
 **Kriterienkatalog** (neuer Bildschirm, Zurück führt zum Start):
 
 - Eine Liste aller Kriterien mit Symbol, Name und der Zahl der Vorschläge. Kriterien ohne Vorschläge stehen
-  ausgegraut unten, mit dem Grund („Keine Ortsdaten“, „Keine Favoriten“).
-- Wer ein Kriterium wählt, sieht dessen Vorschläge als Raster aus Mini-Vorschauen, neueste zuerst. Antippen öffnet.
+  ausgegraut unten, mit dem Grund („Keine Ortsdaten“, „Keine Favoriten“, „Keine Motivdaten“).
+- Wer ein Kriterium wählt, sieht dessen Vorschläge als Raster aus Mini-Vorschauen, neueste zuerst. Antippen öffnet die große Vorschau.
 
 **Erklärbildschirm `PermissionExplainer`** (neue Komponente, `Screen::Explain(Permission)`): vor dem Fotozugriff und
 für die Ortsdaten, Inhalt siehe „Zustimmungen“. Zurück entspricht „Nicht jetzt“. Die Texte stehen in `texts.slint`.
@@ -276,13 +252,10 @@ GPS-Werte.
 
 ## Architektur-Änderungen
 
-- **`Platform`:** `gallery_access() -> GalleryAccess`, `request_gallery_access()`, `open_app_settings()`,
-  `scan_gallery(with_location: bool)`, `read_locations()` (zweiter Durchlauf nur für GPS) (antwortet mit `GalleryBatch` …, danach `GalleryScanDone`) und `open_photos(ids)` (antwortet mit
-  `ImagesPicked`). Neue Events: `GalleryAccessChanged(GalleryAccess)`,
-  `GalleryBatch(Vec<PhotoInfo>, Vec<(u64, PathBuf)>)` (Daten + Vorschaubild-Pfade) und `GalleryScanDone`.
+- **`Platform` und Events:** siehe [`ARCHITECTURE.md`](ARCHITECTURE.md) („Plattform-Schnittstelle“).
 - **Desktop:** `cargo run -p dimuli-app -- --gallery <ordner>` liest JPEG/PNG im Ordner. Die Zeit kommt aus
-  dem Datei-Änderungsdatum, es gibt kein GPS, keine Gesichter und keine Favoriten (siehe O2). Die Vorschaubilder
-  verkleinert Rust selbst. Die Erlaubnis gilt immer als `Granted`.
+  dem Datei-Änderungsdatum, es gibt kein GPS und keine Favoriten (siehe O2). Gesichter, Motive und Frontkamera erkennt
+  der Desktop wie Android. Die Vorschaubilder verkleinert Rust selbst. Die Erlaubnis gilt immer als `Granted`.
 - **`AppState`:** `gallery: GalleryState { access, photos, scanning, suggestions, previews }` und die neuen
   Bildschirme `Screen::Catalog` bzw. `Screen::CatalogCriterion(Criterion)`. `suggest()` läuft nach jedem
   `GalleryBatch` neu im Hintergrund-Thread, entprellt auf 300 ms.
@@ -308,13 +281,17 @@ GPS-Werte.
   (Desktop zuerst).
 - [x] **A8** Android: Manifest, Erlaubnis-Ablauf inkl. Teilzugriff und `onResume`-Prüfung, GPS nur mit
   Ortsdaten-Zustimmung (`setRequireOriginal` nur dann), MediaStore-Scan, EXIF,
-  Vorschaubilder, `FaceDetector`, JNI-Pakete (`native_events.rs` testbar halten) und `openPhotos`.
+  Vorschaubilder, `FaceDetector` (in Phase 10.2 ersetzt), JNI-Pakete (`native_events.rs` testbar halten) und `openPhotos`.
 - [x] **A9** `check-apk.sh` (genau drei erlaubte Berechtigungen), Doku (ARCHITECTURE, PLAN,
   STORE_PLAN).
 - [ ] **A10** Messung im Emulator mit 3000 Testbildern (per `adb push` + Media-Scan, mit EXIF-GPS). Ziele: erste
   Vorschläge < 2 s, voller Scan < 30 s, `VmHWM` < 400 MB, kein ANR. Danach Gerätetest; `code-reviewer` ausführen.
   **Stand:** Messung erledigt (voller Scan 29–35 s, knapp über dem Ziel, vom Besitzer akzeptiert; alle anderen Ziele erfüllt), Review erledigt,
   Gerätetest beim Besitzer.
+
+**Phase 10.2 (Meilenstein 15):** Erkennung mit `tract` in Rust statt `FaceDetector`, K17 geteilt in Gruppenfotos und
+Landschaften, gespeicherte Ergebnisse mit Zustimmung und Löschung, Fortschrittszeile, große Vorschau. Zahlen und Stand stehen
+in [`PLAN.md`](PLAN.md) (Meilenstein 15).
 
 ## Verifikation
 
@@ -326,16 +303,21 @@ GPS-Werte.
   Abfrage aus (Zustandstest + Emulator); „dauerhaft abgelehnt“ zeigt den Einstellungs-Knopf.
 - Ortsdaten: „Nein danke“ ergibt keine GPS-Werte im Log/Zustand und keine Ort-Kriterien; später erlauben liest GPS
   nach; Widerruf in den Einstellungen entfernt Ort-Vorschläge sofort. Zustandstests für alle drei Fälle.
+- Gespeicherte Ergebnisse: vor der Zustimmung keine Datei; Neustart ohne erneute Analyse; Schalter und Entzug löschen die
+  Dateien; nach einem Scan mit Teilzugriff fehlen abgewählte Fotos (Tests mit echten Dateien).
+- Große Vorschau: Blättern, „Als Collage bearbeiten“ und Zurück führt in die Vorschau bzw. zur Liste.
+- Fortschrittszeile: während des Scans auf Start, Katalog und Kriterienliste, danach weg.
 
 ## Risiken
 
 - **Play-Store-Ablehnung** (O1). Am größten; betrifft nur die Store-Verteilung.
 - **Laufzeit/Akku** bei großen Galerien: Analysefenster begrenzen, Ergebnisse in Paketen, Abbruch beim Wechsel in
   den Hintergrund.
-- **Unzuverlässige Daten:** Selfie-Erkennung per `LensModel` unterscheidet sich je nach Hersteller, `FaceDetector`
-  ist alt und ungenau und wird in Phase 10.2 ersetzt. K18 „Landschaften“ nutzt den Naturwert und die Gesichtsfläche,
-  deren Schwellen mit Besitzerfotos kalibriert werden. Kriterien, die im Test schlecht abschneiden,
-  werden im Katalog versteckt statt gelöscht.
+- **Unzuverlässige Daten:** Selfie-Erkennung per `LensModel` unterscheidet sich je nach Hersteller; die Regel „genau ein
+  großes Gesicht“ trifft auch Zeichnungen oder ein Rad. Präzision und Trefferquote der Erkennung sind nicht gemessen (D-20).
+  Kriterien, die im Test schlecht abschneiden, werden im Katalog versteckt statt gelöscht.
+- **Größe und Speicher:** Modelle und Laufzeit vergrößern das Release-APK um rund 36 MB; der Spitzenspeicher mit großer
+  Vorschau während des ersten Scans ist nicht gemessen.
 - **Datenschutz:** GPS nur nach eigener Zustimmung; Analyse-Ergebnisse und GPS werden nur nach Zustimmung und nur im
   App-Speicher abgelegt, sind jederzeit löschbar und werden nie versendet. Der Text der
   Erlaubnis-Karte sagt das.

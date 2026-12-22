@@ -123,6 +123,8 @@ erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schr
   - Ziel: Gruppenfotos und Selfies zuverlässig erkennen; echte Landschaften von anderen Motiven (z. B. einem Reifen) unterscheiden. Danach kann der neutrale Titel „Farbige Momente“ wieder durch „Landschaften“ ersetzt werden, wo er stimmt.
   - Bedingungen: läuft vollständig auf dem Gerät, keine `INTERNET`-Berechtigung, keine Telemetrie, keine Personenerkennung.
   - Vorab klären: Bibliothek und Modell (Lizenz, App-Größe, 16-KB-Alignment, Scan-Zeit). Neue Abhängigkeiten nur nach Freigabe durch den Besitzer. Abnahme mit eigenen Fotos auf dem Telefon.
+  - Umsetzung (Phase 10.2, Abnahme ausstehend): `tract-onnx` mit YuNet (Gesichter) und einer Kaskade aus MobileNetV4-small und TinyCLIP (Naturwert) in Rust, für Android und Desktop; „Farbige Momente“ geteilt in „Gruppenfotos“ und „Landschaften“; Analyse-Ergebnisse nach Zustimmung gespeichert, mit Löschregeln und ohne Backup; ruhige Startkarten und Fortschrittszeile; große Vorschau vor dem Editor.
+  - Geprüft: Unit-Tests, Emulator mit 3000 Fotos (Neustart ohne erneute Analyse), OnePlus 9 Pro mit echter Galerie (962 Fotos in 21,2 s, Spitze 365 MB), Release-APK +36,1 MB, Code-Review; die Einstellungen der Erkennung hat der Besitzer nach Sichtprüfung übernommen (22.12.2026). Limits: Erstscan 180 s, APK-Zuwachs +40 MB. **Nicht gemessen:** Präzision und Trefferquote (D-20).
 - [ ] 16. **Vorschläge für Reisen und Motive** (Besitzer, 18.12.2026; GSD-Phase 10.3, baut auf 15 auf): Kriterien wie „Reisen“ und „In den Bergen“ sollen Vorschläge zeigen, statt leer zu bleiben.
   - Ziel: „Reisen“ und „In den Bergen“ verbessern, „Am Strand“ neu, weitere passende Motive prüfen. Motive auch am Bildinhalt erkennen, nicht nur an GPS und Höhe.
   - Vorab klären, warum die Kriterien bei echten Galerien leer sind: fehlendes GPS, Erkennung von „Zuhause“, Schwellen wie 1500 m oder 50 km, Analysefenster von 24 Monaten.
@@ -146,7 +148,7 @@ Vorgesehen: 0.2.0 nach Meilenstein 14, 0.3.0 nach 15, 0.4.0 nach 16, 1.0.0 für 
 gesetzt, um das Update der App zu prüfen.
 
 ## Wichtige Abhängigkeiten
-`slint` (+ `slint-build`), `image`, `tiny-skia`, `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.
+`slint` (+ `slint-build`), `image`, `tract-onnx` (Bilderkennung, ohne Standard-Features), `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.
 
 Desktop-Bildauswahl ohne Dateidialog: Bilder werden als Argumente übergeben (`cargo run -p dimuli-app -- a.jpg b.jpg`).
 Grund: `rfd` bräuchte unter WSL GTK3 bzw. ein xdg-Portal.
