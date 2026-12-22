@@ -117,12 +117,14 @@ jobs:
           tag="$GITHUB_REF_NAME"
           version="${tag#v}"
           apk="dist/dimuli-$version-debug.apk"
+          # A tag can be recreated while an earlier build is still running.
+          current_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq '.sha')
+          if [[ "$current_sha" != "$GITHUB_SHA" ]]; then
+            echo "Tag $tag has moved; skipping publication of this build."
+            exit 0
+          fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$(basename "$apk")"; then
-              echo "APK already attached to release $tag."
-            else
-              gh release upload "$tag" "$apk" --repo "$GITHUB_REPOSITORY"
-            fi
+            gh release upload "$tag" "$apk" --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$tag" "$apk" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "dimuli $version" --generate-notes \
