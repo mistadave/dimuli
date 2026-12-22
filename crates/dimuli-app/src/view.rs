@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use collage_core::collage::{MAX_CORNER_RADIUS, MAX_PADDING, MAX_SPACING, style_scale};
-use collage_core::suggest::{Criterion, SuggestParams, Suggestion};
+use collage_core::suggest::{Criterion, SuggestParams, Suggestion, SuggestionTitle};
 use collage_core::{
     Adjustments, CellId, Collage, Divider, DividerId, FilterSlider, Preset, Rect, Rgba, Size,
     SplitDir, Template, Vec2,
@@ -388,6 +388,8 @@ pub(crate) struct Snapshot {
     suggestions_scanning: bool,
     /// Progress line of the running scan on the start screen and in the catalogue, else empty.
     scan_status: String,
+    /// Share of the running scan that is done, 0 to 1.
+    scan_progress: f32,
     /// Only selected photos are readable.
     suggestions_partial: bool,
     /// The start picks as cards; filled only while the start screen shows the section.
@@ -440,13 +442,25 @@ pub(crate) struct Snapshot {
     export_quality: i32,
 }
 
-/// The card of a suggestion: title and count from [`crate::texts`], a stable photo-list key,
+/// The share of the running scan that is done; 0 until the total is known.
+fn scan_fraction(progress: Option<(u32, u32)>) -> f32 {
+    match progress {
+        Some((done, total)) if total > 0 => (f64::from(done.min(total)) / f64::from(total)) as f32,
+        _ => 0.0,
+    }
+}
+
+/// The card of a suggestion: the given title, the count from [`crate::texts`], a stable photo-list key,
 /// and the preview as a `slint::Image` (built here, on the UI thread).
-fn suggestion_view(gallery: &GalleryState, item: &Suggestion) -> Option<SuggestionView> {
+fn suggestion_view(
+    gallery: &GalleryState,
+    item: &Suggestion,
+    title: fn(&SuggestionTitle) -> String,
+) -> Option<SuggestionView> {
     let preview = gallery.preview(&item.photos);
     Some(SuggestionView {
         key: gallery.card_keys.key(&item.photos)?,
-        title: crate::texts::suggestion_title(&item.title).into(),
+        title: title(&item.title).into(),
         count: crate::texts::photo_count(item.photos.len()).into(),
         ready: preview.is_some(),
         preview: preview
@@ -728,19 +742,26 @@ impl Models {
             gallery
                 .start_cards
                 .iter()
-                .filter_map(|item| suggestion_view(gallery, item))
+                .filter_map(|item| suggestion_view(gallery, item, crate::texts::suggestion_title))
                 .collect()
         } else {
             Vec::new()
         };
         let shows_scan_status = suggestions_visible
-            || (state.screen == crate::state::Screen::Catalog
-                && state.settings.gallery.suggestions
+            || (matches!(
+                state.screen,
+                crate::state::Screen::Catalog | crate::state::Screen::CatalogCriterion(_)
+            ) && state.settings.gallery.suggestions
                 && gallery.access.readable());
         let scan_status = if shows_scan_status && gallery.scanning {
             crate::texts::scan_progress(gallery.progress)
         } else {
             String::new()
+        };
+        let scan_progress = if scan_status.is_empty() {
+            0.0
+        } else {
+            scan_fraction(gallery.progress)
         };
         let catalog = if state.screen == crate::state::Screen::Catalog && gallery.access.readable()
         {
@@ -757,7 +778,9 @@ impl Models {
                 criterion_rows(gallery, criterion)
                     .into_iter()
                     .filter_map(|index| gallery.suggestions.get(index))
-                    .filter_map(|item| suggestion_view(gallery, item))
+                    .filter_map(|item| {
+                        suggestion_view(gallery, item, crate::texts::criterion_card_title)
+                    })
                     .collect(),
             ),
             _ => (String::new(), Vec::new()),
@@ -803,6 +826,7 @@ impl Models {
             suggestions_visible,
             suggestions_scanning: gallery_working(gallery),
             scan_status,
+            scan_progress,
             suggestions_partial: gallery.access == GalleryAccess::Partial,
             start_suggestions,
             explain: explainer_flags(state.screen, gallery.access, gallery.facts),
@@ -938,6 +962,7 @@ impl Models {
         backend.set_suggestions_visible(snapshot.suggestions_visible);
         backend.set_suggestions_scanning(snapshot.suggestions_scanning);
         backend.set_scan_status(snapshot.scan_status.into());
+        backend.set_scan_progress(snapshot.scan_progress);
         backend.set_suggestions_partial(snapshot.suggestions_partial);
         backend.set_explain_location(snapshot.explain.0);
         backend.set_explain_rationale(snapshot.explain.1);
@@ -1845,6 +1870,70 @@ mod tests {
         state.screen = crate::state::Screen::Start;
         state.settings.gallery.suggestions = false;
         assert_eq!(models.snapshot(&state).scan_status, "");
+    }
+
+    #[test]
+    fn view_scan_status_and_bar_show_on_a_criterion_list_even_while_it_is_empty() {
+        use collage_core::suggest::Criterion;
+        let models = Models::new();
+        let mut state = gallery_with_start_picks(GalleryAccess::Granted);
+        state.screen = crate::state::Screen::CatalogCriterion(Criterion::Selfies);
+        state.gallery.scanning = true;
+        state.gallery.progress = Some((1, 4));
+        let snapshot = models.snapshot(&state);
+        assert!(snapshot.criterion_suggestions.is_empty() && snapshot.suggestions_scanning);
+        assert_eq!(snapshot.scan_status, "Fotos werden analysiert … 1 von 4");
+        assert!((snapshot.scan_progress - 0.25).abs() < 1e-6);
+        state.gallery.scanning = false;
+        let snapshot = models.snapshot(&state);
+        assert_eq!(snapshot.scan_status, "");
+        assert!(snapshot.scan_progress.abs() < 1e-6);
+    }
+
+    #[test]
+    fn scan_fraction_stays_between_zero_and_one() {
+        for (progress, expected) in [
+            (None, 0.0),
+            (Some((0, 0)), 0.0),
+            (Some((3, 0)), 0.0),
+            (Some((0, 8)), 0.0),
+            (Some((6, 8)), 0.75),
+            (Some((9, 8)), 1.0),
+            (Some((u32::MAX, u32::MAX)), 1.0),
+        ] {
+            assert!(
+                (scan_fraction(progress) - expected).abs() < 1e-6,
+                "{progress:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn view_criterion_cards_drop_the_repeated_criterion_name() {
+        use collage_core::suggest::{Criterion, Date, SuggestionTitle};
+        let models = Models::new();
+        let mut state = gallery_with_start_picks(GalleryAccess::Granted);
+        let day = Date::new(2026, 7, 1).unwrap();
+        for item in &mut state.gallery.suggestions {
+            item.criterion = Criterion::Selfies;
+            item.title = SuggestionTitle::Selfies {
+                first: day,
+                last: day,
+            };
+        }
+        state.gallery.start_cards = state.gallery.suggestions.iter().take(1).cloned().collect();
+        state.gallery.refresh_card_keys();
+        assert_eq!(
+            models.snapshot(&state).start_suggestions[0].title.as_str(),
+            "Selfies · Juli 2026"
+        );
+        state.screen = crate::state::Screen::CatalogCriterion(Criterion::Selfies);
+        assert_eq!(
+            models.snapshot(&state).criterion_suggestions[0]
+                .title
+                .as_str(),
+            "Juli 2026"
+        );
     }
 
     #[test]

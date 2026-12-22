@@ -4,6 +4,7 @@ import { Texts } from "texts.slint";
 import { Backend } from "backend.slint";
 import { BackBar } from "back-bar.slint";
 import { SuggestionCard } from "suggestion-card.slint";
+import { ScanStatus } from "scan-status.slint";
 
 // The suggestions of one criterion as a grid of mini previews, newest first.
 export component CriterionScreen inherits Rectangle {
@@ -21,6 +22,13 @@ export component CriterionScreen inherits Rectangle {
             title: Backend.criterion-title;
         }
 
+        HorizontalLayout {
+            padding-left: Theme.spacing-m;
+            padding-right: Theme.spacing-m;
+            vertical-stretch: 0;
+            ScanStatus { }
+        }
+
         ScrollView {
             VerticalLayout {
                 // Rows keep the card height instead of sharing the spare height.
@@ -32,7 +40,8 @@ export component CriterionScreen inherits Rectangle {
                 spacing: root.gap;
 
                 if Backend.criterion-suggestions.length == 0: Text {
-                    text: Texts.no-suggestions;
+                    // An empty list is not final while the gallery is still analysed.
+                    text: Backend.suggestions-scanning ? Texts.still-analysing : Texts.no-suggestions;
                     font-size: Theme.font-m;
                     color: Theme.on-surface-muted;
                 }
