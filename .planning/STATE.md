@@ -113,6 +113,8 @@ Recent decisions affecting current work:
 - [Phase 10.2]: Owner provisionally approved the cascade and model versioning; measurements and final acceptance remain for 10.2-13.
 - [Phase 10.2]: Owner raised the first-scan limit from 30 s to about 3 minutes (`scan_limit_s: 180`) after the OnePlus measured 117 s for the cascade; the cascade stays.
 - [Phase 10.2]: Owner raised the release APK growth limit from 30 MB to 40 MB; both ABIs stay in the APK.
+- [Phase 10.2]: Selfies: the framework EXIF reader does not know LensModel, so the front camera was never recognised before 16238a1; the OnePlus now reports front=36. Selfies, group photos and landscapes are only deduplicated within their own criterion (84ca1ee).
+- [Phase 10.2]: Large suggestion preview with swiping (D-30) and progress in all lists (D-31) added on the owner's request; owner confirmed landscapes and group photos on the phone.
 - [Phase 10.2]: Owner wants the full APK build, the emulator and phone tests and the acceptance only at the end, after 10.2-08, D-29, 10.2-16 and 10.2-12 are implemented; until then host checks only.
 - [Phase 10.2]: Owner asked for version 0.3.0 (versionCode 4) before acceptance, to verify the app update on the phone.
 
@@ -141,5 +143,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 Last session: 2026-12-22T08:56:30.198Z
 Stopped at: Completed 10.2-12-PLAN.md
-Next action: 10.2-13 calibration with the owner photos (needs the photo folder), including the selfie rule (only 2 selfie suggestions on the phone); then 10.2-14 and acceptance 10.2-15. 10.2-03 Tasks 2–3 are covered by 10.2-13.
+Next action: 10.2-13 calibration with the owner photos (needs the photo folder), including false selfies from the one-large-face rule (a wheel, a drawing); then 10.2-14 and acceptance 10.2-15. 10.2-03 Tasks 2–3 are covered by 10.2-13.
 Resume file: None
