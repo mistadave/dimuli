@@ -626,6 +626,91 @@ mod tests {
             .copy_from_slice(&value.to_le_bytes());
     }
 
+    fn rejected(counts: &[(&str, usize)]) -> bool {
+        Prompts::parse(&zero_text(counts), &classes(counts)).is_err()
+    }
+
+    #[test]
+    fn motif_prompt_validation_and_reference() {
+        let valid = valid_counts();
+        assert!(!rejected(&valid));
+
+        let mut swapped = valid.clone();
+        swapped.swap(4, 5);
+        assert!(rejected(&swapped), "wrong order");
+        let mut unknown = valid.clone();
+        unknown.get_mut(6).unwrap().0 = "desert_pos";
+        assert!(rejected(&unknown), "wrong group");
+        let mut split = valid.clone();
+        split.push(("mountain_pos", 1));
+        assert!(rejected(&split), "group in two blocks");
+        for index in 0..valid.len() {
+            let mut missing = valid.clone();
+            missing.remove(index);
+            assert!(rejected(&missing), "missing {index}");
+        }
+        for index in 0..NATURE_GROUPS.len() {
+            let mut changed = valid.clone();
+            changed.get_mut(index).unwrap().1 += 1;
+            assert!(rejected(&changed), "nature set size {index}");
+        }
+        let mut huge = valid.clone();
+        huge.last_mut().unwrap().1 = MAX_PROMPTS;
+        assert!(rejected(&huge), "too many rows");
+        assert!(Prompts::parse(&[], "").is_err());
+        assert!(Prompts::parse(&zero_text(&valid), "nature\t\n").is_err());
+
+        let text = zero_text(&valid);
+        let names = classes(&valid);
+        // Row 0 is a nature prompt, rows 23/25 are the mountain pair, rows 27/29 the beach pair.
+        let mut crafted = text.clone();
+        set_value(&mut crafted, 0, 0, 0.01);
+        set_value(&mut crafted, 24, 0, 0.02);
+        set_value(&mut crafted, 29, 0, 1.0);
+        let prompts = Prompts::parse(&crafted, &names).unwrap();
+        let mut embedding = vec![0.0; EMBEDDING];
+        embedding[..1].fill(1.0);
+        let scores = prompts.scores(&embedding).unwrap();
+        let e = std::f32::consts::E;
+        let expected = [
+            // e^1 for one nature row against 22 rows of e^0.
+            (e + 7.0) / (e + 22.0),
+            // The best positive prompt has logit 2, the best negative one 0.
+            e * e / (e * e + 1.0),
+            // The negative prompt wins by 100.
+            0.0,
+            0.5,
+            0.5,
+            0.5,
+            0.5,
+            0.5,
+            0.5,
+        ];
+        for (score, expected) in scores.iter().zip(expected) {
+            assert!((score - expected).abs() < 1e-5, "{score} {expected}");
+        }
+        assert!((prompts.nature(&embedding).unwrap() - expected[0]).abs() < 1e-5);
+
+        for length in [0, EMBEDDING - 1, EMBEDDING + 1] {
+            assert!(prompts.scores(&vec![0.0; length]).is_err());
+        }
+        for value in [f32::NAN, f32::INFINITY, f32::MAX] {
+            assert!(prompts.scores(&vec![value; EMBEDDING]).is_err(), "{value}");
+        }
+
+        // The shipped files against the values computed independently with ONNX Runtime.
+        let expected = reference_row("tinyclip_scores");
+        let SceneModels::Cascade(_, large) = repo_models() else {
+            std::panic::panic_any("the repository ships the cascade");
+        };
+        let scores = large.scores(&pattern()).unwrap();
+        assert_eq!(expected.len(), scores.len());
+        for (score, expected) in scores.iter().zip(expected) {
+            assert!((score - expected).abs() <= TOLERANCE, "{score} {expected}");
+        }
+        assert!((scores[0] - reference_row("tinyclip")[0]).abs() <= TOLERANCE);
+    }
+
     #[test]
     fn scores_gate_only_nature_with_the_prefilter() {
         let calls = AtomicU64::new(0);
