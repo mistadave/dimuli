@@ -68,7 +68,7 @@ fn colour_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Gr
     groups
 }
 
-/// K14: front-camera photos or photos with exactly one large face, split into several suggestions.
+/// K14: selfies as defined by [`is_selfie`], split into several suggestions.
 fn selfie_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Group<'a>> {
     let selfies: Vec<_> = photos
         .iter()
@@ -124,12 +124,16 @@ fn selfie_chunks<'a, 'b>(
     chunks
 }
 
-/// Whether the photo was taken with the front camera or has exactly one large face.
+/// Whether the photo counts as a selfie.
+///
+/// A known camera decides alone: front camera yes, any other camera no, whatever the faces show. Only if
+/// the camera is unknown does exactly one large face make a selfie.
 pub fn is_selfie(photo: &PhotoInfo, params: &SuggestParams) -> bool {
-    photo.front_camera == Some(true)
-        || photo.faces.is_some_and(|f| {
+    photo.front_camera.unwrap_or_else(|| {
+        photo.faces.is_some_and(|f| {
             f.count == 1 && f.largest_area > params.selfie_face_area && f.largest_area <= 1.0
         })
+    })
 }
 
 /// Whether the photo has at least the configured number of detected faces.
@@ -476,6 +480,44 @@ mod tests {
         assert!(titles(&at_limit, Criterion::Selfies).is_empty());
         let two = photos_with(4, 11, |b| b.faces(2, 0.13));
         assert!(titles(&two, Criterion::Selfies).is_empty());
+    }
+
+    #[test]
+    fn front_camera_makes_a_selfie_whatever_the_faces_show() {
+        let params = SuggestParams::default();
+        for builder in [
+            PhotoBuilder::new(1),
+            PhotoBuilder::new(1).faces(0, 0.0),
+            PhotoBuilder::new(1).faces(1, 0.05),
+            PhotoBuilder::new(1).faces(3, 0.05),
+        ] {
+            assert!(is_selfie(&builder.front_camera(true).build(), &params));
+        }
+    }
+
+    #[test]
+    fn another_camera_is_no_selfie_even_with_one_large_face() {
+        let params = SuggestParams::default();
+        let photo = PhotoBuilder::new(1)
+            .front_camera(false)
+            .faces(1, 0.5)
+            .build();
+        assert!(!is_selfie(&photo, &params));
+        let photos = photos_with(6, 11, |b| b.front_camera(false).faces(1, 0.5));
+        assert!(titles(&photos, Criterion::Selfies).is_empty());
+    }
+
+    #[test]
+    fn unknown_camera_falls_back_to_one_large_face() {
+        let params = SuggestParams::default();
+        let selfie =
+            |count, area| is_selfie(&PhotoBuilder::new(1).faces(count, area).build(), &params);
+        assert!(selfie(1, 0.13));
+        assert!(selfie(1, 1.0));
+        for (count, area) in [(0, 0.0), (1, 0.12), (2, 0.5), (1, 1.1), (1, f32::NAN)] {
+            assert!(!selfie(count, area), "{count} {area}");
+        }
+        assert!(!is_selfie(&PhotoBuilder::new(1).build(), &params));
     }
 
     #[test]

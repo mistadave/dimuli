@@ -7,10 +7,12 @@
 /// How many bytes from the start of an image file [`front_camera`] needs at most.
 pub const EXIF_HEAD_BYTES: usize = 128 * 1024;
 
-/// Whether the lens name in `head` names a front camera.
+/// Whether the lens name in `head` names the front camera or the back camera.
 ///
 /// `head` is the start of a JPEG, PNG or HEIC file (at most [`EXIF_HEAD_BYTES`] are needed) or an EXIF
-/// block on its own. `None` means unknown: no EXIF, no lens name, or damaged or cut off data.
+/// block on its own. A name with "front" or "selfie" gives `Some(true)`, else one with "back" or "rear"
+/// gives `Some(false)`, ignoring ASCII case. `None` means unknown: any other name (it does not say which
+/// way the camera points), no EXIF, no lens name, or damaged or cut off data.
 pub fn front_camera(head: &[u8]) -> Option<bool> {
     let tiff = Tiff::new(locate_tiff(head)?)?;
     let first = tiff.u32(4)?;
@@ -23,7 +25,11 @@ pub fn front_camera(head: &[u8]) -> Option<bool> {
         name.windows(word.len())
             .any(|part| part.eq_ignore_ascii_case(word))
     };
-    (!name.is_empty()).then(|| contains(b"front") || contains(b"selfie"))
+    if contains(b"front") || contains(b"selfie") {
+        Some(true)
+    } else {
+        (contains(b"back") || contains(b"rear")).then_some(false)
+    }
 }
 
 /// The TIFF block that holds the EXIF data, from its byte order mark on.
@@ -304,12 +310,16 @@ mod tests {
     }
 
     #[test]
-    fn lens_name_decides_between_front_and_other_camera() {
+    fn lens_name_decides_between_front_back_and_unknown() {
         for (lens, expected) in [
             ("iPhone FRONT camera", Some(true)),
             ("SELFIE", Some(true)),
+            ("Front Camera", Some(true)),
             ("Pixel back camera 6.81mm", Some(false)),
-            ("abc", Some(false)),
+            ("BACK", Some(false)),
+            ("Rear Wide Camera", Some(false)),
+            ("abc", None),
+            ("EF50mm f/1.8 STM", None),
             ("   ", None),
             ("", None),
         ] {

@@ -63,8 +63,8 @@ pub(super) fn access_facts(bits: i32) -> AccessFacts {
     }
 }
 
-/// What `native_front_camera` returns for the first `length` bytes of a file: 0 unknown, 1 not the front
-/// camera, 2 front camera. Unknown is 0 because that is what a failed native call yields.
+/// What `native_front_camera` returns for the first `length` bytes of a file: 0 unknown, 1 back camera,
+/// 2 front camera. Unknown is 0 because that is what a failed native call yields.
 pub(super) fn front_camera_code(head: &[u8], length: i32) -> i32 {
     let head = usize::try_from(length)
         .ok()
@@ -790,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn front_camera_word_distinguishes_unknown_from_another_camera() {
+    fn front_camera_word_distinguishes_unknown_from_the_back_camera() {
         for (word, expected) in [
             (1, Some(true)),
             (0, Some(false)),
