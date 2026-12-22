@@ -143,5 +143,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 Last session: 2026-12-22T08:56:30.198Z
 Stopped at: Completed 10.2-15-PLAN.md
-Next action: Phase 10.3 (/gsd-discuss-phase 10.3): scenes from image content (mountains, beach); the rules for trips and mountains are already built (D-32). Tag v0.3.0 and push only on request of the owner.
+Next action: Phase 10.3 (/gsd-discuss-phase 10.3): scenes from image content (mountains, beach); the rules for trips and mountains are already built (D-32). Version 0.3.1 pushed to origin on 2026-12-22 on request of the owner; no tag yet.
 Resume file: None
