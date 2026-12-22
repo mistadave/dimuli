@@ -12,6 +12,10 @@ pub(super) struct PreviewView {
     pub(super) position: String,
     /// The sharp image once it is rendered, else the mini preview of the card.
     pub(super) image: Option<slint::Image>,
+    /// The neighbours, shown beside it while it is dragged.
+    pub(super) previous_image: Option<slint::Image>,
+    pub(super) next_image: Option<slint::Image>,
+    pub(super) turns: i32,
     pub(super) has_previous: bool,
     pub(super) has_next: bool,
     /// Row-major index of the card shown last in the criterion grid, -1 for none.
@@ -19,7 +23,6 @@ pub(super) struct PreviewView {
 }
 
 pub(super) fn preview_view(state: &AppState) -> PreviewView {
-    let gallery = &state.gallery;
     let mut view = PreviewView {
         focus: focus(state),
         ..PreviewView::default()
@@ -41,14 +44,30 @@ pub(super) fn preview_view(state: &AppState) -> PreviewView {
         .unwrap_or_default();
     view.count = texts::photo_count(item.photos.len());
     view.position = texts::preview_position(number, viewer.items.len());
-    view.image = state.large.image(&item.photos).cloned().or_else(|| {
-        gallery
-            .preview(&item.photos)
-            .map(|buffer| slint::Image::from_rgba8(buffer.clone()))
-    });
+    view.image = picture(state, &item.photos);
+    view.previous_image = viewer
+        .index
+        .checked_sub(1)
+        .and_then(|index| viewer.items.get(index))
+        .and_then(|item| picture(state, &item.photos));
+    view.next_image = viewer
+        .items
+        .get(number)
+        .and_then(|item| picture(state, &item.photos));
+    view.turns = viewer.turns;
     view.has_previous = viewer.index > 0;
     view.has_next = number < viewer.items.len();
     view
+}
+
+/// The sharp image if it is rendered, else the mini preview.
+fn picture(state: &AppState, ids: &[u64]) -> Option<slint::Image> {
+    state.large.image(ids).cloned().or_else(|| {
+        state
+            .gallery
+            .preview(ids)
+            .map(|buffer| slint::Image::from_rgba8(buffer.clone()))
+    })
 }
 
 fn focus(state: &AppState) -> i32 {
@@ -70,6 +89,9 @@ pub(super) fn apply(backend: &Backend<'_>, view: PreviewView) {
     backend.set_preview_position(view.position.into());
     backend.set_preview_ready(view.image.is_some());
     backend.set_preview_image(view.image.unwrap_or_default());
+    backend.set_preview_previous_image(view.previous_image.unwrap_or_default());
+    backend.set_preview_next_image(view.next_image.unwrap_or_default());
+    backend.set_preview_turns(view.turns);
     backend.set_preview_has_previous(view.has_previous);
     backend.set_preview_has_next(view.has_next);
     backend.set_criterion_focus(view.focus);
@@ -121,6 +143,7 @@ mod tests {
             origin: crate::state::PreviewOrigin::Criterion(Criterion::Event),
             items,
             index,
+            turns: 0,
         });
         state.screen = Screen::Preview;
         state
@@ -151,6 +174,23 @@ mod tests {
         let sharp = slint::Image::from_rgb8(SharedPixelBuffer::new(8, 8));
         state.large.done.push((vec![1, 2], sharp.clone()));
         assert_eq!(preview_view(&state).image, Some(sharp));
+    }
+
+    #[test]
+    fn the_neighbours_are_there_to_drag_in() {
+        let mut state = viewing(0);
+        state
+            .gallery
+            .previews
+            .insert(vec![3, 4, 5], SharedPixelBuffer::new(4, 4));
+        let view = preview_view(&state);
+        assert!(view.previous_image.is_none());
+        assert_eq!(view.next_image.map(|image| image.size().width), Some(4));
+        state.preview_step(1);
+        let view = preview_view(&state);
+        assert_eq!(view.turns, 1);
+        assert!(view.next_image.is_none() && view.previous_image.is_none());
+        assert!(view.image.is_some());
     }
 
     #[test]

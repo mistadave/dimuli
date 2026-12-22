@@ -99,6 +99,11 @@ export global Backend {
     in property <image> preview-image;
     // Some rendering of the shown suggestion exists (small or sharp).
     in property <bool> preview-ready;
+    // The neighbours of the shown one, dragged in beside it; empty while not rendered.
+    in property <image> preview-previous-image;
+    in property <image> preview-next-image;
+    // Counts the paged steps (+1 next, -1 previous); a change starts the slide.
+    in property <int> preview-turns;
     in property <bool> preview-has-previous;
     in property <bool> preview-has-next;
     // Index of the card shown last in the criterion grid (-1: none) and the grid's scroll offset.
@@ -205,8 +210,9 @@ export global Backend {
     callback edit-preview();
     // -1 previous, 1 next.
     callback preview-step(int);
-    // Movement of a finger over the collage from press to release.
-    callback preview-swiped(length, length);
+    // A finger on the collage: the press, then the movement and the picture's width at the release.
+    callback preview-pressed();
+    callback preview-released(length, length, length);
     callback more-suggestions();
     callback explain-continue();
     callback explain-dismiss();

@@ -4,24 +4,108 @@ import { Backend } from "backend.slint";
 import { AppButton } from "app-button.slint";
 import { BackBar } from "back-bar.slint";
 
-// The collage as large as the space allows. A finger moving across it pages (Rust decides).
+// The collage as large as the space allows. It follows a horizontal finger, with the neighbours beside it;
+// whether the release pages is decided in Rust. Every page turn, also by the arrows, slides.
 component PreviewPicture inherits Rectangle {
+    // From one picture to the next.
+    private property <length> span: self.width + Theme.spacing-m;
+    private property <length> offset;
+    private property <length> grabbed-at;
+    private property <bool> following;
+    private property <bool> animating;
+    private property <int> turns: Backend.preview-turns;
+    private property <int> seen-turns;
+
+    animate offset {
+        duration: root.animating ? Theme.slide-duration : 0ms;
+        easing: ease-out;
+    }
+
+    init => {
+        self.seen-turns = Backend.preview-turns;
+    }
+
+    // After a page turn the pictures have moved one slot: keep them where they are, then slide into place.
+    function settle() {
+        if (Backend.preview-turns != self.seen-turns) {
+            self.animating = false;
+            self.offset += (Backend.preview-turns - self.seen-turns) * self.span;
+            self.seen-turns = Backend.preview-turns;
+        }
+        self.animating = true;
+        self.offset = 0px;
+    }
+
+    changed turns => {
+        if (self.turns != self.seen-turns) {
+            self.settle();
+        }
+    }
+
+    clip: true;
+
+    if Backend.preview-has-previous: Image {
+        x: root.offset - root.span;
+        width: parent.width;
+        height: parent.height;
+        source: Backend.preview-previous-image;
+        image-fit: contain;
+    }
     if Backend.preview-ready: Image {
+        x: root.offset;
         width: parent.width;
         height: parent.height;
         source: Backend.preview-image;
         image-fit: contain;
     }
+    if Backend.preview-has-next: Image {
+        x: root.offset + root.span;
+        width: parent.width;
+        height: parent.height;
+        source: Backend.preview-next-image;
+        image-fit: contain;
+    }
     if !Backend.preview-ready: Text {
+        x: root.offset;
+        width: parent.width;
+        height: parent.height;
         text: Texts.preview-loading;
+        horizontal-alignment: center;
+        vertical-alignment: center;
         font-size: Theme.font-m;
         color: Theme.on-surface-muted;
     }
     area := TouchArea {
-        // A cancelled press (the system took the gesture) reports no release, so it never pages.
+        moved => {
+            if (!self.pressed) {
+                return;
+            }
+            if (!root.following && abs((self.mouse-x - self.pressed-x) / 1px) > Theme.drag-slop / 1px
+                && abs((self.mouse-x - self.pressed-x) / 1px) > abs((self.mouse-y - self.pressed-y) / 1px)) {
+                root.following = true;
+            }
+            if (root.following) {
+                root.offset = root.grabbed-at + (self.mouse-x - self.pressed-x)
+                    * ((self.mouse-x > self.pressed-x && !Backend.preview-has-previous)
+                        || (self.mouse-x < self.pressed-x && !Backend.preview-has-next) ? Theme.edge-resistance : 1);
+            }
+        }
         pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                // Holds a running slide where it is.
+                root.animating = false;
+                root.offset = root.offset;
+                root.grabbed-at = root.offset;
+                root.following = false;
+                Backend.preview-pressed();
+            }
             if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
-                Backend.preview-swiped(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                Backend.preview-released(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y, self.width);
+                root.settle();
+            }
+            // The system took the gesture (back swipe): nothing pages.
+            if (event.kind == PointerEventKind.cancel) {
+                root.settle();
             }
         }
     }

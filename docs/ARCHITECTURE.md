@@ -261,7 +261,8 @@ bewusst hingenommen, D-07): dort funktionieren Pinch-Zoom und das Ablegen beim T
    - **Erklärbildschirm (`Screen::Explain`):** für Fotozugriff (normal, mit Begründung, dauerhaft abgelehnt) und für Ortsdaten; Zurück = „Nicht jetzt“.
    - **Katalog (`Screen::Catalog`)** mit allen Kriterien, leere ausgegraut mit Grund, und **Kriterien-Raster (`Screen::CatalogCriterion`)**, neueste zuerst.
    - **Große Vorschau (`Screen::Preview`, D-30):** Antippen einer Karte (Start oder Kriterien-Raster) zeigt den Vorschlag so groß wie möglich, mit Titel, Anzahl,
-     „2 von 7“ und „Als Collage bearbeiten“; im Querformat stehen die Angaben daneben. Blättern per seitlichem Wischen (Schwelle in Rust), Pfeilknöpfen oder
+     „2 von 7“ und „Als Collage bearbeiten“; im Querformat stehen die Angaben daneben. Blättern per seitlichem Wischen (das Bild folgt dem Finger, die Nachbarn daneben,
+     an den Enden gedämpft; ob weit (35 % der Breite) oder schnell genug, entscheidet Rust beim Loslassen, das Gleiten ist reine Darstellung), Pfeilknöpfen oder
      Pfeiltasten, ohne Umlauf. Die Liste wird beim Öffnen kopiert, ein laufender Scan ordnet sie nicht um; Vorschläge mit verschwundenen Fotos fallen heraus,
      betrifft es den gezeigten (oder sind Vorschläge aus bzw. der Zugriff weg), geht es zurück zur Liste. „Als Collage bearbeiten“ nutzt `OpenPhotos`; die Rückfrage
      zum Verwerfen kommt erst hier, und die aus demselben Vorschlag erstellte, unveränderte Auswahl wird ohne Rückfrage fortgesetzt. Zurück: Editor → Vorschau →

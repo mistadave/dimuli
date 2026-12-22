@@ -12,6 +12,7 @@ use collage_core::{
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use crate::analysis_cache::{AnalysisEntry, LocationEntry};
 use crate::analysis_store::StoreEvent;
@@ -330,6 +331,8 @@ pub(crate) struct AppState {
     collage_source: Option<Vec<u64>>,
     /// The suggestion shown last, so its list can keep it in view.
     pub(crate) last_viewed: Option<Vec<u64>>,
+    /// When the finger touched the preview picture.
+    swipe_started: Option<Instant>,
     /// The "also save to the gallery?" dialog of the share button is open.
     pub(crate) confirm_share: bool,
     /// The JPEG waiting for the gallery save of a "save and share" to answer; shared afterwards, then dropped.
@@ -396,6 +399,7 @@ impl AppState {
             opening: None,
             collage_source: None,
             last_viewed: None,
+            swipe_started: None,
             confirm_share: false,
             pending_share: None,
             export_stamp: None,

@@ -107,6 +107,12 @@ export global Theme {
     // Progress bar below the scan status line.
     out property <length> scan-bar-height: 4px;
 
+    // Paging in the large preview: slide time, finger movement before the picture follows, and how much of
+    // the movement it follows past the first or last suggestion.
+    out property <duration> slide-duration: 220ms;
+    out property <length> drag-slop: 8px;
+    out property <float> edge-resistance: 0.25;
+
     // Timing
     out property <duration> long-press: 500ms;
     out property <duration> pulse: 800ms;

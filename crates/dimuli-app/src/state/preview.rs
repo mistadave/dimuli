@@ -1,6 +1,8 @@
 //! The large preview of a gallery suggestion (D-30): the paged list, the way into the editor and back, and
 //! the planning of its sharp images.
 
+use std::time::Instant;
+
 use collage_core::suggest::{Criterion, SuggestionTitle};
 
 use super::{AppState, Busy, Screen};
@@ -9,8 +11,11 @@ use crate::large_preview::{LargeCommand, LargeJob, LargeLoad, LargeResult, sourc
 use crate::platform::LargePixels;
 use crate::view;
 
-/// Shortest horizontal movement in pixels that pages to another suggestion.
-const SWIPE_MIN_PX: f32 = 48.0;
+/// A slow drag pages once it has moved this share of the picture's width.
+const SWIPE_SHARE: f32 = 0.35;
+/// A quick flick pages from this movement in pixels on, if it is at least this fast (pixels per millisecond).
+const FLICK_MIN_PX: f32 = 24.0;
+const FLICK_SPEED: f32 = 0.4;
 
 /// The list the preview was opened from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +37,8 @@ pub(crate) struct Viewer {
     pub(crate) origin: PreviewOrigin,
     pub(crate) items: Vec<PreviewItem>,
     pub(crate) index: usize,
+    /// Counts the paged steps (+1 next, -1 previous), so the UI can tell paging from other index changes.
+    pub(crate) turns: i32,
 }
 
 impl Viewer {
@@ -103,6 +110,7 @@ impl AppState {
             origin,
             items,
             index,
+            turns: 0,
         });
         self.screen = Screen::Preview;
         self.message = None;
@@ -144,16 +152,32 @@ impl AppState {
             viewer.index.saturating_add(step).min(last)
         };
         if index != viewer.index {
+            viewer.turns = viewer
+                .turns
+                .wrapping_add(if index > viewer.index { 1 } else { -1 });
             viewer.index = index;
             self.message = None;
         }
     }
 
-    /// A finger moved by `(dx, dy)` pixels over the collage: a clearly horizontal movement pages (to the left
-    /// shows the next one), everything else is ignored.
-    pub(crate) fn preview_swiped(&mut self, dx: f32, dy: f32) {
-        if dx.is_finite() && dy.is_finite() && dx.abs() >= SWIPE_MIN_PX && dx.abs() > 1.5 * dy.abs()
-        {
+    /// A finger touched the collage.
+    pub(crate) fn preview_pressed(&mut self, now: Instant) {
+        self.swipe_started = Some(now);
+    }
+
+    /// The finger left after moving by `(dx, dy)` pixels over a picture `width` pixels wide. A clearly
+    /// horizontal movement that is far or quick enough pages (to the left shows the next one).
+    pub(crate) fn preview_released(&mut self, dx: f32, dy: f32, width: f32, now: Instant) {
+        let Some(started) = self.swipe_started.take() else {
+            return;
+        };
+        if !(dx.is_finite() && dy.is_finite() && width.is_finite()) || dx.abs() <= 1.5 * dy.abs() {
+            return;
+        }
+        let milliseconds = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
+        let far = width > 0.0 && dx.abs() >= SWIPE_SHARE * width;
+        let quick = dx.abs() >= FLICK_MIN_PX && dx.abs() >= FLICK_SPEED * milliseconds;
+        if far || quick {
             self.preview_step(if dx < 0.0 { 1 } else { -1 });
         }
     }

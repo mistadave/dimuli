@@ -268,8 +268,13 @@ impl Controller {
             .update_gallery(AppState::edit_preview));
         on!(on_preview_step, |c, delta| c
             .update(|s| s.preview_step(delta)));
-        on!(on_preview_swiped, |c, dx, dy| c
-            .update(|s| s.preview_swiped(dx, dy)));
+        on!(on_preview_pressed, |c| c
+            .state
+            .borrow_mut()
+            .preview_pressed(Instant::now()));
+        on!(on_preview_released, |c, dx, dy, width| c.update(
+            |s| s.preview_released(dx, dy, width, Instant::now())
+        ));
         on!(on_more_suggestions, |c| {
             c.update(|s| {
                 s.open_catalog();

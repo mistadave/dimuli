@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use collage_core::suggest::{Criterion, Suggestion};
 
 use super::super::tests::{
@@ -134,24 +136,50 @@ fn paging_stops_at_both_ends() {
     assert_eq!(current(&state), [5, 6]);
 }
 
+/// A finger that moved by `(dx, dy)` within `ms` over a 400 px picture.
+fn swipe(state: &mut AppState, dx: f32, dy: f32, ms: u64) {
+    let start = Instant::now();
+    state.preview_pressed(start);
+    state.preview_released(dx, dy, 400.0, start + Duration::from_millis(ms));
+}
+
+fn turns(state: &AppState) -> i32 {
+    state.viewer.as_ref().map_or(0, |viewer| viewer.turns)
+}
+
 #[test]
-fn only_a_clearly_horizontal_swipe_pages() {
+fn only_a_far_or_quick_horizontal_swipe_pages() {
     let mut state = viewing();
-    for (dx, dy) in [
-        (0.0, 0.0),
-        (-30.0, 0.0),
-        (-60.0, 50.0),
-        (0.0, -200.0),
-        (f32::NAN, 0.0),
-        (f32::INFINITY, 0.0),
+    for (dx, dy, ms) in [
+        (0.0, 0.0, 10),
+        // A tap-sized flick, a slow short drag, a diagonal and a vertical movement.
+        (-20.0, 0.0, 10),
+        (-100.0, 0.0, 1000),
+        (-200.0, 150.0, 100),
+        (0.0, -200.0, 100),
+        (f32::NAN, 0.0, 100),
+        (f32::INFINITY, 0.0, 100),
     ] {
-        state.preview_swiped(dx, dy);
-        assert_eq!(current(&state), [3, 4], "{dx} {dy}");
+        swipe(&mut state, dx, dy, ms);
+        assert_eq!(current(&state), [3, 4], "{dx} {dy} {ms}");
     }
-    state.preview_swiped(-80.0, 10.0);
-    assert_eq!(current(&state), [5, 6]);
-    state.preview_swiped(80.0, -10.0);
+    assert_eq!(turns(&state), 0);
+    // Quick.
+    swipe(&mut state, -60.0, 10.0, 100);
+    assert_eq!((current(&state), turns(&state)), (vec![5, 6], 1));
+    // Slow but far.
+    swipe(&mut state, 150.0, -10.0, 2000);
+    assert_eq!((current(&state), turns(&state)), (vec![3, 4], 0));
+}
+
+#[test]
+fn a_release_without_a_press_or_at_an_end_pages_nothing() {
+    let mut state = viewing();
+    state.preview_released(-300.0, 0.0, 400.0, Instant::now());
     assert_eq!(current(&state), [3, 4]);
+    swipe(&mut state, -300.0, 0.0, 100);
+    swipe(&mut state, -300.0, 0.0, 100);
+    assert_eq!((current(&state), turns(&state)), (vec![5, 6], 1));
 }
 
 #[test]
