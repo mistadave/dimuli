@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
+collage-core = { path = "../../crates/collage-core" }
 tract-onnx = "=0.23.12"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 

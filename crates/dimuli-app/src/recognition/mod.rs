@@ -128,17 +128,26 @@ mod tests {
     const HEADER: &str = "role\tfile\tsha256\tbytes\tlicence\tsource_url\tsource_sha256";
     const ROW: &str = "faces\tyunet.onnx\ta\t1\tMIT\tsource\ta";
 
+    /// Reads from the app's model folder, also when the comparison program includes this module.
+    fn read_model(name: &str) -> io::Result<Vec<u8>> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let models = if root.join("models/manifest.tsv").is_file() {
+            root.join("models")
+        } else {
+            root.join("../../crates/dimuli-app/models")
+        };
+        fs::read(models.join(name))
+    }
+
+    /// The bytes of the face model named in the manifest.
+    pub(super) fn face_model_bytes() -> Vec<u8> {
+        let manifest = String::from_utf8(read_model("manifest.tsv").unwrap()).unwrap();
+        read_model(face_file(&manifest).unwrap()).unwrap()
+    }
+
     fn recognizer() -> &'static Arc<Recognizer> {
         static MODEL: OnceLock<Arc<Recognizer>> = OnceLock::new();
-        MODEL.get_or_init(|| {
-            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let models = if root.join("models/manifest.tsv").is_file() {
-                root.join("models")
-            } else {
-                root.join("../../crates/dimuli-app/models")
-            };
-            Arc::new(Recognizer::load(&|name| fs::read(models.join(name))).unwrap())
-        })
+        MODEL.get_or_init(|| Arc::new(Recognizer::load(&read_model).unwrap()))
     }
 
     #[test]

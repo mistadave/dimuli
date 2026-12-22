@@ -50,7 +50,7 @@ impl FaceModel {
     }
 
     /// The unprocessed model outputs and the size of the resized image.
-    pub fn raw_outputs(&self, image: &DynamicImage) -> TractResult<(Vec<Vec<f32>>, u32, u32)> {
+    fn raw_outputs(&self, image: &DynamicImage) -> TractResult<(Vec<Vec<f32>>, u32, u32)> {
         let (tensor, width, height) = preprocess(image, self.input)?;
         let output = self.model.run(tvec!(tensor.into()))?;
         let values = output
@@ -207,7 +207,8 @@ fn non_max_suppression(mut faces: Vec<FaceBox>, threshold: f32) -> Vec<FaceBox> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::tests::face_model_bytes, *};
+    use std::panic::panic_any;
 
     fn face(x: f32, score: f32) -> FaceBox {
         FaceBox {
@@ -216,6 +217,107 @@ mod tests {
             w: 20.0,
             h: 20.0,
             score,
+        }
+    }
+
+    /// Empty outputs for input 320: cls, obj, bbox and landmarks per stride.
+    fn outputs() -> Vec<Vec<f32>> {
+        [1, 1, 4, 10]
+            .into_iter()
+            .flat_map(|size| STRIDES.map(|stride| vec![0.0; (320 / stride).pow(2) * size]))
+            .collect()
+    }
+
+    fn set(outputs: &mut [Vec<f32>], output: usize, cell: usize, value: f32) {
+        *outputs.get_mut(output).unwrap().get_mut(cell).unwrap() = value;
+    }
+
+    #[test]
+    fn decode_finds_one_box() {
+        let mut values = outputs();
+        set(&mut values, 1, 21, 1.0);
+        set(&mut values, 4, 21, 1.0);
+        let boxes = decode(&values, 320, 0.6).unwrap();
+        assert_eq!(boxes.len(), 1);
+        let face = boxes.first().unwrap();
+        assert!((face.x - 8.0).abs() < 1e-3);
+        assert!((face.y - 8.0).abs() < 1e-3);
+        assert!((face.w - 16.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn decode_ignores_non_finite_and_short_outputs() {
+        let mut values = outputs();
+        set(&mut values, 1, 21, f32::NAN);
+        set(&mut values, 4, 21, f32::INFINITY);
+        assert!(decode(&values, 320, 0.6).unwrap().is_empty());
+        values.get_mut(1).unwrap().pop();
+        assert!(decode(&values, 320, 0.6).is_err());
+    }
+
+    #[test]
+    fn area_share_ignores_padding() {
+        let face = FaceBox {
+            x: 0.0,
+            y: 128.0,
+            w: 256.0,
+            h: 256.0,
+            score: 0.9,
+        };
+        assert!((area_share(face, 512, 256) - 0.25).abs() < 1e-3);
+    }
+
+    #[test]
+    fn yunet_matches_the_reference_values() {
+        // The pattern described in the header of the reference file.
+        let data = (0..512 * 384 * 3usize)
+            .map(|index| (index * 7919 % 256) as u8)
+            .collect();
+        let image = DynamicImage::ImageRgb8(image::RgbImage::from_raw(512, 384, data).unwrap());
+        // Relative to this file, so it also resolves when included through `#[path]`.
+        let rows: Vec<Vec<&str>> =
+            include_str!("../../../../tools/recognition-bench/reference/faces.tsv")
+                .lines()
+                .filter(|line| !line.starts_with('#') && !line.is_empty())
+                .map(|line| line.split('\t').collect())
+                .collect();
+        assert_eq!(rows.len(), 27);
+        let bytes = face_model_bytes();
+        for input in [320, 416, 512] {
+            let model = FaceModel::load(&bytes, input).unwrap();
+            let (outputs, _, _) = model.raw_outputs(&image).unwrap();
+            let size = input.to_string();
+            let mut checked = 0;
+            for row in rows
+                .iter()
+                .filter(|row| row.first() == Some(&size.as_str()))
+            {
+                let [_, stride, _, cell, expected @ ..] = row.as_slice() else {
+                    panic_any(format!("short reference row {row:?}"));
+                };
+                let level = STRIDES
+                    .iter()
+                    .position(|value| value.to_string() == *stride)
+                    .unwrap();
+                let cell: usize = cell.parse().unwrap();
+                let value =
+                    |output: usize, index: usize| *outputs.get(output).unwrap().get(index).unwrap();
+                let class = value(level, cell);
+                let object = value(level + 3, cell);
+                let score = (class.clamp(0.0, 1.0) * object.clamp(0.0, 1.0)).sqrt();
+                let mut actual = vec![score, class, object];
+                actual.extend((0..4).map(|side| value(level + 6, cell * 4 + side)));
+                assert_eq!(actual.len(), expected.len());
+                for (actual, expected) in actual.iter().zip(expected) {
+                    let expected: f32 = expected.parse().unwrap();
+                    assert!(
+                        (actual - expected).abs() <= 0.01,
+                        "input {input} stride {stride} cell {cell}: {actual} instead of {expected}"
+                    );
+                }
+                checked += 1;
+            }
+            assert_eq!(checked, 9, "rows for input {input}");
         }
     }
 

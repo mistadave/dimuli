@@ -9,7 +9,8 @@ use std::{
 use image::{DynamicImage, Rgb, RgbImage};
 
 use crate::{
-    faces::FaceModel,
+    faces,
+    recognition::faces::FaceModel,
     scenes::{PREFILTER_THRESHOLD, SceneModel, SceneVariant},
 };
 
@@ -46,7 +47,7 @@ impl Pipeline {
             Some((variant, _)) => (Some(SceneModel::load(models, variant)?), None),
         };
         Ok(Self {
-            faces: FaceModel::load(models, input)?,
+            faces: faces::load(models, input)?,
             every,
             candidates,
         })

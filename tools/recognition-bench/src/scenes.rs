@@ -305,7 +305,6 @@ mod tests {
     use image::{Rgb, RgbImage};
 
     use super::*;
-    use crate::faces::FaceModel;
 
     const TOLERANCE: f32 = 0.01;
 
@@ -408,54 +407,16 @@ mod tests {
             .fold(0.0, f32::max)
     }
 
-    fn check_faces(models: &Path, image: &DynamicImage) -> f32 {
-        let table = rows(include_str!("../reference/faces.tsv"));
-        assert_eq!(table.len(), 27, "faces.tsv: row count");
-        let mut largest = 0.0f32;
-        for input in [320, 416, 512] {
-            let model = FaceModel::load(models, input).unwrap();
-            let (outputs, _, _) = model.raw_outputs(image).unwrap();
-            let mut checked = 0;
-            for row in table.iter().filter(|row| row[0] == input.to_string()) {
-                let level = ["8", "16", "32"]
-                    .iter()
-                    .position(|stride| *stride == row[1])
-                    .unwrap();
-                let cell: usize = row[3].parse().unwrap();
-                let class = outputs[level][cell];
-                let object = outputs[level + 3][cell];
-                let score = (class.clamp(0.0, 1.0) * object.clamp(0.0, 1.0)).sqrt();
-                let mut actual = vec![score, class, object];
-                actual.extend_from_slice(&outputs[level + 6][cell * 4..cell * 4 + 4]);
-                largest = largest.max(compare("yunet", &actual, &row[4..]));
-                checked += 1;
-            }
-            assert_eq!(checked, 9, "faces.tsv: rows for input {input}");
-        }
-        largest
-    }
-
     #[test]
     fn reference_values_match() {
         let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("models");
-        for file in [
-            "face_detection_yunet_2026may.onnx",
-            MOBILENET_FILE,
-            TINYCLIP_FILE,
-            TEXT_FILE,
-            CLASSES_FILE,
-        ] {
+        for file in [MOBILENET_FILE, TINYCLIP_FILE, TEXT_FILE, CLASSES_FILE] {
             assert!(
                 models.join(file).is_file(),
                 "model file models/{file} is missing, run scripts/build-models.sh"
             );
         }
         let image = pattern();
-        println!(
-            "yunet: largest difference {:e}",
-            check_faces(&models, &image)
-        );
-
         let table = rows(include_str!("../reference/scenes.tsv"));
         assert_eq!(table.len(), 2, "scenes.tsv: row count");
         let small = MobileNet::load(&models).unwrap();

@@ -2,6 +2,10 @@ mod dataset;
 mod exif;
 mod faces;
 mod metrics;
+// The app's own face pipeline, so that the measurements never drift from it.
+#[allow(dead_code)]
+#[path = "../../../crates/dimuli-app/src/recognition/mod.rs"]
+mod recognition;
 mod scenes;
 mod timing;
 

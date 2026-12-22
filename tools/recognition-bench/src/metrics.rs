@@ -1,8 +1,7 @@
 use std::{fmt::Write as _, path::Path};
 
 use crate::{
-    dataset, exif,
-    faces::FaceModel,
+    dataset, exif, faces,
     scenes::{PREFILTER_THRESHOLD, SceneModel, SceneVariant, cascade},
 };
 
@@ -148,7 +147,7 @@ fn collect(
 ) -> Result<Collected, Box<dyn std::error::Error>> {
     let face_models = INPUTS
         .iter()
-        .map(|&input| FaceModel::load(models, input))
+        .map(|&input| faces::load(models, input))
         .collect::<Result<Vec<_>, _>>()?;
     let small = SceneModel::load(models, SceneVariant::MobileNet)?;
     let large = SceneModel::load(models, SceneVariant::TinyClip)?;
@@ -838,7 +837,7 @@ pub(crate) fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::faces::{FaceBox, area_share};
+    use crate::recognition::faces::{FaceBox, area_share};
 
     #[test]
     fn landscape_needs_nature_and_small_faces() {
