@@ -4,6 +4,12 @@
 //! models -> Slint properties.
 
 mod analysis_cache;
+#[allow(
+    dead_code,
+    reason = "Storage remains inactive until the renewed consent flow is wired in plan 10.2-12"
+)]
+mod analysis_store;
+mod atomic_file;
 mod controller;
 #[allow(
     dead_code,

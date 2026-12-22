@@ -5,12 +5,13 @@
 //! invalid value falls back to the factory value of its key.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 use collage_core::collage::{MAX_CORNER_RADIUS, MAX_PADDING, MAX_SPACING};
 use collage_core::{AspectRatio, EXPORT_LONG_EDGE, ExportOptions, Rgba, Style};
 
+use crate::atomic_file::write_atomic;
 use crate::view::BACKGROUND_PRESETS;
 
 /// Selectable long edges of the exported image in pixels, in display order.
@@ -29,6 +30,7 @@ pub(crate) const CUSTOM_QUALITY_INDEX: usize = JPEG_QUALITY_PRESETS.len();
 /// Name of the settings file inside the platform's data directory.
 const FILE_NAME: &str = "settings.txt";
 /// Temporary name used while writing, so a crash never leaves a half-written settings file.
+#[cfg(test)]
 const TEMP_FILE_NAME: &str = "settings.txt.tmp";
 /// Only format version understood by [`AppSettings::parse`].
 const FORMAT_VERSION: u32 = 1;
@@ -54,12 +56,37 @@ impl LocationConsent {
     }
 }
 
+/// Current text of the gallery-storage consent explainers.
+pub(crate) const CONSENT_TEXT_VERSION: u32 = 1;
+
+/// Explicit in-app consent to save recognition results.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StorageConsent {
+    #[default]
+    Unasked,
+    Allowed,
+    Declined,
+}
+
+impl StorageConsent {
+    fn as_text(self) -> &'static str {
+        match self {
+            Self::Unasked => "unasked",
+            Self::Allowed => "allowed",
+            Self::Declined => "declined",
+        }
+    }
+}
+
 /// Gallery preferences and prior request marker. The OS grant itself is never stored here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GalleryConsent {
     pub(crate) suggestions: bool,
     pub(crate) location: LocationConsent,
     pub(crate) photos_asked: bool,
+    pub(crate) photos_consent_version: u32,
+    pub(crate) location_consent_version: u32,
+    pub(crate) storage: StorageConsent,
 }
 
 impl Default for GalleryConsent {
@@ -68,7 +95,25 @@ impl Default for GalleryConsent {
             suggestions: true,
             location: LocationConsent::Unasked,
             photos_asked: false,
+            photos_consent_version: 0,
+            location_consent_version: 0,
+            storage: StorageConsent::Unasked,
         }
+    }
+}
+
+// Wired together with the renewed consent flow in plan 10.2-16.
+#[allow(dead_code, reason = "Storage consent gates are wired in plan 10.2-16")]
+impl GalleryConsent {
+    pub(crate) fn storage_allowed(self) -> bool {
+        self.storage == StorageConsent::Allowed
+            && self.photos_consent_version == CONSENT_TEXT_VERSION
+    }
+
+    pub(crate) fn location_storage_allowed(self) -> bool {
+        self.storage_allowed()
+            && self.location == LocationConsent::Granted
+            && self.location_consent_version == CONSENT_TEXT_VERSION
     }
 }
 
@@ -316,7 +361,8 @@ impl AppSettings {
         format!(
             "version={FORMAT_VERSION}\naspect={}\nspacing={}\npadding={}\ncorner_radius={}\n\
              background={}\nexport_long_edge={}\njpeg_quality={}\n\
-             suggestions={}\ngallery_location={}\ngallery_asked={}\n",
+             suggestions={}\ngallery_location={}\ngallery_asked={}\n\
+             photos_consent_version={}\nlocation_consent_version={}\ngallery_storage={}\n",
             aspect_name(self.aspect),
             self.spacing,
             self.padding,
@@ -331,6 +377,9 @@ impl AppSettings {
             },
             self.gallery.location.as_text(),
             self.gallery.photos_asked,
+            self.gallery.photos_consent_version,
+            self.gallery.location_consent_version,
+            self.gallery.storage.as_text(),
         )
     }
 
@@ -411,6 +460,19 @@ impl AppSettings {
                 };
             }
             "gallery_asked" => self.gallery.photos_asked = value == "true",
+            "photos_consent_version" => {
+                self.gallery.photos_consent_version = value.parse().unwrap_or_default()
+            }
+            "location_consent_version" => {
+                self.gallery.location_consent_version = value.parse().unwrap_or_default()
+            }
+            "gallery_storage" => {
+                self.gallery.storage = match value {
+                    "allowed" => StorageConsent::Allowed,
+                    "declined" => StorageConsent::Declined,
+                    _ => StorageConsent::Unasked,
+                }
+            }
             _ => {}
         }
     }
@@ -459,35 +521,7 @@ pub(crate) fn load(dir: &Path) -> AppSettings {
 
 /// Writes the settings to `dir` atomically: temp file, flush to disk, rename over the real file.
 pub(crate) fn save(dir: &Path, settings: &AppSettings) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let temp = dir.join(TEMP_FILE_NAME);
-    let result = write_temp(&temp, settings.to_text().as_bytes())
-        .and_then(|()| fs::rename(&temp, dir.join(FILE_NAME)));
-    if result.is_ok() {
-        sync_dir(dir);
-    }
-    if result.is_err() {
-        // Best effort: a leftover temp file is overwritten by the next save anyway.
-        let _ = fs::remove_file(&temp);
-    }
-    result
-}
-
-/// Persists the rename itself by syncing the directory (Unix only). Failures are only logged: the file is
-/// already in place, and some platforms cannot open or sync a directory.
-fn sync_dir(dir: &Path) {
-    #[cfg(unix)]
-    if let Err(error) = fs::File::open(dir).and_then(|d| d.sync_all()) {
-        log::warn!("cannot sync settings directory {}: {error}", dir.display());
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
-}
-
-fn write_temp(path: &Path, data: &[u8]) -> io::Result<()> {
-    let mut file = fs::File::create(path)?;
-    file.write_all(data)?;
-    file.sync_all()
+    write_atomic(dir, FILE_NAME, settings.to_text().as_bytes())
 }
 
 #[cfg(test)]
@@ -517,12 +551,87 @@ mod tests {
     }
 
     #[test]
+    fn consent_old_settings_file_means_version_zero_and_unasked() {
+        let settings = AppSettings::parse(
+            "version=1\naspect=4:3\nspacing=0.02\npadding=0.03\ncorner_radius=0.01\nbackground=2\nexport_long_edge=4000\njpeg_quality=85\nsuggestions=off\ngallery_location=granted\ngallery_asked=true\n",
+        );
+        assert_eq!(settings.aspect, AspectRatio::Landscape4x3);
+        assert!(close(settings.spacing, 0.02));
+        assert!(close(settings.padding, 0.03));
+        assert!(close(settings.corner_radius, 0.01));
+        assert_eq!(settings.background_index(), 2);
+        assert_eq!(settings.long_edge, 4000);
+        assert_eq!(settings.jpeg_quality, 85);
+        assert!(!settings.gallery.suggestions && settings.gallery.photos_asked);
+        assert_eq!(settings.gallery.location, LocationConsent::Granted);
+        assert_eq!(settings.gallery.storage, StorageConsent::Unasked);
+        assert_eq!(settings.gallery.photos_consent_version, 0);
+        assert_eq!(settings.gallery.location_consent_version, 0);
+    }
+
+    #[test]
+    fn consent_keys_round_trip() {
+        for storage in [
+            StorageConsent::Unasked,
+            StorageConsent::Allowed,
+            StorageConsent::Declined,
+        ] {
+            for version in [0, 1, 7] {
+                let mut settings = AppSettings::default();
+                settings.gallery.storage = storage;
+                settings.gallery.photos_consent_version = version;
+                settings.gallery.location_consent_version = version;
+                assert_eq!(AppSettings::parse(&settings.to_text()), settings);
+            }
+        }
+    }
+
+    #[test]
+    fn consent_invalid_values_fall_back() {
+        for invalid in ["abc", "-1", "4294967296", "maybe"] {
+            let parsed = AppSettings::parse(&format!(
+                "version=1\nphotos_consent_version={invalid}\nlocation_consent_version={invalid}\ngallery_storage={invalid}\n"
+            ));
+            assert_eq!(parsed.gallery, GalleryConsent::default());
+        }
+    }
+
+    #[test]
+    fn consent_reset_keeps_the_storage_answer() {
+        let mut settings = custom();
+        settings.gallery.storage = StorageConsent::Declined;
+        settings.gallery.photos_consent_version = 7;
+        settings.gallery.location_consent_version = 1;
+        let gallery = settings.gallery;
+        assert!(settings.reset());
+        assert_eq!(settings.gallery, gallery);
+    }
+
+    #[test]
+    fn consent_storage_needs_the_current_text_version() {
+        let mut gallery = GalleryConsent {
+            storage: StorageConsent::Allowed,
+            location: LocationConsent::Granted,
+            ..GalleryConsent::default()
+        };
+        assert!(!gallery.storage_allowed());
+        gallery.photos_consent_version = CONSENT_TEXT_VERSION;
+        assert!(gallery.storage_allowed());
+        assert!(!gallery.location_storage_allowed());
+        gallery.location_consent_version = CONSENT_TEXT_VERSION;
+        assert!(gallery.location_storage_allowed());
+        gallery.storage = StorageConsent::Declined;
+        assert!(!gallery.storage_allowed() && !gallery.location_storage_allowed());
+    }
+
+    #[test]
     fn settings_round_trip_keeps_gallery_consent() {
         let settings = AppSettings {
             gallery: GalleryConsent {
                 suggestions: false,
                 location: LocationConsent::Granted,
                 photos_asked: true,
+                ..GalleryConsent::default()
             },
             ..AppSettings::default()
         };
@@ -547,6 +656,7 @@ mod tests {
             suggestions: false,
             location: LocationConsent::Declined,
             photos_asked: true,
+            ..GalleryConsent::default()
         };
         let mut settings = AppSettings {
             gallery,
@@ -571,12 +681,15 @@ mod tests {
     }
 
     #[test]
-    fn settings_text_has_the_three_gallery_keys() {
+    fn settings_text_has_the_six_gallery_keys() {
         let text = AppSettings::default().to_text();
         for value in [
             "suggestions=on",
             "gallery_location=unasked",
             "gallery_asked=false",
+            "photos_consent_version=0",
+            "location_consent_version=0",
+            "gallery_storage=unasked",
         ] {
             assert!(text.lines().any(|line| line == value));
         }
