@@ -19,6 +19,7 @@ mod gallery;
 mod images;
 mod licenses;
 pub mod platform;
+pub mod recognition;
 mod settings;
 mod state;
 mod texts;

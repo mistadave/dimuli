@@ -20,6 +20,7 @@ collage-core = { path = "../collage-core" }
 slint.workspace = true
 image.workspace = true
 log.workspace = true
+tract-onnx.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 env_logger.workspace = true

@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::{ImageDecoder, codecs::jpeg::JpegEncoder, metadata::Orientation};
@@ -14,6 +14,7 @@ use super::{
     AccessFacts, BatchKind, GalleryBatch, KnownPhoto, PhotoRecord, Platform, PlatformEvent,
     ScanWindow, post_event,
 };
+use crate::recognition::{RECOGNITION_VERSION, Recognizer};
 use crate::texts;
 
 /// Desktop platform. "Picking" returns the paths given on the command line
@@ -80,6 +81,7 @@ struct GalleryState {
     cache_owned: bool,
     next_id: u64,
     files: BTreeMap<u64, PathBuf>,
+    recognizer: Arc<OnceLock<Option<Recognizer>>>,
 }
 
 impl GalleryState {
@@ -214,6 +216,30 @@ fn remove_thumbnail_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+fn load_desktop_recognizer(directory: &Path) -> Option<Recognizer> {
+    let started = std::time::Instant::now();
+    match Recognizer::load(&|name| fs::read(directory.join(name))) {
+        Ok(model) => {
+            log::info!(
+                "recognition: ready version={RECOGNITION_VERSION} ms={}",
+                started.elapsed().as_millis()
+            );
+            Some(model)
+        }
+        Err(error) => {
+            log::error!("recognition: unavailable: {error}");
+            None
+        }
+    }
+}
+
+fn desktop_models_dir() -> PathBuf {
+    std::env::var_os("DIMULI_MODELS_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models"),
+        PathBuf::from,
+    )
+}
+
 fn thumbnail_record(
     id: u64,
     path: &Path,
@@ -225,6 +251,16 @@ fn thumbnail_record(
         return None;
     }
     let image = collage_core::decode_image(path).ok()?;
+    let recognizer = Arc::clone(&state_lock(state).recognizer);
+    let model = recognizer.get_or_init(|| load_desktop_recognizer(&desktop_models_dir()));
+    let faces = model.as_ref().and_then(|model| {
+        let preview = image
+            .resize(512, 512, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        model
+            .analyse(preview.as_raw(), preview.width(), preview.height())
+            .faces
+    });
     let mut bytes = Vec::new();
     let size = Some((image.width(), image.height()));
     JpegEncoder::new_with_quality(&mut bytes, 85)
@@ -253,7 +289,8 @@ fn thumbnail_record(
     Some(PhotoRecord {
         id,
         size,
-        analysed: true,
+        analysed: faces.is_some(),
+        faces,
         thumbnail: Some(thumbnail),
         ..PhotoRecord::default()
     })
@@ -295,7 +332,7 @@ fn run_scan(
         current.update_files(paths);
         current.files.clone()
     };
-    let records: Vec<_> = files
+    let mut records: Vec<_> = files
         .iter()
         .filter_map(|(id, path)| {
             (state_lock(state).generation == generation)
@@ -316,6 +353,8 @@ fn run_scan(
     let started = std::time::Instant::now();
     let mut skipped = 0;
     let mut analysed = 0;
+    let mut faces_found = 0u64;
+    records.sort_unstable_by_key(|record| std::cmp::Reverse((record.taken_utc_ms, record.id)));
     for batch in records.chunks(GALLERY_BATCH_SIZE) {
         if state_lock(state).generation != generation {
             break;
@@ -333,7 +372,12 @@ fn run_scan(
                 thumbnail_record(record.id, path, thumbs, state, generation)
             })
             .collect();
-        analysed += photos.len();
+        analysed += photos.iter().filter(|photo| photo.analysed).count();
+        faces_found += photos
+            .iter()
+            .filter_map(|photo| photo.faces)
+            .map(|faces| u64::from(faces.count))
+            .sum::<u64>();
         if !photos.is_empty() {
             post(PlatformEvent::GalleryBatch(GalleryBatch {
                 kind: BatchKind::Extra,
@@ -342,7 +386,7 @@ fn run_scan(
         }
     }
     log::info!(
-        "scan: stage2 analysed={analysed} known={skipped} ms={}",
+        "scan: stage2 analysed={analysed} known={skipped} faces_found={faces_found} ms={}",
         started.elapsed().as_millis()
     );
     let complete = state_lock(state).generation == generation;
@@ -628,6 +672,13 @@ const MAX_NAME_ATTEMPTS: u32 = 1000;
 mod tests {
     use super::*;
 
+    fn state_without_recognition() -> Mutex<GalleryState> {
+        Mutex::new(GalleryState {
+            recognizer: Arc::new(OnceLock::from(None)),
+            ..GalleryState::default()
+        })
+    }
+
     fn paths(count: usize) -> Vec<PathBuf> {
         (0..count)
             .map(|i| PathBuf::from(format!("{i}.jpg")))
@@ -692,7 +743,7 @@ mod tests {
                 .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1000))?;
         }
         let cache = root.join("cache");
-        let state = Mutex::new(GalleryState::default());
+        let state = state_without_recognition();
         let mut events = Vec::new();
         run_scan(
             &root,
@@ -730,6 +781,74 @@ mod tests {
     }
 
     #[test]
+    fn desktop_scan_without_models_keeps_faces_unknown() -> io::Result<()> {
+        let root = temp_dir("gallery-no-models");
+        image::RgbImage::new(48, 32)
+            .save(root.join("a.png"))
+            .map_err(io::Error::other)?;
+        let state = Mutex::new(GalleryState {
+            recognizer: Arc::new(OnceLock::from(load_desktop_recognizer(
+                &root.join("missing"),
+            ))),
+            ..GalleryState::default()
+        });
+        let mut events = Vec::new();
+        run_scan(
+            &root,
+            &root.join("cache"),
+            &state,
+            0,
+            1,
+            &mut |event| events.push(event),
+            &[],
+        )?;
+        assert!(events.iter().any(|event| matches!(
+            event,
+            PlatformEvent::GalleryBatch(batch)
+                if batch.kind == BatchKind::Extra && batch.photos.len() == 1
+                    && batch.photos.iter().all(|photo| photo.faces.is_none() && !photo.analysed)
+        )));
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn desktop_extra_batches_start_with_the_newest_photo() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = temp_dir("gallery-newest");
+        for (name, time) in [("a.png", 1), ("b.png", 3), ("c.png", 2)] {
+            let path = root.join(name);
+            image::RgbImage::new(48, 32).save(&path)?;
+            fs::File::open(path)?
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(time))?;
+        }
+        let state = state_without_recognition();
+        let mut events = Vec::new();
+        run_scan(
+            &root,
+            &root.join("cache"),
+            &state,
+            0,
+            1,
+            &mut |event| events.push(event),
+            &[],
+        )?;
+        let extras: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                PlatformEvent::GalleryBatch(batch) if batch.kind == BatchKind::Extra => {
+                    Some(&batch.photos)
+                }
+                _ => None,
+            })
+            .flatten()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(extras, [2, 3, 1]);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn desktop_rescan_skips_known_photos() -> Result<(), Box<dyn std::error::Error>> {
         let root = temp_dir("gallery-rescan");
         let gallery = root.join("gallery");
@@ -739,7 +858,7 @@ mod tests {
         image::RgbImage::new(48, 32).save(&first)?;
         image::RgbImage::new(48, 32).save(&second)?;
         let cache = root.join("cache");
-        let state = Mutex::new(GalleryState::default());
+        let state = state_without_recognition();
         let mut events = Vec::new();
         run_scan(
             &gallery,
@@ -792,7 +911,7 @@ mod tests {
         let root = temp_dir("gallery-cancel");
         image::RgbImage::new(48, 32).save(root.join("a.png"))?;
         let cache = root.join("cache");
-        let state = Mutex::new(GalleryState::default());
+        let state = state_without_recognition();
         let mut events = Vec::new();
         run_scan(
             &root,
@@ -862,7 +981,7 @@ mod tests {
         let source = root.join("original.png");
         image::RgbImage::new(320, 480).save(&source)?;
         let cache = root.join("thumbs");
-        let state = Mutex::new(GalleryState::default());
+        let state = state_without_recognition();
         let record = thumbnail_record(3, &source, &cache, &state, 0).ok_or("missing thumbnail")?;
         assert_eq!(record.thumbnail, Some(cache.join("t-3.jpg")));
         assert_eq!(fs::read_dir(&cache)?.count(), 1);
