@@ -355,7 +355,8 @@ pub struct SuggestParams {
     pub min_select: usize,
     /// Largest number of photos a suggestion may select.
     pub max_select: usize,
-    /// Overlap above which two suggestions are duplicates.
+    /// Overlap above which two suggestions are duplicates. Selfies, group photos and landscapes are
+    /// only compared within their criterion, except for the start screen.
     pub dedupe_jaccard: f32,
     /// Age in days at which the recency score is halved.
     pub recency_half_life_days: f32,

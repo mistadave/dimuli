@@ -202,11 +202,11 @@ und Feinschliff sie ändern können.
 | K11 | **Abendstimmung** | Sonnenhöhe zwischen −4° und +6° (goldene/blaue Stunde), über alle Zeiten gesammelt, ≥ 4 Bilder | GPS + Zeit | „Abendstimmung“ |
 | K12 | **Favoriten** | `IS_FAVORITE`, die neuesten zuerst, ≥ 4 Bilder | MediaStore | „Deine Favoriten“ |
 | K13 | **Album/Ordner** | Je Bucket außer Kamera/DCIM und Screenshots, die neuesten Bilder, ≥ 4 Bilder | MediaStore | „WhatsApp Images“ (Bucket-Name) |
-| K14 | **Selfies** | Frontkamera laut `LensModel` **oder** genau 1 Gesicht mit > 12 % der Bildfläche; ≥ 4 Selfies insgesamt. Die Selfies werden nach Zeit sortiert, vom ältesten Bild an in aufeinanderfolgende, überschneidungsfreie Gruppen zu 3–9 Bildern geteilt (Grösse stabil variiert wie bei der Auswahl); ein Rest unter 3 wird durch eine kleinere vorletzte Gruppe aufgefangen. Jede Gruppe wird ganz gezeigt (keine Kürzung, keine Ausrichtungsvorgabe); mehrere Vorschläge je Kriterium, auf dem Start nur einer | EXIF / Gesichter | „Selfies · Juli 2026“, „Selfies · Mai–Juli 2026“, „Selfies · Dezember 2025 – Januar 2026“ |
+| K14 | **Selfies** | Frontkamera laut `LensModel` **oder** genau 1 Gesicht mit > 12 % der Bildfläche; ≥ 4 Selfies insgesamt. Die Selfies werden nach Zeit sortiert, vom ältesten Bild an in aufeinanderfolgende, überschneidungsfreie Gruppen zu 3–9 Bildern geteilt (Grösse stabil variiert wie bei der Auswahl); ein Rest unter 3 wird durch eine kleinere vorletzte Gruppe aufgefangen. Jede Gruppe wird ganz gezeigt (keine Kürzung, keine Ausrichtungsvorgabe); mehrere Vorschläge je Kriterium, auf dem Start nur einer; Doppelte nur innerhalb von K14 (siehe unten) | EXIF / Gesichter | „Selfies · Juli 2026“, „Selfies · Mai–Juli 2026“, „Selfies · Dezember 2025 – Januar 2026“ |
 | K15 | **Farbthema / Schwarzweiss** | `color_stats` auf dem Vorschaubild. Schwarzweiss bei mittlerer Sättigung < 0,05. Farbthema, wenn ein Farbton-Bereich (12 Bereiche, HSV) > 40 % der gesättigten Pixel hat (Sättigung > 0,25) **und** er mindestens 30 % des ganzen Bildes abdeckt (Anteil an den gesättigten Pixeln × Anteil gesättigter Pixel; sonst zählt eine weisse Zeichnung mit blauen Strichen als „blau“). Gruppe je Bereich, ≥ 6 Bilder | Vorschaubild | „Blautöne“, „Schwarzweiss“ |
 | K16 | **Gleiche Ausrichtung** | (a) Regel bei der Auswahl: Innerhalb jeder Gruppe wird eine einheitliche Ausrichtung bevorzugt. (b) Eigener Vorschlag: Hat eine K1/K2-Gruppe mit ≥ 8 Bildern ≥ 4 Hoch- bzw. Querformate, gibt es eine Variante nur damit (Seitenverhältnis-Toleranz ±10 % für quadratisch) | Größe | „Hochformat · 12. Juli“ |
-| K17 | **Gruppenfotos** | Mindestens 3 erkannte Gesichter, je mindestens 4 Bilder pro Monat. Gruppen-Selfies zählen auch für K14 | Gesichter | „Gruppenfotos · Juli 2026“ |
-| K18 | **Landschaften** | Naturwert ab 0,60, bekannte Gesichtsdaten mit 0 Gesichtern oder größter Gesichtsfläche von höchstens 2 % des Bildes. Auch Hochformat und kleine Personen. Je mindestens 4 Bilder pro Monat. Startwerte, Kalibrierung mit Besitzerfotos in Phase 10.2 | Motiv- und Gesichtsdaten | „Landschaften · Juli 2026“ |
+| K17 | **Gruppenfotos** | Mindestens 3 erkannte Gesichter, je mindestens 4 Bilder pro Monat. Gruppen-Selfies zählen auch für K14. Doppelte nur innerhalb von K17 | Gesichter | „Gruppenfotos · Juli 2026“ |
+| K18 | **Landschaften** | Naturwert ab 0,60, bekannte Gesichtsdaten mit 0 Gesichtern oder größter Gesichtsfläche von höchstens 2 % des Bildes. Auch Hochformat und kleine Personen. Je mindestens 4 Bilder pro Monat. Startwerte, Kalibrierung mit Besitzerfotos in Phase 10.2. Doppelte nur innerhalb von K18 | Motiv- und Gesichtsdaten | „Landschaften · Juli 2026“ |
 
 **„Zuhause“** ist der K3-Ort mit den meisten verschiedenen Tagen im Analysefenster, wenn er an ≥ 20 % der Tage mit
 Bildern vorkommt. Ohne GPS-Daten gibt es kein Zuhause, und K5 entfällt.
@@ -225,10 +225,14 @@ Bildern vorkommt. Ohne GPS-Daten gibt es kein Zuhause, und K5 entfällt.
   füllt (mindestens 4 Bilder). „Bilder hinzufügen“ im Editor bleibt für mehr.
 - **Doppelte entfernen:** Überschneiden sich die Bilder zweier Vorschläge zu > 60 % (Jaccard, verglichen wird die
   volle Auswahl von 9 Bildern, nicht die gekürzte Anzahl), bleibt der mit dem
-  höheren Score.
+  höheren Score. **Ausnahme** (Besitzer, 22.12.2026): Selfies (K14), Gruppenfotos (K17) und Landschaften (K18)
+  werden nur gegen Vorschläge desselben Kriteriums geprüft und verdrängen auch keine Vorschläge anderer Kriterien;
+  so bleiben kleine Gruppen neben Tages- oder Ereignisvorschlägen mit denselben Fotos erhalten.
 - **Score:** Aktualität (exponentieller Abfall, Halbwertszeit 30 Tage), Bonus für „heute“ (K4, Feiertag gerade
   vorbei), Favoritenanteil, Gruppengröße (gedeckelt). Auf dem Start erscheinen die **2–3 besten**, aus höchstens
-  einem Vorschlag je Kriterium. Ohne gute Vorschläge (Score unter der Schwelle) erscheinen weniger oder keine.
+  einem Vorschlag je Kriterium. Keine zwei Karten zeigen weitgehend dieselben Fotos (> 60 % Jaccard der gezeigten
+  Bilder; ist K14, K17 oder K18 beteiligt, > 60 % der Bilder der kleineren Karte); der nächste passende Vorschlag
+  rückt nach. Ohne gute Vorschläge (Score unter der Schwelle) erscheinen weniger oder keine.
 
 ## Mini-Vorschau
 

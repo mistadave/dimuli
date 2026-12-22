@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{Date, Group, PhotoInfo, SuggestParams, Suggestion};
+use super::{Criterion, Date, Group, PhotoInfo, SuggestParams, Suggestion};
 
 pub(crate) fn collapse_bursts<'a>(photos: &[&'a PhotoInfo], gap_ms: i64) -> Vec<&'a PhotoInfo> {
     photos
@@ -238,15 +238,29 @@ pub(crate) fn jaccard(a: &[u64], b: &[u64]) -> f32 {
     intersection as f32 / union.max(1) as f32
 }
 
+/// Criteria that pick photos by what they show. Their small groups would otherwise vanish behind
+/// the day or event suggestion that happens to contain the same photos.
+fn is_content(criterion: Criterion) -> bool {
+    matches!(
+        criterion,
+        Criterion::Selfies | Criterion::GroupPhotos | Criterion::Landscapes
+    )
+}
+
 /// Drops lower-ranked suggestions whose full-size selection overlaps a kept one by more than
-/// `max_overlap`. Compares the full selections, not the varied-size `photos`.
+/// `max_overlap`. Compares the full selections, not the varied-size `photos`. A suggestion of a
+/// content criterion only competes with its own criterion.
 pub(crate) fn dedupe(sorted: Vec<Finished>, max_overlap: f32) -> Vec<Suggestion> {
     let mut kept: Vec<Finished> = Vec::with_capacity(sorted.len());
     for item in sorted {
+        let criterion = item.suggestion.criterion;
         if kept.iter().all(|prior| {
-            !jaccard(&item.full, &prior.full)
-                .total_cmp(&max_overlap)
-                .is_gt()
+            let other = prior.suggestion.criterion;
+            let comparable = criterion == other || !(is_content(criterion) || is_content(other));
+            !comparable
+                || !jaccard(&item.full, &prior.full)
+                    .total_cmp(&max_overlap)
+                    .is_gt()
         }) {
             kept.push(item);
         }
@@ -254,21 +268,47 @@ pub(crate) fn dedupe(sorted: Vec<Finished>, max_overlap: f32) -> Vec<Suggestion>
     kept.into_iter().map(|item| item.suggestion).collect()
 }
 
-/// Returns indices of the highest-ranked start-screen suggestions, at most one per criterion.
+/// Whether two start cards would show largely the same photos.
+///
+/// [`dedupe`] leaves content criteria overlapping others, and the shown sizes vary, so a small card
+/// can lie entirely inside a large one at a low jaccard index. Such pairs are therefore measured
+/// against the smaller card.
+fn crowds(a: &Suggestion, b: &Suggestion, params: &SuggestParams) -> bool {
+    let mut overlap = jaccard(&a.photos, &b.photos);
+    if is_content(a.criterion) || is_content(b.criterion) {
+        let shared = a.photos.iter().filter(|id| b.photos.contains(id)).count();
+        let smaller = a.photos.len().min(b.photos.len()).max(1);
+        overlap = shared as f32 / smaller as f32;
+    }
+    overlap.total_cmp(&params.dedupe_jaccard).is_gt()
+}
+
+/// Returns indices of the highest-ranked start-screen suggestions, at most one per criterion and
+/// none showing largely the photos of a better one.
 /// Pass the best-first list from [`super::suggest`].
 pub fn pick_for_start(suggestions: &[Suggestion], params: &SuggestParams) -> Vec<usize> {
-    let mut criteria = BTreeSet::new();
-    suggestions
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            item.score.is_finite()
-                && !item.score.total_cmp(&params.start_min_score).is_lt()
-                && criteria.insert(item.criterion)
-        })
-        .take(params.start_count.min(3))
-        .map(|(index, _)| index)
-        .collect()
+    let limit = params.start_count.min(3);
+    let mut picks: Vec<(usize, &Suggestion)> = Vec::with_capacity(limit);
+    for (index, item) in suggestions.iter().enumerate() {
+        if picks.len() >= limit {
+            break;
+        }
+        if fits_start(item, picks.iter().map(|(_, card)| *card), params) {
+            picks.push((index, item));
+        }
+    }
+    picks.into_iter().map(|(index, _)| index).collect()
+}
+
+/// Whether `item` is good enough for the start screen and may stand next to `cards`.
+fn fits_start<'a>(
+    item: &Suggestion,
+    mut cards: impl Iterator<Item = &'a Suggestion>,
+    params: &SuggestParams,
+) -> bool {
+    item.score.is_finite()
+        && !item.score.total_cmp(&params.start_min_score).is_lt()
+        && cards.all(|card| card.criterion != item.criterion && !crowds(card, item, params))
 }
 
 /// Keeps the shown cards in order and fills free start slots from best-first candidates without
@@ -284,15 +324,7 @@ pub fn fill_start(
         if cards.len() >= limit {
             break;
         }
-        if item.score.is_finite()
-            && !item.score.total_cmp(&params.start_min_score).is_lt()
-            && cards.iter().all(|card| {
-                card.criterion != item.criterion
-                    && !jaccard(&card.photos, &item.photos)
-                        .total_cmp(&params.dedupe_jaccard)
-                        .is_gt()
-            })
-        {
+        if fits_start(item, cards.iter(), params) {
             cards.push(item.clone());
         }
     }
@@ -660,6 +692,75 @@ mod tests {
             [best, boundary]
         );
         assert_eq!(jaccard(&[], &[]).total_cmp(&0.0), Ordering::Equal);
+    }
+
+    const CONTENT: [Criterion; 3] = [
+        Criterion::Selfies,
+        Criterion::GroupPhotos,
+        Criterion::Landscapes,
+    ];
+
+    #[test]
+    fn dedupe_never_compares_content_criteria_with_other_criteria() {
+        for content in CONTENT {
+            for (first, second) in [(Criterion::SameDay, content), (content, Criterion::Event)] {
+                let items = [candidate(first, 0..9, 1.0), candidate(second, 0..9, 0.5)];
+                assert_eq!(dedupe(finished(items.clone()), 0.6), items);
+            }
+        }
+        let group_selfie = [
+            candidate(Criterion::Selfies, 0..9, 1.0),
+            candidate(Criterion::GroupPhotos, 0..9, 0.5),
+        ];
+        assert_eq!(dedupe(finished(group_selfie.clone()), 0.6), group_selfie);
+    }
+
+    #[test]
+    fn dedupe_still_drops_duplicates_within_a_content_criterion() {
+        for content in CONTENT {
+            let best = candidate(content, 0..9, 1.0);
+            // A suggestion of another criterion in between must not reset the comparison.
+            let day = candidate(Criterion::SameDay, 0..9, 0.7);
+            let duplicate = candidate(content, 1..10, 0.5);
+            assert_eq!(
+                dedupe(finished([best.clone(), day.clone(), duplicate]), 0.6),
+                [best, day]
+            );
+        }
+    }
+
+    #[test]
+    fn pick_for_start_skips_overlapping_cards_and_moves_the_next_one_up() {
+        let suggestions = [
+            candidate(Criterion::SameDay, [1, 2, 3, 4], 1.0),
+            candidate(Criterion::Selfies, [1, 2, 3, 4], 0.9),
+            candidate(Criterion::Selfies, [5, 6, 7], 0.8),
+            candidate(Criterion::Event, [1, 2, 3, 4], 0.7),
+            candidate(Criterion::Weekend, [8, 9, 10], 0.6),
+        ];
+        assert_eq!(
+            pick_for_start(&suggestions, &SuggestParams::default()),
+            [0, 2, 4]
+        );
+    }
+
+    #[test]
+    fn start_cards_never_show_a_content_card_mostly_inside_another() {
+        // The sizes vary: a jaccard of 1/3 hides that the smaller card adds nothing new.
+        let small = candidate(Criterion::SameDay, [1, 5, 9], 1.0);
+        let large = candidate(Criterion::Selfies, 1..10, 0.9);
+        let params = SuggestParams::default();
+        for pair in [
+            [small.clone(), large.clone()],
+            [large.clone(), small.clone()],
+        ] {
+            assert_eq!(pick_for_start(&pair, &params), [0]);
+            let (shown, next) = pair.split_at(1);
+            assert_eq!(fill_start(shown, next, &params), shown);
+        }
+        // Between other criteria the rule stays the jaccard one.
+        let other = candidate(Criterion::Event, 1..10, 0.9);
+        assert_eq!(pick_for_start(&[small, other], &params), [0, 1]);
     }
 
     #[test]

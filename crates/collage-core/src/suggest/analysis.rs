@@ -223,7 +223,7 @@ mod tests {
     ) -> Vec<PhotoInfo> {
         (0..count)
             .map(|i| {
-                // One photo per day so that no same-day suggestion dedupes the one under test.
+                // One photo per day so that no same-day suggestion joins the one under test.
                 let day = u8::try_from(i).map_or(1, |i| i + 1);
                 build(PhotoBuilder::new(i).local_time(2026, month, day, 12, 0, 0)).build()
             })
@@ -609,6 +609,49 @@ mod tests {
             picks
                 .iter()
                 .any(|&i| suggestions[i].criterion == Criterion::Landscapes)
+        );
+    }
+
+    /// Four photos of one day, so that a same-day suggestion draws on exactly the same photos.
+    fn one_day(build: impl Fn(PhotoBuilder) -> PhotoBuilder) -> Vec<PhotoInfo> {
+        (0..4_u8)
+            .map(|i| {
+                build(PhotoBuilder::new(u64::from(i)).local_time(2026, 12, 12, 10 + i, 0, 0))
+                    .build()
+            })
+            .collect()
+    }
+
+    fn assert_kept_beside_the_day(photos: &[PhotoInfo], criterion: Criterion) {
+        let result = run(photos);
+        for expected in [Criterion::SameDay, criterion] {
+            assert!(
+                result
+                    .iter()
+                    .any(|s| s.criterion == expected && s.group_size == 4),
+                "{expected:?} missing: {result:?}"
+            );
+        }
+        // Both stay in the catalogue, but the start screen shows these photos only once.
+        let picks = crate::suggest::pick_for_start(&result, &SuggestParams::default());
+        assert_eq!(picks.len(), 1, "{result:?}");
+    }
+
+    #[test]
+    fn a_selfie_group_survives_a_day_suggestion_of_the_same_photos() {
+        assert_kept_beside_the_day(&one_day(|b| b.front_camera(true)), Criterion::Selfies);
+    }
+
+    #[test]
+    fn group_photos_survive_a_day_suggestion_of_the_same_photos() {
+        assert_kept_beside_the_day(&one_day(|b| b.faces(3, 0.02)), Criterion::GroupPhotos);
+    }
+
+    #[test]
+    fn landscapes_survive_a_day_suggestion_of_the_same_photos() {
+        assert_kept_beside_the_day(
+            &one_day(|b| b.faces(0, 0.0).scene(0.8)),
+            Criterion::Landscapes,
         );
     }
 

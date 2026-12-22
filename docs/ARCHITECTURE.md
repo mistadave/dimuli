@@ -70,7 +70,9 @@ Gesichter, Farbwerte), Ausgabe je Vorschlag `Suggestion { criterion, title, phot
 
 - **Anzahl:** 3–9 Fotos, stabil aus Kriterium und neuestem Foto abgeleitet (`target_size`). Selfies werden stattdessen in mehrere
   überschneidungsfreie Vorschläge geteilt, die unverändert übernommen werden (`Group.whole`).
-- **Doppelte:** verglichen wird die volle Auswahl (9), nicht die gekürzte.
+- **Doppelte:** verglichen wird die volle Auswahl (9), nicht die gekürzte. K14, Gruppenfotos und Landschaften nur innerhalb
+  des eigenen Kriteriums, der Katalog kann also dieselben Fotos unter mehreren Kriterien führen (gleiche Fotos teilen
+  Kartenschlüssel und Vorschau). `pick_for_start` und `fill_start` verhindern überlappende Startkarten selbst.
 - **„Farbige Momente“** (K17) ist bewusst neutral: Der `FaceDetector` übersieht auf vielen Gruppenfotos die Gesichter, „Landschaft“ wäre oft
   falsch. Bessere Erkennung: Meilenstein 15.
 - `render_preview(collage, sources, long_edge)` (Modul `render`) rendert die Mini-Vorschau mit derselben `compose`-Funktion wie der Export.
