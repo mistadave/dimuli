@@ -312,6 +312,8 @@ impl Controller {
             .update_gallery(|s| s.set_suggestions_enabled(on)));
         on!(on_location_toggled, |c, on| c
             .update_gallery(|s| s.set_location_enabled(on)));
+        on!(on_reanalyse, |c| c
+            .update_gallery(AppState::reanalyse_photos));
         on!(on_open_permissions, |c| c
             .update_gallery(AppState::open_permission_settings));
         on!(on_settings_requested, |c| c.update(|s| {
@@ -1862,6 +1864,139 @@ mod tests {
         assert_eq!(known_ids(&state), [1, 3]);
         let restored = state.gallery.photos.get(&1).ok_or("photo 1")?;
         assert!(restored.faces.is_some() && restored.scene.is_some() && restored.gps.is_some());
+        Ok(())
+    }
+
+    /// A consented state on the settings screen with a finished scan of three stored photos.
+    fn analysed_in_settings(
+        dir: &TestDir,
+        store: &StoreHandle,
+    ) -> Result<AppState, Box<dyn Error>> {
+        let mut state = consented();
+        let commands = state.start_gallery(facts(true, true));
+        run_with(store, &state, &commands);
+        let token = scan_token(&commands).ok_or("no scan")?;
+        report_photos(&mut state);
+        let commands = state.gallery_scan_done(token, true);
+        run_with(store, &state, &commands);
+        state.open_settings();
+        assert_eq!(state.screen, Screen::Settings);
+        assert_eq!(known_ids(&state), [1, 2, 3]);
+        assert!(!dir.is_empty_of_store_files());
+        Ok(state)
+    }
+
+    #[test]
+    fn reanalyse_drops_all_results_and_scans_without_known_photos() -> TestResult {
+        let dir = TestDir::new()?;
+        first_run(&dir, consented().settings)?;
+        let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+        let mut state = analysed_in_settings(&dir, &store)?;
+        let settings = state.settings;
+        let old_token = state.gallery.scan_token;
+
+        let commands = state.reanalyse_photos();
+        assert_eq!(
+            commands[..2],
+            [GalleryCommand::CancelScan, delete(true, true)]
+        );
+        let token = scan_token(&commands).ok_or("no scan")?;
+        assert_ne!(token, old_token);
+        run_with(&store, &state, &commands);
+        drop(store);
+
+        assert!(dir.is_empty_of_store_files());
+        assert!(state.known_photos(true).is_empty() && state.known_photos(false).is_empty());
+        assert!(state.gallery.photos.is_empty() && state.gallery.thumbnails.is_empty());
+        assert!(state.gallery.start_cards.is_empty() && state.gallery.suggestions.is_empty());
+        assert!(state.gallery.scanning);
+        assert_eq!(state.settings, settings);
+        Ok(())
+    }
+
+    #[test]
+    fn reanalyse_ignores_late_results_of_the_old_scan_and_repeated_taps() -> TestResult {
+        let dir = TestDir::new()?;
+        let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+        first_run(&dir, consented().settings)?;
+        let mut state = analysed_in_settings(&dir, &store)?;
+        let old_token = state.gallery.scan_token;
+        let token = scan_token(&state.reanalyse_photos()).ok_or("no scan")?;
+
+        assert!(state.reanalyse_photos().is_empty(), "locked while scanning");
+        assert!(state.gallery_scan_done(old_token, false).is_empty());
+        assert!(state.gallery.scanning);
+        state.gallery_progress(old_token, 2, 3);
+        assert_eq!(state.gallery.progress, None);
+        // An analysis of the old pass that arrives before the new pass listed the photo.
+        state.gallery_batch(GalleryBatch {
+            kind: BatchKind::Extra,
+            photos: vec![photo(1, 1, true)],
+        });
+        assert!(state.gallery.photos.is_empty() && state.gallery.cache.entries.is_empty());
+
+        state.gallery_scan_done(token, true);
+        assert!(!state.reanalyse_photos().is_empty(), "active again");
+        Ok(())
+    }
+
+    #[test]
+    fn reanalyse_unlocks_after_an_interrupted_scan_which_the_resume_repeats() -> TestResult {
+        let mut state = consented();
+        state.start_gallery(facts(true, true));
+        state.gallery_scan_done(state.gallery.scan_token, true);
+        state.open_settings();
+        let token = scan_token(&state.reanalyse_photos()).ok_or("no scan")?;
+        state.gallery_scan_done(token, false);
+        assert!(!state.gallery.scanning);
+        let commands = state.gallery_access_changed(facts(true, true));
+        assert!(scan_token(&commands).is_some() && state.gallery.scanning);
+        Ok(())
+    }
+
+    #[test]
+    fn reanalyse_needs_suggestions_consent_and_access() {
+        let ready = || {
+            let mut state = consented();
+            state.start_gallery(facts(true, true));
+            state.gallery_scan_done(state.gallery.scan_token, true);
+            state.open_settings();
+            state
+        };
+        assert!(!ready().reanalyse_photos().is_empty());
+
+        let mut state = ready();
+        state.settings.gallery.suggestions = false;
+        assert!(!state.can_reanalyse() && state.reanalyse_photos().is_empty());
+
+        let mut state = ready();
+        state.settings.gallery.photos_consent_version = 0;
+        assert!(!state.can_reanalyse() && state.reanalyse_photos().is_empty());
+
+        let mut state = ready();
+        state.gallery_access_changed(facts(false, false));
+        assert!(!state.can_reanalyse() && state.reanalyse_photos().is_empty());
+    }
+
+    #[test]
+    fn reanalyse_with_declined_storage_stores_nothing() -> TestResult {
+        let dir = TestDir::new()?;
+        let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+        let mut state = consented();
+        state.settings.gallery.storage = StorageConsent::Declined;
+        state.start_gallery(facts(true, true));
+        state.gallery_scan_done(state.gallery.scan_token, true);
+        state.open_settings();
+        let commands = state.reanalyse_photos();
+        let token = scan_token(&commands).ok_or("no scan")?;
+        run_with(&store, &state, &commands);
+        report_photos(&mut state);
+        let commands = state.gallery_scan_done(token, true);
+        assert!(!commands.contains(&GalleryCommand::SaveStored));
+        run_with(&store, &state, &commands);
+        drop(store);
+        assert!(dir.is_empty_of_store_files());
+        assert_eq!(state.settings.gallery.storage, StorageConsent::Declined);
         Ok(())
     }
 

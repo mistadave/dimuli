@@ -107,6 +107,8 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
    löscht alle gespeicherten Ergebnisse. Unter den Schaltern steht: „Ausschalten löscht die gespeicherten Daten sofort.
    Deine Fotos bleiben erhalten.“ Der Fotozugriff selbst lässt sich nur in den Android-Einstellungen entziehen (das
    löscht die gespeicherten Ergebnisse ebenfalls); ein Knopf „App-Berechtigungen öffnen“ führt dorthin.
+   In den Einstellungen verwirft zudem „Fotos neu analysieren“ alle Ergebnisse und Orte (gespeichert und im
+   Speicher) und analysiert alles neu; Zustimmungen und Schalter bleiben.
 4. **Was gespeichert wird und erneute Erklärung** (Phase 10.2):
    - Gespeichert werden je Foto Gesichtszahl und -fläche, Motivwert, Farbwerte und Kameraangabe (`analysis.bin`) und
      nur mit Ortszustimmung der Aufnahmeort (`locations.bin`), ausschliesslich im App-Speicher, ohne Backup.
