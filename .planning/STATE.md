@@ -113,6 +113,7 @@ Recent decisions affecting current work:
 - [Phase 10.2]: Owner provisionally approved the cascade and model versioning; measurements and final acceptance remain for 10.2-13.
 - [Phase 10.2]: Owner raised the first-scan limit from 30 s to about 3 minutes (`scan_limit_s: 180`) after the OnePlus measured 117 s for the cascade; the cascade stays.
 - [Phase 10.2]: Owner raised the release APK growth limit from 30 MB to 40 MB; both ABIs stay in the APK.
+- [Phase 10.2]: Owner wants the full APK build, the emulator and phone tests and the acceptance only at the end, after 10.2-08, D-29, 10.2-16 and 10.2-12 are implemented; until then host checks only.
 - [Phase 10.2]: Owner asked for version 0.3.0 (versionCode 4) before acceptance, to verify the app update on the phone.
 
 ### Pending Todos
