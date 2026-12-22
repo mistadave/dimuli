@@ -4,6 +4,9 @@ The checkpoint uses the layout of the `transformers` CLIPModel. The few modules
 are written out here (module names match the checkpoint keys, loading is strict)
 so that `transformers` is not needed. The text encoder runs only here.
 
+With --text-only the image encoder is not exported: only the two text files are
+written, from weights and tokenizer whose checksums match ../models.sha256.
+
 Writes into --out-dir:
   tinyclip-vision-fp32.onnx  image encoder, output: L2-normalised 512-d embedding
   scene-text.bin             prompts x 512 L2-normalised f32, little endian
@@ -11,7 +14,9 @@ Writes into --out-dir:
 """
 
 import argparse
+import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +35,15 @@ PATCH = 16
 PATCHES = (224 // PATCH) ** 2
 VOCABULARY = 49408
 TEXT_POSITIONS = 77
-GROUPS = ("nature", "city", "people", "other")
+# Must match the groups of the Rust parser (recognition/scenes.rs). The first four
+# are the fixed prompt set of the nature value, then one pair per motif.
+MOTIFS = ("mountain", "beach", "city", "water", "forest", "animal", "food", "sunset")
+GROUPS = ("nature", "city", "people", "other") + tuple(
+    f"{motif}_{side}" for motif in MOTIFS for side in ("pos", "neg")
+)
+MAX_PROMPTS = 256
+ROOT = Path(__file__).resolve().parent.parent
+TEXT_FILES = ("scene-text.bin", "scene-classes.tsv")
 
 
 class Attention(nn.Module):
@@ -173,20 +186,38 @@ def load(path):
     return clip.eval()
 
 
+def verify(path, name):
+    """Stops unless the file has the checksum recorded for `name` in models.sha256."""
+    for line in (ROOT / "models.sha256").read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1] == name:
+            if hashlib.sha256(Path(path).read_bytes()).hexdigest() == fields[0]:
+                return
+            raise SystemExit(f"checksum mismatch: {name}")
+    raise SystemExit(f"models.sha256 has no entry for {name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--weights", required=True, help="model.safetensors")
     parser.add_argument("--tokenizer", required=True, help="tokenizer.json")
     parser.add_argument("--prompts", required=True, help="prompts.json")
     parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--text-only", action="store_true", help="write only the text files")
+    parser.add_argument("--copy-to", help="also copy the text files into this directory")
     args = parser.parse_args()
 
+    if args.text_only:
+        verify(args.weights, "source/tinyclip/model.safetensors")
+        verify(args.tokenizer, "source/tinyclip/tokenizer.json")
     torch.set_num_threads(1)
     clip = load(args.weights)
     tokenizer = Tokenizer.from_file(args.tokenizer)
     prompts = json.loads(Path(args.prompts).read_text(encoding="utf-8"))
     if tuple(prompts) != GROUPS:
         raise SystemExit(f"prompts.json must contain the groups {GROUPS} in this order")
+    if not all(prompts.values()) or sum(map(len, prompts.values())) > MAX_PROMPTS:
+        raise SystemExit(f"every group needs prompts, at most {MAX_PROMPTS} in total")
 
     rows = []
     embeddings = []
@@ -202,15 +233,19 @@ def main():
     out = Path(args.out_dir)
     np.stack(embeddings).astype("<f4").tofile(out / "scene-text.bin")
     (out / "scene-classes.tsv").write_text("".join(rows), encoding="utf-8", newline="\n")
-    torch.onnx.export(
-        ImageEncoder(clip).eval(),
-        (torch.zeros(1, 3, 224, 224),),
-        str(out / "tinyclip-vision-fp32.onnx"),
-        opset_version=17,
-        input_names=["image"],
-        output_names=["embedding"],
-        dynamo=False,
-    )
+    if not args.text_only:
+        torch.onnx.export(
+            ImageEncoder(clip).eval(),
+            (torch.zeros(1, 3, 224, 224),),
+            str(out / "tinyclip-vision-fp32.onnx"),
+            opset_version=17,
+            input_names=["image"],
+            output_names=["embedding"],
+            dynamo=False,
+        )
+    if args.copy_to:
+        for name in TEXT_FILES:
+            shutil.copyfile(out / name, Path(args.copy_to) / name)
 
 
 if __name__ == "__main__":

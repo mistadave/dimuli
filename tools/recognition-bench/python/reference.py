@@ -26,6 +26,8 @@ MOBILENET_STD = (0.229, 0.224, 0.225)
 TINYCLIP_MEAN = (0.48145466, 0.4578275, 0.40821073)
 TINYCLIP_STD = (0.26862954, 0.26130258, 0.27577711)
 TINYCLIP_SCALE = 100.0
+NATURE_GROUPS = ("nature", "city", "people", "other")
+MOTIFS = ("mountain", "beach", "city", "water", "forest", "animal", "food", "sunset")
 
 PATTERN = (
     "# Input: RGB8 image 512x384, byte i of the row-major interleaved buffer "
@@ -166,8 +168,17 @@ def scenes(image):
     rows = (ROOT / "models" / "scene-classes.tsv").read_text(encoding="utf-8").splitlines()
     if len(rows) != len(text):
         raise SystemExit("scene-text.bin and scene-classes.tsv do not match")
-    nature = np.array([row.split("\t")[0] == "nature" for row in rows])
-    tinyclip_nature = softmax(TINYCLIP_SCALE * (text @ embedding))[nature].sum()
+    groups = np.array([row.split("\t")[0] for row in rows])
+    logits_text = TINYCLIP_SCALE * (text @ embedding)
+    # The nature value keeps its own prompt set; motif prompts must not dilute it.
+    legacy = np.isin(groups, NATURE_GROUPS)
+    tinyclip_nature = softmax(logits_text[legacy])[groups[legacy] == "nature"].sum()
+    motif_scores = [
+        softmax(
+            np.array([logits_text[groups == f"{motif}_{side}"].max() for side in ("pos", "neg")])
+        )[0]
+        for motif in MOTIFS
+    ]
 
     lines = [
         "# Scene models (packed int8 files), ONNX Runtime. Tolerance 0.01.",
@@ -177,8 +188,11 @@ def scenes(image):
         " mean 0.485 0.456 0.406 std 0.229 0.224 0.225; tinyclip mean 0.48145466 0.4578275"
         " 0.40821073 std 0.26862954 0.26130258 0.27577711.",
         "# nature: mobilenetv4 = softmax over 1000 logits, sum of classes 970 972 974..980;"
-        " tinyclip = softmax(100 * text . embedding) over all prompts, sum of group nature.",
+        " tinyclip = softmax(100 * text . embedding) over the prompts of the groups nature city"
+        " people other, sum of group nature.",
         "# out0..out7: first 8 logits (mobilenetv4) or first 8 embedding values (tinyclip).",
+        "# tinyclip_scores: nature as above, then per motif (mountain beach city water forest animal"
+        " food sunset) softmax(100 * [best pos, best neg] similarity), share of pos.",
         "# columns: model\tnature\tout0\tout1\tout2\tout3\tout4\tout5\tout6\tout7",
     ]
     for model, nature_share, values in (
@@ -187,6 +201,7 @@ def scenes(image):
     ):
         row = [model, *map(number, [nature_share, *values[:SCENE_OUTPUTS]])]
         lines.append("\t".join(row))
+    lines.append("\t".join(["tinyclip_scores", *map(number, [tinyclip_nature, *motif_scores])]))
     return lines
 
 

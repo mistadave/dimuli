@@ -31,7 +31,15 @@ cargo run --release --manifest-path tools/recognition-bench/Cargo.toml -- sizes 
   --models tools/recognition-bench/models
 ```
 
-`scene` druckt den Naturwert und bei A den Vorfilterwert (mit der vorläufigen Vorfilterschwelle 0,02). `sizes` zeigt je Modelldatei Grösse und gzip-Grösse.
+`scene` druckt den Naturwert und bei A den Vorfilterwert (mit der vorläufigen Vorfilterschwelle 0,02). Mit `--motifs` folgt bei A und C eine Zeile mit den acht unkalibrierten Motivwerten (B kennt keine Motive). `sizes` zeigt je Modelldatei Grösse und gzip-Grösse.
+
+Nach einer Änderung an `python/prompts.json` lassen sich nur die Textdateien ohne Netzzugriff neu erzeugen (danach `models.sha256`, `manifest.tsv` und die Referenzwerte nachführen):
+
+```sh
+cd tools/recognition-bench && .venv/bin/python -I python/export_tinyclip.py --text-only \
+  --weights models/source/tinyclip/model.safetensors --tokenizer models/source/tinyclip/tokenizer.json \
+  --prompts python/prompts.json --out-dir ../../crates/dimuli-app/models --copy-to models
+```
 
 ## So bereitest du den Fotoordner vor
 

@@ -21,3 +21,74 @@ other	a photo of a car or a tire
 other	a photo of an animal
 other	a screenshot or document
 other	a close-up photo of a flower
+mountain_pos	a photo of a mountain landscape
+mountain_pos	a snowy mountain range
+mountain_pos	a small hiker in a wide mountain panorama
+mountain_pos	a rocky mountain peak above a valley
+mountain_neg	a portrait of a person with mountains behind
+mountain_neg	a photo of a hotel room in a mountain resort
+mountain_neg	a snowy city street
+mountain_neg	a flat landscape with tiny distant hills on the horizon
+mountain_neg	an indoor photo of a room
+mountain_neg	a photo of an object
+beach_pos	a sandy beach with the sea
+beach_pos	a pebble beach and the ocean
+beach_pos	a beach shoreline with waves
+beach_neg	a photo of a swimming pool
+beach_neg	open water without a shore
+beach_neg	a city waterfront with buildings
+beach_neg	a children's sandbox
+beach_neg	a desert with sand dunes
+beach_neg	a photo of an object
+city_pos	a photo of a city street
+city_pos	a city skyline
+city_pos	architecture with a building as the main subject
+city_pos	a photo of a town square
+city_neg	a portrait of a person in front of a building
+city_neg	an indoor photo of a room
+city_neg	a natural landscape with a tiny distant building
+city_neg	a photo of a forest
+city_neg	a photo of an object
+water_pos	a photo of a lake
+water_pos	a scenic river or stream
+water_pos	a mountain lake with calm water
+water_neg	a beach and the sea
+water_neg	a photo of a swimming pool
+water_neg	a glass of water
+water_neg	a dry landscape without any water
+water_neg	a photo of a city street
+water_neg	a photo of an object
+forest_pos	a photo of a forest
+forest_pos	trees in the woodland
+forest_pos	a field or meadow in nature
+forest_pos	a lush natural landscape
+forest_neg	a city park barely visible behind people
+forest_neg	a potted house plant
+forest_neg	a bare rocky landscape without trees
+forest_neg	a photo of buildings
+forest_neg	a portrait of a person
+forest_neg	a photo of an object
+animal_pos	an animal as the main subject
+animal_pos	a portrait of a pet
+animal_pos	a bird or wild animal in nature
+animal_neg	a stuffed toy animal
+animal_neg	a person in the foreground with a tiny animal far behind
+animal_neg	a portrait of a person
+animal_neg	a landscape without animals
+animal_neg	a photo of an object
+food_pos	a plated meal
+food_pos	a close-up of food
+food_pos	a drink as the main subject
+food_neg	people sitting at a table
+food_neg	a photo of a kitchen
+food_neg	an object that is not edible
+food_neg	a portrait of a person
+food_neg	a landscape without food
+sunset_pos	a visible sunset
+sunset_pos	the sun low on the horizon
+sunset_pos	a colourful evening sky at sunset
+sunset_neg	a room lit by orange indoor light
+sunset_neg	a colourful orange background
+sunset_neg	bright clouds in the middle of the day
+sunset_neg	a blue daytime sky
+sunset_neg	a photo of an object

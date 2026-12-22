@@ -6,12 +6,17 @@ use image::DynamicImage;
 use tract_onnx::prelude::TractResult;
 
 pub(crate) use crate::recognition::scenes::cascade;
-use crate::recognition::scenes::{MobileNet, SceneModels, TinyClip};
+use crate::recognition::scenes::{MobileNet, SCORES, SceneModels, TinyClip};
 
 const MOBILENET_FILE: &str = "mobilenetv4-int8.onnx";
 const TINYCLIP_FILE: &str = "tinyclip-vision-int8.onnx";
 const TEXT_FILE: &str = "scene-text.bin";
 const CLASSES_FILE: &str = "scene-classes.tsv";
+
+/// The order of the scores of the large model.
+pub(crate) const SCORE_NAMES: [&str; SCORES] = [
+    "nature", "mountain", "beach", "city", "water", "forest", "animal", "food", "sunset",
+];
 
 /// Provisional MobileNetV4 nature share from which the cascade asks TinyCLIP.
 /// Not measured yet: the report has to sweep it (0.001 to 0.2) before it is fixed.
@@ -83,6 +88,16 @@ impl SceneModel {
         // Only the app reports how often the large model ran.
         self.0
             .nature(image, prefilter_threshold, &AtomicU64::new(0))
+    }
+
+    /// Nature and motif scores named like [`SCORE_NAMES`], `None` for the small model alone.
+    pub(crate) fn scores(
+        &self,
+        image: &DynamicImage,
+        prefilter_threshold: f32,
+    ) -> TractResult<Option<[f32; SCORES]>> {
+        self.0
+            .scores(image, prefilter_threshold, &AtomicU64::new(0))
     }
 
     /// The share that gates the cascade, `None` for single models.

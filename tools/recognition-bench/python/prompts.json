@@ -29,5 +29,108 @@
     "a photo of an animal",
     "a screenshot or document",
     "a close-up photo of a flower"
+  ],
+  "mountain_pos": [
+    "a photo of a mountain landscape",
+    "a snowy mountain range",
+    "a small hiker in a wide mountain panorama",
+    "a rocky mountain peak above a valley"
+  ],
+  "mountain_neg": [
+    "a portrait of a person with mountains behind",
+    "a photo of a hotel room in a mountain resort",
+    "a snowy city street",
+    "a flat landscape with tiny distant hills on the horizon",
+    "an indoor photo of a room",
+    "a photo of an object"
+  ],
+  "beach_pos": [
+    "a sandy beach with the sea",
+    "a pebble beach and the ocean",
+    "a beach shoreline with waves"
+  ],
+  "beach_neg": [
+    "a photo of a swimming pool",
+    "open water without a shore",
+    "a city waterfront with buildings",
+    "a children's sandbox",
+    "a desert with sand dunes",
+    "a photo of an object"
+  ],
+  "city_pos": [
+    "a photo of a city street",
+    "a city skyline",
+    "architecture with a building as the main subject",
+    "a photo of a town square"
+  ],
+  "city_neg": [
+    "a portrait of a person in front of a building",
+    "an indoor photo of a room",
+    "a natural landscape with a tiny distant building",
+    "a photo of a forest",
+    "a photo of an object"
+  ],
+  "water_pos": [
+    "a photo of a lake",
+    "a scenic river or stream",
+    "a mountain lake with calm water"
+  ],
+  "water_neg": [
+    "a beach and the sea",
+    "a photo of a swimming pool",
+    "a glass of water",
+    "a dry landscape without any water",
+    "a photo of a city street",
+    "a photo of an object"
+  ],
+  "forest_pos": [
+    "a photo of a forest",
+    "trees in the woodland",
+    "a field or meadow in nature",
+    "a lush natural landscape"
+  ],
+  "forest_neg": [
+    "a city park barely visible behind people",
+    "a potted house plant",
+    "a bare rocky landscape without trees",
+    "a photo of buildings",
+    "a portrait of a person",
+    "a photo of an object"
+  ],
+  "animal_pos": [
+    "an animal as the main subject",
+    "a portrait of a pet",
+    "a bird or wild animal in nature"
+  ],
+  "animal_neg": [
+    "a stuffed toy animal",
+    "a person in the foreground with a tiny animal far behind",
+    "a portrait of a person",
+    "a landscape without animals",
+    "a photo of an object"
+  ],
+  "food_pos": [
+    "a plated meal",
+    "a close-up of food",
+    "a drink as the main subject"
+  ],
+  "food_neg": [
+    "people sitting at a table",
+    "a photo of a kitchen",
+    "an object that is not edible",
+    "a portrait of a person",
+    "a landscape without food"
+  ],
+  "sunset_pos": [
+    "a visible sunset",
+    "the sun low on the horizon",
+    "a colourful evening sky at sunset"
+  ],
+  "sunset_neg": [
+    "a room lit by orange indoor light",
+    "a colourful orange background",
+    "bright clouds in the middle of the day",
+    "a blue daytime sky",
+    "a photo of an object"
   ]
 }

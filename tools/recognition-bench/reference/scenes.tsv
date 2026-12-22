@@ -2,8 +2,10 @@
 # Input: RGB8 image 512x384, byte i of the row-major interleaved buffer (i = (y*512+x)*3+channel, channel 0=R 1=G 2=B) is (i*7919) mod 256.
 # Resize: image 0.25 FilterType::Triangle (vertical pass in f32, horizontal pass, then clamp and round to u8).
 # Tensor: whole image squashed to 224x224, NCHW, RGB, (u8/255 - mean) / std. mobilenetv4 mean 0.485 0.456 0.406 std 0.229 0.224 0.225; tinyclip mean 0.48145466 0.4578275 0.40821073 std 0.26862954 0.26130258 0.27577711.
-# nature: mobilenetv4 = softmax over 1000 logits, sum of classes 970 972 974..980; tinyclip = softmax(100 * text . embedding) over all prompts, sum of group nature.
+# nature: mobilenetv4 = softmax over 1000 logits, sum of classes 970 972 974..980; tinyclip = softmax(100 * text . embedding) over the prompts of the groups nature city people other, sum of group nature.
 # out0..out7: first 8 logits (mobilenetv4) or first 8 embedding values (tinyclip).
+# tinyclip_scores: nature as above, then per motif (mountain beach city water forest animal food sunset) softmax(100 * [best pos, best neg] similarity), share of pos.
 # columns: model	nature	out0	out1	out2	out3	out4	out5	out6	out7
 mobilenetv4	0.00236809907	-30.2708454	-30.4676514	-30.0080395	-31.7567692	-31.2544117	-30.9934387	-29.4552383	-31.9842949
 tinyclip	0.0276763571	0.057297539	-0.0206821896	0.0699506029	0.00820929371	0.0589567348	0.029581489	0.0475914702	0.00811106246
+tinyclip_scores	0.0276763571	0.000166706655	2.89674618e-05	0.017602229	0.000175487028	0.0331868071	0.00210615717	0.496067128	5.68663589e-05

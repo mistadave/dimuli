@@ -1,7 +1,8 @@
-//! Scene models: how likely a photo shows nature. Also used by the comparison program.
+//! Scene models: how likely a photo shows nature or one of the motifs. Also used by the comparison program.
 
 use std::{
     io::{self, Cursor},
+    ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
@@ -26,8 +27,36 @@ const MOBILENET_CLASSES: usize = 1000;
 const MOBILENET_NATURE: [usize; 9] = [970, 972, 974, 975, 976, 977, 978, 979, 980];
 /// Values of one TinyCLIP embedding.
 const EMBEDDING: usize = 512;
-/// Prompt groups of the class file; only the first one is nature.
-const GROUPS: [&str; 4] = ["nature", "city", "people", "other"];
+/// Prompt groups of the class file, in this order and each in one block. The first [`NATURE_GROUPS`]
+/// are the prompt set of the nature value, then one positive and one negative group per motif.
+const GROUPS: [&str; 20] = [
+    "nature",
+    "city",
+    "people",
+    "other",
+    "mountain_pos",
+    "mountain_neg",
+    "beach_pos",
+    "beach_neg",
+    "city_pos",
+    "city_neg",
+    "water_pos",
+    "water_neg",
+    "forest_pos",
+    "forest_neg",
+    "animal_pos",
+    "animal_neg",
+    "food_pos",
+    "food_neg",
+    "sunset_pos",
+    "sunset_neg",
+];
+/// Fixed row counts of the nature prompt set: the calibrated nature value depends on its denominator.
+const NATURE_GROUPS: [usize; 4] = [8, 4, 4, 7];
+/// Upper bound of the class file.
+const MAX_PROMPTS: usize = 256;
+/// Number of scores per photo: nature, mountain, beach, city, water, forest, animal, food, sunset.
+pub(crate) const SCORES: usize = 1 + (GROUPS.len() - NATURE_GROUPS.len()) / 2;
 /// CLIP's logit scale, applied to the similarities before the softmax.
 const LOGIT_SCALE: f32 = 100.0;
 
@@ -126,24 +155,34 @@ struct Prompts {
     text: Vec<f32>,
     /// Row numbers of the nature prompts.
     nature: Vec<usize>,
+    /// Rows of the whole nature prompt set, from the first row on.
+    nature_set: usize,
+    /// Positive and negative rows of each motif, in score order.
+    motifs: Vec<(Range<usize>, Range<usize>)>,
 }
 
 impl Prompts {
     fn parse(text: &[u8], classes: &str) -> TractResult<Self> {
-        let mut rows = 0usize;
-        let mut nature = Vec::new();
-        for (row, line) in classes.lines().enumerate() {
-            let group = line
-                .split_once('\t')
-                .filter(|(group, prompt)| GROUPS.contains(group) && !prompt.is_empty())
-                .map(|(group, _)| group)
-                .ok_or_else(|| format_err!("invalid line in the scene classes"))?;
-            if Some(&group) == GROUPS.first() {
-                nature.push(row);
-            }
-            rows += 1;
-        }
-        ensure!(!nature.is_empty(), "the scene classes have no nature row");
+        let groups = group_rows(classes)?;
+        let rows = groups.last().map_or(0, |group| group.end);
+        let (nature_groups, motif_groups) = groups
+            .split_at_checked(NATURE_GROUPS.len())
+            .ok_or_else(|| format_err!("the scene classes miss a group"))?;
+        ensure!(
+            nature_groups
+                .iter()
+                .map(ExactSizeIterator::len)
+                .eq(NATURE_GROUPS),
+            "the nature prompt set has an unexpected size"
+        );
+        let nature = nature_groups.first().cloned().unwrap_or_default().collect();
+        let nature_set = nature_groups.last().map_or(0, |group| group.end);
+        let motifs = motif_groups
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[positive, negative]| (positive.clone(), negative.clone()))
+            .collect();
         ensure!(
             rows.checked_mul(EMBEDDING * size_of::<f32>()) == Some(text.len()),
             "the scene text embeddings have an unexpected length"
@@ -158,10 +197,20 @@ impl Prompts {
             text.iter().all(|value| value.is_finite()),
             "the scene text embeddings have non-finite values"
         );
-        Ok(Self { text, nature })
+        Ok(Self {
+            text,
+            nature,
+            nature_set,
+            motifs,
+        })
     }
 
-    fn nature(&self, embedding: &[f32]) -> TractResult<f32> {
+    /// The scaled similarity of the embedding to every prompt.
+    fn logits(&self, embedding: &[f32]) -> TractResult<Vec<f32>> {
+        ensure!(
+            embedding.len() == EMBEDDING && embedding.iter().all(|value| value.is_finite()),
+            "invalid image embedding"
+        );
         let logits: Vec<f32> = self
             .text
             .as_chunks::<EMBEDDING>()
@@ -169,8 +218,77 @@ impl Prompts {
             .iter()
             .map(|row| LOGIT_SCALE * row.iter().zip(embedding).map(|(a, b)| a * b).sum::<f32>())
             .collect();
-        nature_share(&logits, &self.nature)
+        // Huge but finite inputs can still overflow.
+        ensure!(
+            logits.iter().all(|value| value.is_finite()),
+            "invalid logits"
+        );
+        Ok(logits)
     }
+
+    fn nature_of(&self, logits: &[f32]) -> TractResult<f32> {
+        let set = logits
+            .get(..self.nature_set)
+            .ok_or_else(|| format_err!("nature prompts outside the logits"))?;
+        nature_share(set, &self.nature)
+    }
+
+    fn nature(&self, embedding: &[f32]) -> TractResult<f32> {
+        self.nature_of(&self.logits(embedding)?)
+    }
+
+    /// The nature share and one independent score per motif, in the order of [`SCORES`].
+    fn scores(&self, embedding: &[f32]) -> TractResult<[f32; SCORES]> {
+        let logits = self.logits(embedding)?;
+        let best = |rows: &Range<usize>| -> TractResult<f32> {
+            logits
+                .get(rows.clone())
+                .and_then(|values| values.iter().copied().reduce(f32::max))
+                .ok_or_else(|| format_err!("motif prompts outside the logits"))
+        };
+        let mut scores = [0.0; SCORES];
+        let (nature, motifs) = scores
+            .split_first_mut()
+            .ok_or_else(|| format_err!("no scores"))?;
+        *nature = self.nature_of(&logits)?;
+        for (score, (positive, negative)) in motifs.iter_mut().zip(&self.motifs) {
+            // Two-way softmax of the best positive and negative prompt; an overflow of exp gives 0.
+            let margin = f64::from(best(negative)?) - f64::from(best(positive)?);
+            *score = (1.0 / (1.0 + margin.exp())) as f32;
+        }
+        Ok(scores)
+    }
+}
+
+/// The rows of every group in [`GROUPS`]; each group must be one non-empty block in that order.
+fn group_rows(classes: &str) -> TractResult<Vec<Range<usize>>> {
+    let mut groups: Vec<Range<usize>> = Vec::with_capacity(GROUPS.len());
+    for (row, line) in classes.lines().enumerate() {
+        ensure!(row < MAX_PROMPTS, "the scene classes have too many rows");
+        let (group, _) = line
+            .split_once('\t')
+            .filter(|(_, prompt)| !prompt.is_empty())
+            .ok_or_else(|| format_err!("invalid line in the scene classes"))?;
+        let current = groups
+            .len()
+            .checked_sub(1)
+            .and_then(|last| GROUPS.get(last));
+        match groups.last_mut() {
+            Some(rows) if current == Some(&group) => rows.end = row + 1,
+            _ => {
+                ensure!(
+                    GROUPS.get(groups.len()) == Some(&group),
+                    "unexpected group in the scene classes"
+                );
+                groups.push(row..row + 1);
+            }
+        }
+    }
+    ensure!(
+        groups.len() == GROUPS.len(),
+        "the scene classes miss a group"
+    );
+    Ok(groups)
 }
 
 /// The large zero-shot classifier.
@@ -196,6 +314,11 @@ impl TinyClip {
 
     pub(crate) fn nature(&self, image: &DynamicImage) -> TractResult<f32> {
         self.prompts.nature(&self.embedding(image)?)
+    }
+
+    /// The raw scores of one image from a single embedding, in the order of [`SCORES`].
+    pub(crate) fn scores(&self, image: &DynamicImage) -> TractResult<[f32; SCORES]> {
+        self.prompts.scores(&self.embedding(image)?)
     }
 }
 
@@ -257,7 +380,44 @@ impl SceneModels {
             Self::TinyClip(model) => run_large(model),
         }
     }
+
+    /// All scores of one image, `None` for the small model alone, which cannot judge motifs.
+    /// Unlike [`SceneModels::nature`], the cascade runs the large model for every photo: the
+    /// prefilter only knows nature, so it gates the nature score and no motif.
+    pub(crate) fn scores(
+        &self,
+        image: &DynamicImage,
+        prefilter_threshold: f32,
+        large_runs: &AtomicU64,
+    ) -> TractResult<Option<[f32; SCORES]>> {
+        let run_large = |model: &TinyClip| {
+            large_runs.fetch_add(1, Ordering::Relaxed);
+            model.scores(image)
+        };
+        match self {
+            Self::Cascade(small, large) => {
+                ensure!(
+                    (0.0..=1.0).contains(&prefilter_threshold),
+                    "invalid prefilter threshold"
+                );
+                let share = small.nature(image)?;
+                let mut scores = run_large(large)?;
+                if let Some(nature) = scores.first_mut() {
+                    *nature = cascade(share, prefilter_threshold, || Ok(*nature))?;
+                }
+                Ok(Some(scores))
+            }
+            Self::MobileNet(_) => Ok(None),
+            Self::TinyClip(model) => run_large(model).map(Some),
+        }
+    }
 }
+
+/// So far only the comparison program and the tests ask for motif scores; this reference keeps
+/// the app build free of dead-code warnings until the scan uses them.
+const _: ScoresMethod = SceneModels::scores;
+type ScoresMethod =
+    fn(&SceneModels, &DynamicImage, f32, &AtomicU64) -> TractResult<Option<[f32; SCORES]>>;
 
 /// Turns a model loading error or panic into a [`RecognitionError`].
 fn model_result<T>(load: impl FnOnce() -> TractResult<T>) -> Result<T, RecognitionError> {
@@ -383,16 +543,29 @@ mod tests {
         }
     }
 
+    // Relative to this file, so it also resolves when included through `#[path]`.
+    const REFERENCE: &str =
+        include_str!("../../../../tools/recognition-bench/reference/scenes.tsv");
+
+    fn reference_rows() -> Vec<Vec<&'static str>> {
+        REFERENCE
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.is_empty())
+            .map(|line| line.split('\t').collect())
+            .collect()
+    }
+
+    fn reference_row(name: &str) -> Vec<f32> {
+        let rows = reference_rows();
+        let row = rows.iter().find(|row| row.first() == Some(&name)).unwrap();
+        let values = row.get(1..).unwrap();
+        values.iter().map(|value| value.parse().unwrap()).collect()
+    }
+
     #[test]
     fn scenes_match_the_reference_values() {
-        // Relative to this file, so it also resolves when included through `#[path]`.
-        let rows: Vec<Vec<&str>> =
-            include_str!("../../../../tools/recognition-bench/reference/scenes.tsv")
-                .lines()
-                .filter(|line| !line.starts_with('#') && !line.is_empty())
-                .map(|line| line.split('\t').collect())
-                .collect();
-        assert_eq!(rows.len(), 2);
+        let rows = reference_rows();
+        assert_eq!(rows.len(), 3);
         let SceneModels::Cascade(small, large) = repo_models() else {
             std::panic::panic_any("the repository ships the cascade");
         };
@@ -409,21 +582,74 @@ mod tests {
                 large.embedding(&image).unwrap(),
             ),
         ] {
-            let row = rows.iter().find(|row| row.first() == Some(&name)).unwrap();
             let actual: Vec<f32> = [nature]
                 .into_iter()
                 .chain(output.into_iter().take(8))
                 .collect();
-            let expected = row.get(1..).unwrap();
+            let expected = reference_row(name);
             assert_eq!(actual.len(), expected.len(), "{name}");
             for (actual, expected) in actual.iter().zip(expected) {
-                let expected: f32 = expected.parse().unwrap();
                 assert!(
                     (actual - expected).abs() <= TOLERANCE,
                     "{name}: {actual} instead of {expected}"
                 );
             }
         }
+    }
+
+    /// A class file with the given row count per group.
+    fn classes(counts: &[(&str, usize)]) -> String {
+        counts
+            .iter()
+            .flat_map(|(group, count)| (0..*count).map(move |row| format!("{group}\tp{row}\n")))
+            .collect()
+    }
+
+    fn valid_counts() -> Vec<(&'static str, usize)> {
+        let nature = NATURE_GROUPS.into_iter();
+        GROUPS
+            .into_iter()
+            .zip(nature.chain(std::iter::repeat(2)))
+            .collect()
+    }
+
+    fn zero_text(counts: &[(&str, usize)]) -> Vec<u8> {
+        let rows: usize = counts.iter().map(|(_, count)| count).sum();
+        vec![0; rows * EMBEDDING * size_of::<f32>()]
+    }
+
+    /// Sets one value of one row of the text embeddings.
+    fn set_value(text: &mut [u8], row: usize, column: usize, value: f32) {
+        let start = (row * EMBEDDING + column) * size_of::<f32>();
+        text.get_mut(start..start + size_of::<f32>())
+            .unwrap()
+            .copy_from_slice(&value.to_le_bytes());
+    }
+
+    #[test]
+    fn scores_gate_only_nature_with_the_prefilter() {
+        let calls = AtomicU64::new(0);
+        let models = repo_models();
+        let gated = models.scores(&pattern(), 0.2, &calls).unwrap().unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let open = models.scores(&pattern(), 0.0, &calls).unwrap().unwrap();
+        assert!(gated[0].abs() < 1e-6 && open[0] > 0.0);
+        assert_eq!(gated[1..], open[1..]);
+        assert!(gated.iter().all(|score| (0.0..=1.0).contains(score)));
+        assert!(models.scores(&pattern(), f32::NAN, &calls).is_err());
+
+        let SceneModels::Cascade(small, large) = models else {
+            std::panic::panic_any("the repository ships the cascade");
+        };
+        let large_only = SceneModels::TinyClip(large);
+        assert_eq!(
+            large_only.scores(&pattern(), 0.2, &calls).unwrap(),
+            Some(open)
+        );
+        let small_only = SceneModels::MobileNet(small);
+        let before = calls.load(Ordering::Relaxed);
+        assert_eq!(small_only.scores(&pattern(), 0.2, &calls).unwrap(), None);
+        assert_eq!(calls.load(Ordering::Relaxed), before);
     }
 
     #[test]
@@ -491,21 +717,17 @@ mod tests {
 
     #[test]
     fn embedding_file_with_wrong_length_is_rejected() {
-        let classes = "nature\tlake\ncity\tstreet\n";
-        let length = 2 * 512 * 4;
-        assert!(Prompts::parse(&vec![0; length], classes).is_ok());
-        for wrong in [0, length - 1, length - 4, length + 4] {
-            assert!(Prompts::parse(&vec![0; wrong], classes).is_err());
+        let valid = valid_counts();
+        let text = zero_text(&valid);
+        let names = classes(&valid);
+        assert!(Prompts::parse(&text, &names).is_ok());
+        for wrong in [0, text.len() - 1, text.len() - 4, text.len() + 4] {
+            assert!(Prompts::parse(&vec![0; wrong], &names).is_err(), "{wrong}");
         }
-        let mut infinite = vec![0; length];
-        infinite.splice(..4, f32::INFINITY.to_le_bytes());
-        assert!(Prompts::parse(&infinite, classes).is_err());
-        for invalid in [
-            "",
-            "city\tstreet\ncity\tpark\n",
-            "water\tlake\nnature\tsea\n",
-        ] {
-            assert!(Prompts::parse(&vec![0; length], invalid).is_err());
+        for value in [f32::NAN, f32::INFINITY] {
+            let mut broken = text.clone();
+            set_value(&mut broken, 30, 7, value);
+            assert!(Prompts::parse(&broken, &names).is_err(), "{value}");
         }
     }
 }

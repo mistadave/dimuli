@@ -58,7 +58,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let variant = option(&args, "--variant")
                 .and_then(scenes::SceneVariant::from_letter)
                 .ok_or("variant must be A, B or C")?;
-            classify_scene(image, models, variant)
+            let motifs = args.iter().any(|arg| arg == "--motifs");
+            classify_scene(image, models, variant, motifs)
         }
         _ => Err("unknown command".into()),
     }
@@ -86,6 +87,7 @@ fn classify_scene(
     image: &Path,
     models: &Path,
     variant: scenes::SceneVariant,
+    motifs: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The same decoding as for datasets; the folder name is irrelevant here.
     let photo = dataset::read(image.to_path_buf(), "other").ok_or("unreadable image")?;
@@ -95,5 +97,18 @@ fn classify_scene(
         .prefilter_share(&photo.image)?
         .map_or_else(|| "-".into(), |share| format!("{share:.6}"));
     println!("nature={nature:.6} prefilter={prefilter}");
+    if motifs {
+        let scores = model
+            .scores(&photo.image, scenes::PREFILTER_THRESHOLD)?
+            .ok_or("this variant has no motif scores")?;
+        // The nature score is already on the line above.
+        let line: Vec<_> = scenes::SCORE_NAMES
+            .iter()
+            .zip(scores)
+            .skip(1)
+            .map(|(name, score)| format!("{name}={score:.6}"))
+            .collect();
+        println!("{}", line.join(" "));
+    }
     Ok(())
 }
