@@ -173,7 +173,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 10. Review Follow-ups and Release Prep | 12/12 | Complete    | 2026-12-18 |
 | 10.1. Auto-Collage | 24/24 | Complete    | 2026-12-18 |
 | 10.1.1. GitHub Actions CI and APK Builds | 1/1 | Complete    | 2026-12-18 |
-| 10.2. On-Device Image Recognition | 7/16 | In Progress | - |
+| 10.2. On-Device Image Recognition | 8/16 | In Progress | - |
 | 10.3. Trip and Scene Suggestions | 0/0 | Not started | - |
 | 10.4. Place Names from OpenStreetMap | 0/0 | Not started | - |
 
@@ -354,7 +354,7 @@ Plans:
 **Goal:** A modern on-device model replaces the framework `FaceDetector`, so that group photos and selfies are recognised reliably and real landscapes are told apart from other subjects (owner decision of 2026-12-18 after testing Phase 10.1 on their own photos: group photos were titled as landscapes, and a tyre counted as a landscape). Where recognition holds, the neutral title "Farbige Momente" can become "Landschaften" again. Constraints: runs fully on the device, no INTERNET permission, no telemetry, no person recognition. Research first: library and model (licence, APK size, 16 KB alignment, scan time against D-19); new dependencies need the owner's approval. Corresponds to milestone 15 in `docs/PLAN.md`.
 **Requirements**: TBD
 **Depends on:** Phase 10.1.1
-**Plans:** 7/16 plans executed
+**Plans:** 8/16 plans executed
 
 The numbers follow the eight steps of the outline reviewed by the owner (10.2-16 was split off from 10.2-12 and runs right before it); work that does not depend on the model choice runs in parallel with the measurement track (waves 1-4), so the owner checkpoints do not block it.
 
@@ -376,7 +376,7 @@ Plans:
 - [x] 10.2-11-PLAN.md — Store module: two files, tolerant reading, writer thread where deletion always wins; consent versions in settings.txt (not wired yet)
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 10.2-05-PLAN.md — Approved runtime in the app, face recognition on the desktop from scan to suggestion, licences, APK baseline
+- [x] 10.2-05-PLAN.md — Approved runtime in the app, face recognition on the desktop from scan to suggestion, licences, APK baseline
 
 **Wave 6** *(blocked on Wave 5 completion)*
 - [ ] 10.2-06-PLAN.md — Face recognition in the Android scan, FaceDetector removed, models once as APK assets, size gate <= 30 MB growth
