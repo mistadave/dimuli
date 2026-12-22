@@ -64,14 +64,16 @@ Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature }` mit d
 |---|---|
 | `date`, `geo`, `color` | Datum ohne Crate, Haversine, Gitter-Cluster, Sonnenhöhe, `color_stats` |
 | `time` | K1 Gleicher Tag, K2 Ereignis, K4 An diesem Tag, K7 Wochenende, K8 Monat/Jahreszeit/Jahr, K16 Ausrichtung |
-| `place` | K3 Gleicher Ort, K5 Reise, K6 Immer wieder hier, K10 In den Bergen, K11 Abendstimmung (alle brauchen GPS) |
+| `home` | Orte (Cluster), Zuhause-Gebiet und Routineorte aus den GPS-Daten |
+| `place` | K3 Gleicher Ort, K6 Immer wieder hier, K11 Abendstimmung (alle brauchen GPS) |
+| `trip` | K5 Reise (eigene Bildung über Nächte hinweg), K10 In den Bergen (je Reise oder Tagesfolge), `place_diagnostics` (nur Anzahlen, für das Log) |
 | `holiday`, `library` | K9 Schweizer Feiertage (D-27); K12 Favoriten, K13 Alben |
 | `analysis` | K14 Selfies, K15 Farbthema/Schwarzweiss, K17 Gruppenfotos, K18 Landschaften; `is_selfie`, `is_group_photo`, `is_landscape` |
 | `select` | gemeinsame Regeln: Serien zusammenfassen, 3–9 Fotos wählen, Score, Doppelte entfernen, `pick_for_start`, `fill_start` |
 
 - **Anzahl:** 3–9 Fotos, stabil aus Kriterium und neuestem Foto abgeleitet (`target_size`). Selfies werden stattdessen in mehrere
   überschneidungsfreie Vorschläge geteilt, die unverändert übernommen werden (`Group.whole`).
-- **Doppelte:** verglichen wird die volle Auswahl (9), nicht die gekürzte. K14, Gruppenfotos und Landschaften nur innerhalb
+- **Doppelte:** verglichen wird die volle Auswahl (9), nicht die gekürzte. K5, K10, K14, Gruppenfotos und Landschaften nur innerhalb
   des eigenen Kriteriums, der Katalog kann also dieselben Fotos unter mehreren Kriterien führen (gleiche Fotos teilen
   Kartenschlüssel und Vorschau). `pick_for_start` und `fill_start` verhindern überlappende Startkarten selbst.
 - **Gruppenfotos (K17):** ab 3 erkannten Gesichtern (`group_faces`), je mindestens 4 Fotos im Monat.

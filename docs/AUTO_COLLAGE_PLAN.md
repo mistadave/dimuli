@@ -167,12 +167,12 @@ Alles ist rein und auf dem Host testbar; Schwellen stehen in `SuggestParams::def
 | K2 | **Ereignis/Zeitraum** | Zeitlich sortiert; eine neue Gruppe beginnt bei einer Lücke > 3 h oder einem Ortssprung > 50 km; Dauer ≤ 14 Tage; ≥ 5 Bilder. Übergreifend über Mitternacht und mehrere Tage | Zeit (+GPS) | „12.–19. Juli 2026“ |
 | K3 | **Gleicher Ort** | GPS-Cluster mit Radius 1 km (Haversine, Gitter + Nachbarzellen), ≥ 5 Bilder; ohne „Zuhause“ | GPS | „Gleicher Ort · Juli 2026“ |
 | K4 | **An diesem Tag** | Gleicher Tag/Monat wie heute (±1 Tag) in früheren Jahren, ≥ 3 Bilder; je Jahr ein Vorschlag | Zeit | „Heute vor 2 Jahren“ |
-| K5 | **Reise** | K2-Ereignis, dessen Schwerpunkt > 50 km von „Zuhause“ liegt, ≥ 8 Bilder | GPS | „Reise · 5 Tage · Juli 2026“ |
+| K5 | **Reise** | Eigene Bildung (nicht K2): Fotos mit GPS > 50 km von „Zuhause“, auch über Nächte hinweg. Ende bei einem GPS-Foto näher als 50 km oder an einem Routineort, oder wenn zwischen zwei fernen Fotos mehr als 3 lokale Tage liegen; ebenso, wenn in einer solchen Pause mehr als ein Zwischentag Fotos ohne GPS hat (Tage ganz ohne Fotos stören nicht). Fotos ohne GPS zwischen erstem und letztem fernen Foto gehören dazu. Mindestens 3 ferne GPS-Fotos; innerhalb eines Tages ≥ 8 Bilder, über mehrere Tage ≥ 5; länger als 60 Tage (Umzug, Pendeln) ist keine Reise. **Routineort** (etwa Arbeit, früherer Wohnort): Ort mit Fotos an ≥ 30 Tagen, deren erster und letzter mehr als 60 Tage umspannen, aus allen Fotos bestimmt | GPS | „Reise · 5 Tage · Juli 2026“ |
 | K6 | **Immer wieder hier** | K3-Ort mit Bildern an ≥ 3 Tagen und mindestens 2 Besuchen, die ≥ 7 Tage auseinander liegen | GPS | „Immer wieder hier · 4 Besuche“ |
 | K7 | **Wochenende** | Sa+So eines Wochenendes (Fr ab 17 Uhr zählt dazu), Bilder an ≥ 2 Tagen, ≥ 6 Bilder | Zeit | „Wochenende 5.–6. Dezember“ |
 | K8 | **Monat / Jahreszeit / Jahresrückblick** | Letzter abgeschlossener Monat (≥ 10 Bilder); letzte meteorologische Jahreszeit (Südhalbkugel bei negativer Breite gespiegelt); Jahresrückblick nur vom 1.12. bis 31.1.; Auswahl gleichmäßig über den Zeitraum verteilt | Zeit | „November 2026“, „Sommer 2026“, „Jahresrückblick 2026“ |
 | K9 | **Feiertage** | Feiertage aus O4 im Datumsfenster (Silvester 31.12. ab 18 Uhr bis 1.1. 6 Uhr), ≥ 4 Bilder | Zeit | „Weihnachten 2025“ |
-| K10 | **In den Bergen** | Bilder mit Höhe > 1500 m, gruppiert nach K2-Ereignis, ≥ 4 Bilder | GPS-Höhe | „In den Bergen · 2350 m“ |
+| K10 | **In den Bergen** | Bilder mit Höhenangabe: > 1500 m, oder ≥ 1000 m mit Naturwert ≥ 0,60 und bekannten Gesichtsdaten ohne grosses Gesicht (≤ 12 % der Fläche). Gruppiert je Reise oder Folge von aufeinanderfolgenden Tagen, ≥ 4 Bilder. Liegt das Zuhause oder ein Routineort selbst ab 1000 m (mittlere Höhe), zählen Bilder im Umkreis von 5 km nicht. Ohne Höhe kein Treffer (Erkennung am Bildinhalt: Phase 10.3) | GPS-Höhe (+ Motiv, Gesichter) | „In den Bergen · 2350 m“ |
 | K11 | **Abendstimmung** | Sonnenhöhe zwischen −4° und +6° (goldene/blaue Stunde), über alle Zeiten gesammelt, ≥ 4 Bilder | GPS + Zeit | „Abendstimmung“ |
 | K12 | **Favoriten** | `IS_FAVORITE`, die neuesten zuerst, ≥ 4 Bilder | MediaStore | „Deine Favoriten“ |
 | K13 | **Album/Ordner** | Je Bucket außer Kamera/DCIM und Screenshots, die neuesten Bilder, ≥ 4 Bilder | MediaStore | „WhatsApp Images“ (Bucket-Name) |
@@ -182,8 +182,14 @@ Alles ist rein und auf dem Host testbar; Schwellen stehen in `SuggestParams::def
 | K17 | **Gruppenfotos** | Mindestens 3 erkannte Gesichter, je mindestens 4 Bilder pro Monat. Gruppen-Selfies zählen auch für K14. Doppelte nur innerhalb von K17 | Gesichter | „Gruppenfotos · Juli 2026“ |
 | K18 | **Landschaften** | Naturwert ab 0,60, bekannte Gesichtsdaten mit 0 Gesichtern oder größter Gesichtsfläche von höchstens 2 % des Bildes. Auch Hochformat und kleine Personen. Je mindestens 4 Bilder pro Monat. Vom Besitzer am 22.12.2026 übernommen, ohne Messung mit sortiertem Fotoordner. Doppelte nur innerhalb von K18 | Motiv- und Gesichtsdaten | „Landschaften · Juli 2026“ |
 
-**„Zuhause“** ist der K3-Ort mit den meisten verschiedenen Tagen im Analysefenster, wenn er an ≥ 20 % der Tage mit
-Bildern vorkommt. Ohne GPS-Daten gibt es kein Zuhause, und K5 entfällt.
+**„Zuhause“** wird im Analysefenster bestimmt. K3-Orte im Umkreis von 5 km (Wohnung, Arbeit) zählen als ein Gebiet.
+Ein Gebiet kommt in Frage, wenn es an ≥ 5 Tagen Bilder hat, ≥ 20 % der Tage **mit GPS-Bildern** ausmacht (Tage ohne
+GPS zählen nicht mit) und bewohnt wirkt: Erster und letzter Tag umspannen mehr als 60 Tage, oder mindestens 28 Tage
+mit mindestens 3 getrennten Besuchen (getrennt durch einen Tag mit GPS-Bild anderswo oder mehr als 3 Tage Pause). So
+wird ein einzelner Ferienaufenthalt nicht zum Zuhause. Es gewinnt das Gebiet mit den meisten Tagen; Zuhause ist
+darin der Ort mit den meisten Tagen. Nur dieser Ort fällt aus K3 und K6 heraus. Ohne Zuhause entfällt K5. Nach
+Scan-Ende, auch bei abgebrochenem Scan, steht eine Logzeile nur mit Anzahlen (`places: home=… gps=… far=… trips=…
+altitude=… above1000=… above1500=… mountains=… dropped_few=… dropped_long=… dropped_routine=…`).
 
 **Ausgeschlossen** (brauchen ML oder Internet): Personen erkennen, Inhalte wie Strand oder Essen, Wetter.
 
@@ -201,11 +207,12 @@ Bildern vorkommt. Ohne GPS-Daten gibt es kein Zuhause, und K5 entfällt.
   volle Auswahl von 9 Bildern, nicht die gekürzte Anzahl), bleibt der mit dem
   höheren Score. **Ausnahme** (Besitzer, 22.12.2026): Selfies (K14), Gruppenfotos (K17) und Landschaften (K18)
   werden nur gegen Vorschläge desselben Kriteriums geprüft und verdrängen auch keine Vorschläge anderer Kriterien;
-  so bleiben kleine Gruppen neben Tages- oder Ereignisvorschlägen mit denselben Fotos erhalten.
+  so bleiben kleine Gruppen neben Tages- oder Ereignisvorschlägen mit denselben Fotos erhalten. Für Reisen (K5) und
+  Berge (K10) gilt dieselbe Ausnahme als Umsetzung von D-32 („Reisen und Berge müssen Ergebnisse liefern“).
 - **Score:** Aktualität (exponentieller Abfall, Halbwertszeit 30 Tage), Bonus für „heute“ (K4, Feiertag gerade
   vorbei), Favoritenanteil, Gruppengröße (gedeckelt). Auf dem Start erscheinen die **2–3 besten**, aus höchstens
   einem Vorschlag je Kriterium. Keine zwei Karten zeigen weitgehend dieselben Fotos (> 60 % Jaccard der gezeigten
-  Bilder; ist K14, K17 oder K18 beteiligt, > 60 % der Bilder der kleineren Karte); der nächste passende Vorschlag
+  Bilder; ist K5, K10, K14, K17 oder K18 beteiligt, > 60 % der Bilder der kleineren Karte); der nächste passende Vorschlag
   rückt nach. Ohne gute Vorschläge (Score unter der Schwelle) erscheinen weniger oder keine.
 
 ## Mini-Vorschau

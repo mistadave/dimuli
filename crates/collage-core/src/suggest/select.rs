@@ -238,12 +238,16 @@ pub(crate) fn jaccard(a: &[u64], b: &[u64]) -> f32 {
     intersection as f32 / union.max(1) as f32
 }
 
-/// Criteria that pick photos by what they show. Their small groups would otherwise vanish behind
-/// the day or event suggestion that happens to contain the same photos.
+/// Criteria that pick photos by what they show or where they were taken. Their groups would otherwise
+/// vanish behind the day or event suggestion that happens to contain the same photos.
 fn is_content(criterion: Criterion) -> bool {
     matches!(
         criterion,
-        Criterion::Selfies | Criterion::GroupPhotos | Criterion::Landscapes
+        Criterion::Selfies
+            | Criterion::GroupPhotos
+            | Criterion::Landscapes
+            | Criterion::Trip
+            | Criterion::Mountains
     )
 }
 
@@ -694,10 +698,12 @@ mod tests {
         assert_eq!(jaccard(&[], &[]).total_cmp(&0.0), Ordering::Equal);
     }
 
-    const CONTENT: [Criterion; 3] = [
+    const CONTENT: [Criterion; 5] = [
         Criterion::Selfies,
         Criterion::GroupPhotos,
         Criterion::Landscapes,
+        Criterion::Trip,
+        Criterion::Mountains,
     ];
 
     #[test]
