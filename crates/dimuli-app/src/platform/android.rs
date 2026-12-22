@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Once, OnceLock};
 use std::time::Instant;
 
+use collage_core::EXIF_HEAD_BYTES;
 use jni::errors::LogErrorAndDefault;
 use jni::objects::{JByteArray, JLongArray, JObject, JObjectArray, JString};
 use jni::refs::Global;
@@ -18,8 +19,9 @@ use slint::android::AndroidApp;
 
 use super::native_events::{
     MAX_BATCH_ROWS, MAX_BATCH_STRINGS, STRIDE, access_facts, analyse_input_is_valid,
-    analysis_words, gallery_batch_event, gallery_progress_event, images_picked_event,
-    pick_failed_event, read_limited, recognise_words, saved_event, shared_event,
+    analysis_words, front_camera_code, gallery_batch_event, gallery_progress_event,
+    images_picked_event, pick_failed_event, read_limited, recognise_words, saved_event,
+    shared_event,
 };
 use super::{
     AccessFacts, KnownPhoto, MAX_THUMBNAIL_REQUEST, Platform, PlatformEvent, ScanWindow, post_event,
@@ -539,7 +541,7 @@ impl Platform for AndroidPlatform {
 
 // jni 0.22.4's macro expansion calls AtomicBool::fetch_update (deprecated since Rust 1.99).
 #[allow(deprecated)]
-const NATIVES: [jni::NativeMethod<'static>; 12] = [
+const NATIVES: [jni::NativeMethod<'static>; 13] = [
     native_method! {
         fn native_back_pressed(),
         fn = native_back_pressed,
@@ -593,6 +595,11 @@ const NATIVES: [jni::NativeMethod<'static>; 12] = [
     native_method! {
         fn native_analyse(pixels: jbyte[], width: jint, height: jint) -> jlong[],
         fn = native_analyse,
+        error_policy = LogErrorAndDefault
+    },
+    native_method! {
+        fn native_front_camera(head: jbyte[], length: jint) -> jint,
+        fn = native_front_camera,
         error_policy = LogErrorAndDefault
     },
     native_method! {
@@ -771,6 +778,21 @@ fn native_analyse<'local>(
     let words = env.new_long_array(result.len())?;
     words.set_region(env, 0, &result)?;
     Ok(words)
+}
+
+/// Reads the lens name from the start of one photo file on the calling Kotlin worker; see
+/// [`front_camera_code`] for the result. Returns data only and never touches UI objects.
+fn native_front_camera<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    head: JByteArray<'local>,
+    length: i32,
+) -> jni::errors::Result<i32> {
+    // Check the size before copying the buffer out of the JVM.
+    if head.len(env)? > EXIF_HEAD_BYTES {
+        return Ok(0);
+    }
+    Ok(front_camera_code(&env.convert_byte_array(&head)?, length))
 }
 
 /// Calls of the large scene model since the models were loaded, for the scan log. Does not wait

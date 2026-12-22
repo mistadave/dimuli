@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use collage_core::{EXIF_HEAD_BYTES, front_camera};
 use image::{ImageDecoder, codecs::jpeg::JpegEncoder, metadata::Orientation};
 
 use super::{
@@ -254,6 +255,15 @@ fn large_runs(state: &Mutex<GalleryState>) -> u64 {
         .map_or(0, Recognizer::large_runs)
 }
 
+/// Reads the lens name like the Android scan does; unknown if the file cannot be read.
+fn front_camera_of(path: &Path) -> Option<bool> {
+    let mut head = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(EXIF_HEAD_BYTES as u64).read_to_end(&mut head))
+        .ok()?;
+    front_camera(&head)
+}
+
 fn thumbnail_record(
     id: u64,
     path: &Path,
@@ -308,6 +318,7 @@ fn thumbnail_record(
         analysed: analysis.is_complete(),
         faces: analysis.faces,
         scene: analysis.scene,
+        front_camera: front_camera_of(path),
         thumbnail: Some(thumbnail),
         ..PhotoRecord::default()
     })
@@ -381,6 +392,7 @@ fn run_scan(
     let mut faces_found = 0u64;
     let mut unknown = 0;
     let mut nature_known = 0;
+    let mut front = 0;
     if state_lock(state).generation == generation {
         post(PlatformEvent::GalleryProgress { token, done, total });
     }
@@ -399,6 +411,7 @@ fn run_scan(
             analysed += usize::from(photo.analysed);
             unknown += usize::from(!photo.analysed);
             nature_known += usize::from(photo.scene.is_some());
+            front += usize::from(photo.front_camera == Some(true));
             faces_found += photo.faces.map_or(0, |faces| u64::from(faces.count));
             photos.push(photo);
         }
@@ -418,7 +431,7 @@ fn run_scan(
     }
     let large_runs = large_runs(state).saturating_sub(large_runs_before);
     log::info!(
-        "scan: stage2 analysed={analysed} known={skipped} faces_found={faces_found} unknown={unknown} nature_known={nature_known} large_runs={large_runs} ms={}",
+        "scan: stage2 analysed={analysed} known={skipped} faces_found={faces_found} unknown={unknown} nature_known={nature_known} large_runs={large_runs} front={front} ms={}",
         started.elapsed().as_millis()
     );
     let complete = state_lock(state).generation == generation;

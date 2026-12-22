@@ -45,6 +45,8 @@ class MainActivity : NativeActivity() {
             analyseNatively(pixels, width, height)
 
         override fun largeRuns(): Long = largeRunsNatively()
+
+        override fun frontCamera(head: ByteArray, length: Int): Int = frontCameraNatively(head, length)
     }
 
     /** Created on first use (the cache dir needs an attached context); one per activity, shut down in [onDestroy]. */
@@ -496,6 +498,13 @@ class MainActivity : NativeActivity() {
      */
     private external fun nativeAnalyse(pixels: ByteArray, width: Int, height: Int): LongArray?
 
+    /**
+     * Rust: `native_front_camera`, JNI signature `([BI)I`. Runs synchronously on the calling scanner worker;
+     * [head] holds the first [length] bytes of a photo file. Returns 0 if unknown, 1 for another camera and
+     * 2 for the front camera.
+     */
+    private external fun nativeFrontCamera(head: ByteArray, length: Int): Int
+
     /** Rust: `native_large_runs`, JNI signature `()J`. Calls of the large scene model so far. */
     private external fun nativeLargeRuns(): Long
 
@@ -527,6 +536,15 @@ class MainActivity : NativeActivity() {
         } catch (e: UnsatisfiedLinkError) {
             Log.w(TAG, "native side not ready", e)
             null
+        }
+
+    /** [nativeFrontCamera] with the same guard; 0 (unknown) if the natives are not registered. */
+    private fun frontCameraNatively(head: ByteArray, length: Int): Int =
+        try {
+            nativeFrontCamera(head, length)
+        } catch (e: UnsatisfiedLinkError) {
+            Log.w(TAG, "native side not ready", e)
+            0
         }
 
     /** [nativeLargeRuns] with the same guard; 0 if the natives are not registered. */

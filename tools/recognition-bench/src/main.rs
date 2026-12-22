@@ -1,5 +1,4 @@
 mod dataset;
-mod exif;
 mod faces;
 mod metrics;
 // The app's own face and scene pipeline, so that the measurements never drift from it.
