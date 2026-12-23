@@ -26,10 +26,10 @@ use scenes::SceneModels;
 pub const RECOGNITION_VERSION: u32 = 4;
 /// The manifest the app was built with; its hashes identify the model files.
 pub(crate) const MANIFEST: &str = include_str!("../../models/manifest.tsv");
-const FACE_INPUT: usize = 320;
-const FACE_SCORE: f32 = 0.60;
+pub(crate) const FACE_INPUT: usize = 320;
+pub(crate) const FACE_SCORE: f32 = 0.60;
 /// Share of the small scene model from which the cascade asks the large one.
-const SCENE_PREFILTER: f32 = 0.200;
+pub(crate) const SCENE_PREFILTER: f32 = 0.200;
 /// Longest edge of a preview that can be analysed.
 pub(crate) const MAX_ANALYSIS_EDGE: u32 = 512;
 

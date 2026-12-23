@@ -1,9 +1,13 @@
+mod motifs;
+
 use std::{fmt::Write as _, path::Path};
 
 use crate::{
     dataset, faces,
     scenes::{PREFILTER_THRESHOLD, SceneModel, SceneVariant, cascade},
 };
+
+pub(crate) use motifs::motif_report;
 
 const SCORES: [f32; 9] = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9];
 const INPUTS: [usize; 3] = [320, 416, 512];
@@ -70,15 +74,16 @@ enum Criterion {
     Selfie,
 }
 
+const FNV_START: u64 = 0xcbf29ce484222325;
+
+fn fnv1a(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
 fn selection_half(relative: &str) -> bool {
-    relative
-        .as_bytes()
-        .iter()
-        .fold(0xcbf29ce484222325u64, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-        })
-        % 2
-        == 0
+    fnv1a(FNV_START, relative.as_bytes()).is_multiple_of(2)
 }
 
 fn classifications(
