@@ -167,7 +167,7 @@ impl PhotoInfo {
     }
 }
 
-/// A gallery suggestion criterion, in K1–K18 order.
+/// A gallery suggestion criterion, in K1–K24 order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Criterion {
@@ -207,11 +207,23 @@ pub enum Criterion {
     GroupPhotos,
     /// Nature landscapes.
     Landscapes,
+    /// Photos of a beach.
+    Beach,
+    /// Photos of a city or architecture.
+    City,
+    /// Photos of lakes and rivers.
+    Water,
+    /// Photos of forest and nature.
+    Forest,
+    /// Photos of animals.
+    Animals,
+    /// Photos of food and drinks.
+    Food,
 }
 
 impl Criterion {
-    /// All supported criteria in K1–K18 order.
-    pub const ALL: [Self; 18] = [
+    /// All supported criteria in K1–K24 order.
+    pub const ALL: [Self; 24] = [
         Self::SameDay,
         Self::Event,
         Self::SamePlace,
@@ -230,24 +242,37 @@ impl Criterion {
         Self::Orientation,
         Self::GroupPhotos,
         Self::Landscapes,
+        Self::Beach,
+        Self::City,
+        Self::Water,
+        Self::Forest,
+        Self::Animals,
+        Self::Food,
     ];
 
-    /// Returns the criterion number from 1 to 18.
+    /// Returns the criterion number from 1 to 24.
     pub const fn number(self) -> u8 {
         self as u8
     }
 
     /// Whether this criterion finds nothing without location or altitude metadata.
     pub const fn needs_location(self) -> bool {
-        matches!(
-            self,
-            Self::SamePlace | Self::Trip | Self::Revisits | Self::GoldenHour
-        )
+        matches!(self, Self::SamePlace | Self::Trip | Self::Revisits)
     }
 
     /// Whether this criterion picks photos by the motif they show, with or without a location.
     pub const fn is_motif(self) -> bool {
-        matches!(self, Self::Mountains)
+        matches!(
+            self,
+            Self::Mountains
+                | Self::GoldenHour
+                | Self::Beach
+                | Self::City
+                | Self::Water
+                | Self::Forest
+                | Self::Animals
+                | Self::Food
+        )
     }
 
     /// Whether location metadata can shape the suggestions of this criterion, so that they become
@@ -376,8 +401,6 @@ pub enum SuggestionTitle {
         /// Last local day; the end of the month for a monthly group.
         last: Date,
     },
-    /// Photos during golden or blue hour.
-    GoldenHour,
     /// Favourite photos.
     Favorites,
     /// A gallery album.
@@ -450,7 +473,7 @@ pub struct SuggestParams {
     pub min_select: usize,
     /// Largest number of photos a suggestion may select.
     pub max_select: usize,
-    /// Overlap above which two suggestions are duplicates. Trips, mountains, selfies, group photos
+    /// Overlap above which two suggestions are duplicates. Trips, motifs, selfies, group photos
     /// and landscapes are only compared within their criterion, except for the start screen.
     pub dedupe_jaccard: f32,
     /// Age in days at which the recency score is halved.
@@ -542,8 +565,6 @@ pub struct SuggestParams {
     pub golden_min_deg: f32,
     /// Highest solar elevation for golden or blue hour.
     pub golden_max_deg: f32,
-    /// Minimum photos during golden or blue hour.
-    pub golden_min: usize,
     /// Minimum favourite photos.
     pub favorites_min: usize,
     /// Minimum photos in an album.
@@ -627,7 +648,6 @@ impl Default for SuggestParams {
             mountain_title_altitude_m: 1000.0,
             golden_min_deg: -4.0,
             golden_max_deg: 6.0,
-            golden_min: 4,
             favorites_min: 4,
             album_min: 4,
             selfie_face_area: 0.12,
@@ -683,11 +703,11 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
     let mut groups = time::groups(&collapsed, &events, today_local, params);
     let places = home::Places::find(&collapsed, today_local, params);
     let trips = trip::groups(&collapsed, &places, params);
-    groups.extend(analysis::mountain_groups(
+    groups.extend(analysis::all_motif_groups(
         &collapsed, &trips, &events, params,
     ));
     groups.extend(trips);
-    groups.extend(place::groups(&collapsed, places, params));
+    groups.extend(place::groups(places, params));
     groups.extend(holiday::groups(&collapsed, today_local, params));
     groups.extend(library::groups(&collapsed, params));
     groups.extend(analysis::groups(&collapsed, params));
@@ -970,24 +990,25 @@ mod tests {
     }
 
     #[test]
-    fn criterion_all_lists_eighteen_criteria_in_k_order() {
+    fn criterion_all_lists_all_criteria_in_k_order() {
         assert_eq!(
             Criterion::ALL.map(Criterion::number),
-            [
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
-            ]
+            std::array::from_fn(|index| u8::try_from(index + 1).unwrap_or(0))
         );
         let location: Vec<_> = Criterion::ALL
             .into_iter()
             .filter(|criterion| criterion.needs_location())
             .map(Criterion::number)
             .collect();
-        assert_eq!(location, [3, 5, 6, 11]);
+        assert_eq!(location, [3, 5, 6]);
         let location: Vec<_> = Criterion::ALL
             .into_iter()
             .filter(|criterion| criterion.uses_location())
             .map(Criterion::number)
             .collect();
-        assert_eq!(location, [2, 3, 5, 6, 8, 10, 11, 16]);
+        assert_eq!(
+            location,
+            [2, 3, 5, 6, 8, 10, 11, 16, 19, 20, 21, 22, 23, 24]
+        );
     }
 }

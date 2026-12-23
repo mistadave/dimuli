@@ -7,11 +7,7 @@ use super::home::Places;
 use super::time::date_range;
 use super::{Criterion, Date, Group, PhotoInfo, SuggestParams, SuggestionTitle};
 
-pub(crate) fn groups<'a>(
-    photos: &[&'a PhotoInfo],
-    places: Places<'a>,
-    params: &SuggestParams,
-) -> Vec<Group<'a>> {
+pub(crate) fn groups<'a>(places: Places<'a>, params: &SuggestParams) -> Vec<Group<'a>> {
     let home = places.home.map(|home| home.cluster);
     let mut groups = Vec::new();
     for (index, photos) in places.clusters.into_iter().enumerate() {
@@ -50,24 +46,17 @@ pub(crate) fn groups<'a>(
             (false, None) => {}
         }
     }
-    let golden: Vec<_> = photos
-        .iter()
-        .copied()
-        .filter(|photo| {
-            photo.gps.is_some_and(|gps| {
-                (params.golden_min_deg..=params.golden_max_deg)
-                    .contains(&sun_elevation_deg(photo.taken_utc_ms, gps))
-            })
-        })
-        .collect();
-    if golden.len() >= params.golden_min {
-        groups.push(group(
-            Criterion::GoldenHour,
-            SuggestionTitle::GoldenHour,
-            golden,
-        ));
-    }
     groups
+}
+
+/// Whether the photo was taken with the sun around the horizon (golden or blue hour), judged by
+/// its capture time and location; `false` without a valid location.
+pub(crate) fn is_golden_light(photo: &PhotoInfo, params: &SuggestParams) -> bool {
+    // An invalid location gives a NaN elevation, which no range contains.
+    photo.gps.is_some_and(|gps| {
+        (params.golden_min_deg..=params.golden_max_deg)
+            .contains(&sun_elevation_deg(photo.taken_utc_ms, gps))
+    })
 }
 
 fn revisit_count(photos: &[&PhotoInfo], params: &SuggestParams) -> Option<u16> {
@@ -335,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn without_location_none_of_the_five_criteria_are_present() {
+    fn without_location_no_criterion_that_needs_it_is_present() {
         let photos = daily(0, 50);
         assert!(find_home(&photos).is_none());
         assert!(
@@ -450,7 +439,7 @@ mod tests {
                 .map(|s| s.photos.as_slice()),
             Some([0, 1, 2, 3].as_slice())
         );
-        assert!(only(&sun_photos(6, HOME, 19 * 60, 3), Criterion::GoldenHour).is_empty());
+        assert!(only(&sun_photos(6, HOME, 19 * 60, 2), Criterion::GoldenHour).is_empty());
     }
 
     #[test]

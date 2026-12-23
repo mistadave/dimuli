@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{ColorStats, Date, FaceInfo, GeoPoint, PhotoInfo, SceneInfo};
+use super::{ColorStats, Criterion, Date, FaceInfo, GeoPoint, PhotoInfo, SceneInfo};
 
 /// Returns the date used as "today" in gallery suggestion tests.
 pub(crate) const fn fixed_today() -> Date {
@@ -123,6 +123,25 @@ impl PhotoBuilder {
     pub(crate) fn mountain(mut self, score: f32) -> Self {
         if let Some(scene) = &mut self.0.scene {
             scene.mountain = score;
+        }
+        self
+    }
+
+    /// Sets the score behind a motif criterion, on top of the scene analysis set before.
+    pub(crate) fn motif(mut self, criterion: Criterion, score: f32) -> Self {
+        if let Some(scene) = &mut self.0.scene {
+            let slot = match criterion {
+                Criterion::Mountains => &mut scene.mountain,
+                Criterion::Beach => &mut scene.beach,
+                Criterion::City => &mut scene.city,
+                Criterion::Water => &mut scene.water,
+                Criterion::Forest => &mut scene.forest,
+                Criterion::Animals => &mut scene.animal,
+                Criterion::Food => &mut scene.food,
+                Criterion::GoldenHour => &mut scene.sunset,
+                _ => unreachable!("fixture: no motif score for this criterion"),
+            };
+            *slot = score;
         }
         self
     }

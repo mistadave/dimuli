@@ -246,7 +246,6 @@ pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
             criterion_name(*criterion),
             motif_span(*first, *last)
         ),
-        SuggestionTitle::GoldenHour => "Abendstimmung".to_owned(),
         SuggestionTitle::Favorites => "Deine Favoriten".to_owned(),
         SuggestionTitle::Album { name } => name.to_string(),
         SuggestionTitle::Selfies { first, last } => {
@@ -332,6 +331,12 @@ pub(crate) fn criterion_name(criterion: Criterion) -> &'static str {
         Criterion::Orientation => "Gleiche Ausrichtung",
         Criterion::GroupPhotos => "Gruppenfotos",
         Criterion::Landscapes => "Landschaften",
+        Criterion::Beach => "Am Strand",
+        Criterion::City => "In der Stadt",
+        Criterion::Water => "Seen & Flüsse",
+        Criterion::Forest => "Wald & Natur",
+        Criterion::Animals => "Tiere",
+        Criterion::Food => "Essen & Getränke",
     }
 }
 
@@ -591,7 +596,13 @@ mod tests {
             criterion_card_title(&motif(date(2026, 7, 1), date(2026, 7, 1))),
             "1. Juli 2026"
         );
-        assert_eq!(t(SuggestionTitle::GoldenHour), "Abendstimmung");
+        let evening = SuggestionTitle::Motif {
+            criterion: Criterion::GoldenHour,
+            first: date(2026, 7, 1),
+            last: date(2026, 7, 31),
+        };
+        assert_eq!(criterion_card_title(&evening), "Juli 2026");
+        assert_eq!(t(evening), "Abendstimmung · Juli 2026");
         assert_eq!(t(SuggestionTitle::Favorites), "Deine Favoriten");
         assert_eq!(
             t(SuggestionTitle::Album {
@@ -650,7 +661,7 @@ mod tests {
     fn criterion_names_cover_all_eighteen() {
         let names: std::collections::BTreeSet<&str> =
             Criterion::ALL.iter().map(|&c| criterion_name(c)).collect();
-        assert_eq!(names.len(), 18);
+        assert_eq!(names.len(), 24);
         assert!(names.contains("Gruppenfotos"));
         assert!(names.contains("Landschaften"));
         assert!(names.iter().all(|n| !n.is_empty()));

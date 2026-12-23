@@ -288,7 +288,7 @@ impl Controller {
         on!(on_explain_dismiss, |c| c
             .update_gallery(AppState::explainer_dismiss));
         on!(on_open_criterion, |c, number| {
-            // Criterion numbers are 1..=18 (K1..K18); anything else is ignored.
+            // Criterion numbers are 1..=24 (K1..K24); anything else is ignored.
             let criterion = usize::try_from(number)
                 .ok()
                 .and_then(|n| n.checked_sub(1))
@@ -2533,6 +2533,177 @@ mod tests {
             Revocation::SystemWhileOpening,
         ] {
             revoke_mixed_suggestions(way)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn motif_card_opens_original_selection() -> TestResult {
+        let mut state = consented();
+        state.start_gallery(facts(true, true));
+        state.sync_gallery_version(Some(VERSION.to_owned()));
+        // Three beach photos of one day among others.
+        let photos: Vec<_> = (1..=5_u64)
+            .map(|id| {
+                let mut record = placed(id, 20, 8 + id as i64, LATITUDE, false);
+                let mut scores = [0.0; SceneInfo::COUNT];
+                scores[2] = if id <= 3 { 1.0 } else { 0.0 };
+                record.scene = SceneInfo::from_scores(scores);
+                record
+            })
+            .collect();
+        for kind in [BatchKind::Base, BatchKind::Extra] {
+            state.gallery_batch(GalleryBatch {
+                kind,
+                photos: photos.clone(),
+            });
+        }
+        let job = state.begin_analyze().ok_or("no analysis")?;
+        state.finish_analyze(AnalyzeResult {
+            seq: job.seq,
+            colors: Vec::new(),
+            failed: job.items.iter().map(|(id, _)| *id).collect(),
+        });
+        suggest_now(&mut state)?;
+        let beach = of(&state, Criterion::Beach);
+        let card = beach.first().ok_or("no beach card")?;
+        assert_eq!(card.photos, [1, 2, 3]);
+        let key = state.gallery.card_keys.key(&card.photos).ok_or("no key")?;
+        assert!(state.open_catalog() || state.screen == Screen::Catalog);
+        state.screen = Screen::CatalogCriterion(Criterion::Beach);
+        assert!(state.view_suggestion(key));
+        assert_eq!(
+            state.edit_preview(),
+            [GalleryCommand::OpenPhotos { ids: vec![1, 2, 3] }]
+        );
+
+        // Withdrawing the location drops the held card and the running opening at once.
+        state.gallery.start_cards = beach.clone();
+        state.gallery.refresh_card_keys();
+        state.set_location_enabled(false);
+        assert!(state.viewer.is_none() && state.screen == Screen::Start);
+        assert!(of(&state, Criterion::Beach).is_empty());
+        assert!(
+            state
+                .gallery
+                .start_cards
+                .iter()
+                .all(|s| s.criterion != Criterion::Beach)
+        );
+        assert!(!state.view_suggestion(key));
+
+        state.gallery.dirty = true;
+        suggest_now(&mut state)?;
+        let rebuilt = of(&state, Criterion::Beach);
+        assert_eq!(
+            rebuilt.first().map(|s| s.photos.as_slice()),
+            Some(&[1, 2, 3][..])
+        );
+        Ok(())
+    }
+
+    /// Three visible sunsets without location, one photo with the sun low and no visible sunset, one
+    /// with both, and an outing that only the sun makes an evening.
+    fn evening_gallery() -> Vec<PhotoRecord> {
+        let at = |id: u64, days_ago, hours, visual: bool, located: bool| {
+            let mut record = placed(id, days_ago, hours, LATITUDE, false);
+            let mut scores = [0.0; SceneInfo::COUNT];
+            scores[8] = if visual { 1.0 } else { 0.0 };
+            record.scene = SceneInfo::from_scores(scores);
+            if !located {
+                record.gps = None;
+                record.altitude_m = None;
+            }
+            record
+        };
+        vec![
+            at(1, 20, 14, true, false),
+            at(2, 20, 14, true, false),
+            at(3, 20, 14, true, false),
+            at(4, 20, 15, false, true),
+            at(5, 20, 15, true, true),
+            at(11, 10, 15, false, true),
+            at(12, 10, 15, false, true),
+            at(13, 10, 15, false, true),
+        ]
+    }
+
+    #[test]
+    fn golden_hour_revoke_keeps_only_visual() -> TestResult {
+        for toggle in [true, false] {
+            let mut state = consented();
+            state.start_gallery(facts(true, true));
+            state.sync_gallery_version(Some(VERSION.to_owned()));
+            let photos = evening_gallery();
+            // The premise of the solar photos.
+            for record in photos.iter().filter(|r| r.gps.is_some()) {
+                let (time, gps) = record.taken_utc_ms.zip(record.gps).ok_or("unplaced")?;
+                let elevation = collage_core::suggest::geo::sun_elevation_deg(time, gps);
+                assert!((-4.0..=6.0).contains(&elevation), "{elevation}");
+            }
+            for kind in [BatchKind::Base, BatchKind::Extra] {
+                state.gallery_batch(GalleryBatch {
+                    kind,
+                    photos: photos.clone(),
+                });
+            }
+            let job = state.begin_analyze().ok_or("no analysis")?;
+            state.finish_analyze(AnalyzeResult {
+                seq: job.seq,
+                colors: Vec::new(),
+                failed: job.items.iter().map(|(id, _)| *id).collect(),
+            });
+            suggest_now(&mut state)?;
+
+            let sizes = |state: &AppState| {
+                let mut sizes: Vec<_> = of(state, Criterion::GoldenHour)
+                    .iter()
+                    .map(|s| s.group_size)
+                    .collect();
+                sizes.sort_unstable();
+                sizes
+            };
+            assert_eq!(sizes(&state), [3, 5]);
+            let same_day = of(&state, Criterion::SameDay);
+            assert!(!same_day.is_empty());
+
+            // A card that only the sun explains is being opened from its preview.
+            let golden = of(&state, Criterion::GoldenHour);
+            let solar = golden
+                .iter()
+                .find(|s| s.photos.iter().all(|id| *id >= 11))
+                .ok_or("no solar card")?;
+            let key = state.gallery.card_keys.key(&solar.photos).ok_or("no key")?;
+            state.gallery.start_cards = golden.clone();
+            state.gallery.refresh_card_keys();
+            state.screen = Screen::CatalogCriterion(Criterion::GoldenHour);
+            assert!(state.view_suggestion(key));
+            assert!(!state.edit_preview().is_empty());
+
+            if toggle {
+                state.set_location_enabled(false);
+            } else {
+                state.gallery_access_changed(facts(true, false));
+            }
+
+            assert!(of(&state, Criterion::GoldenHour).is_empty());
+            let cards = &state.gallery.start_cards;
+            assert!(cards.iter().all(|s| s.criterion != Criterion::GoldenHour));
+            assert!(state.viewer.is_none() && state.screen == Screen::Start);
+            assert!(!holds_coordinates(&state));
+            assert_eq!(of(&state, Criterion::SameDay), same_day);
+
+            state.gallery.dirty = true;
+            suggest_now(&mut state)?;
+            let rebuilt = of(&state, Criterion::GoldenHour);
+            assert_eq!(sizes(&state), [4]);
+            assert!(
+                rebuilt
+                    .iter()
+                    .flat_map(|s| &s.photos)
+                    .all(|id| [1, 2, 3, 5].contains(id))
+            );
+            assert!(!state.view_suggestion(key));
         }
         Ok(())
     }

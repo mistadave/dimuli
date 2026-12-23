@@ -231,6 +231,10 @@ fn spread<'a>(photos: &[&'a PhotoInfo], count: usize) -> Vec<&'a PhotoInfo> {
 }
 
 pub(crate) fn jaccard(a: &[u64], b: &[u64]) -> f32 {
+    // Most pairs compared are disjoint, above all the many groups of one criterion; skip the sets.
+    if !a.iter().any(|id| b.contains(id)) {
+        return 0.0;
+    }
     let a: BTreeSet<_> = a.iter().collect();
     let b: BTreeSet<_> = b.iter().collect();
     let intersection = a.intersection(&b).count();
@@ -241,14 +245,11 @@ pub(crate) fn jaccard(a: &[u64], b: &[u64]) -> f32 {
 /// Criteria that pick photos by what they show or where they were taken. Their groups would otherwise
 /// vanish behind the day or event suggestion that happens to contain the same photos.
 fn is_content(criterion: Criterion) -> bool {
-    matches!(
-        criterion,
-        Criterion::Selfies
-            | Criterion::GroupPhotos
-            | Criterion::Landscapes
-            | Criterion::Trip
-            | Criterion::Mountains
-    )
+    criterion.is_motif()
+        || matches!(
+            criterion,
+            Criterion::Selfies | Criterion::GroupPhotos | Criterion::Landscapes | Criterion::Trip
+        )
 }
 
 /// Drops lower-ranked suggestions whose full-size selection overlaps a kept one by more than
@@ -698,12 +699,19 @@ mod tests {
         assert_eq!(jaccard(&[], &[]).total_cmp(&0.0), Ordering::Equal);
     }
 
-    const CONTENT: [Criterion; 5] = [
+    const CONTENT: [Criterion; 12] = [
         Criterion::Selfies,
         Criterion::GroupPhotos,
         Criterion::Landscapes,
         Criterion::Trip,
         Criterion::Mountains,
+        Criterion::GoldenHour,
+        Criterion::Beach,
+        Criterion::City,
+        Criterion::Water,
+        Criterion::Forest,
+        Criterion::Animals,
+        Criterion::Food,
     ];
 
     #[test]

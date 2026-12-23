@@ -85,7 +85,7 @@ export global Backend {
     in property <bool> storage-declined;
     // Photo access is readable (the catalogue shows its rows).
     in property <bool> catalog-access;
-    // One row per criterion in K1..K18 order, disabled rows last.
+    // One row per criterion in K1..K24 order, disabled rows last.
     in property <[CriterionView]> catalog;
     // Name of the open criterion and its suggestions (newest first).
     in property <string> criterion-title;
@@ -219,7 +219,7 @@ export global Backend {
     callback more-suggestions();
     callback explain-continue();
     callback explain-dismiss();
-    // Criterion number 1..18 (`CriterionView.criterion`).
+    // Criterion number 1..24 (`CriterionView.criterion`).
     callback open-criterion(int);
     callback allow-storage();
     callback allow-location();

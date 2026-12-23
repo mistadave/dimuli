@@ -2223,7 +2223,7 @@ mod tests {
             suggestion_of(Criterion::Landscapes, 10, 7),
         ];
         let entries = catalog_entries(&gallery, true, &params);
-        assert_eq!(entries.len(), 18);
+        assert_eq!(entries.len(), 24);
         assert_eq!(
             row(&entries, Criterion::GroupPhotos).map(|e| e.count),
             Some(2)
@@ -2317,5 +2317,55 @@ mod tests {
             state.gallery.access = access;
             assert_eq!(models.snapshot(&state).storage_declined, shown);
         }
+    }
+
+    #[test]
+    fn catalog_contains_all_motifs() {
+        const MOTIFS: [(Criterion, u8, &str); 6] = [
+            (Criterion::Beach, 19, "Am Strand"),
+            (Criterion::City, 20, "In der Stadt"),
+            (Criterion::Water, 21, "Seen & Flüsse"),
+            (Criterion::Forest, 22, "Wald & Natur"),
+            (Criterion::Animals, 23, "Tiere"),
+            (Criterion::Food, 24, "Essen & Getränke"),
+        ];
+        let params = SuggestParams::default();
+        let mut gallery = GalleryState::default();
+        gallery.photos.insert(1, plain_photo(1));
+        for consented in [false, true] {
+            let entries = catalog_entries(&gallery, consented, &params);
+            assert_eq!(entries.len(), 24);
+            for (criterion, number, name) in MOTIFS {
+                assert_eq!(criterion.number(), number);
+                assert_eq!(crate::texts::criterion_name(criterion), name);
+                let entry = row(&entries, criterion);
+                assert!(entry.is_some_and(|e| !e.location_button));
+                assert_eq!(entry.and_then(|e| e.reason), Some("Keine Motivdaten"));
+            }
+        }
+        use collage_core::suggest::SceneInfo;
+        let mut photo = plain_photo(1);
+        photo.scene = SceneInfo::from_scores([0.0; SceneInfo::COUNT]);
+        gallery.photos.insert(1, photo);
+        let entries = catalog_entries(&gallery, false, &params);
+        for (criterion, ..) in MOTIFS {
+            assert_eq!(
+                row(&entries, criterion).and_then(|e| e.reason),
+                Some("Keine passenden Fotos")
+            );
+        }
+        gallery.suggestions = vec![suggestion_of(Criterion::Food, 1, 5)];
+        let hidden = SuggestParams {
+            hidden: vec![Criterion::Beach],
+            ..SuggestParams::default()
+        };
+        let entries = catalog_entries(&gallery, false, &hidden);
+        assert_eq!(entries.len(), 23);
+        assert!(row(&entries, Criterion::Beach).is_none());
+        assert_eq!(
+            entries.first().map(|e| (e.criterion, e.count)),
+            Some((Criterion::Food, 1))
+        );
+        assert_eq!(criterion_rows(&gallery, Criterion::Food), [0]);
     }
 }

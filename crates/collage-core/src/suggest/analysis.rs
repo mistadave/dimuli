@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::place::is_golden_light;
 use super::select::target_size;
 use super::time::date_range;
 use super::{Criterion, Date, Group, PhotoInfo, SuggestParams, SuggestionTitle, days_in_month};
@@ -161,14 +162,75 @@ fn shows_no_portrait(photo: &PhotoInfo, params: &SuggestParams) -> bool {
     })
 }
 
+/// Whether the measured score of the criterion's motif reaches its threshold; `false` for a
+/// criterion without a motif and for unknown or invalid scores.
+fn shows_motif(photo: &PhotoInfo, criterion: Criterion, params: &SuggestParams) -> bool {
+    let Some(scene) = photo.scene else {
+        return false;
+    };
+    let [mountain, beach, city, water, forest, animal, food, sunset] = params.motif_thresholds;
+    let (score, threshold) = match criterion {
+        Criterion::Mountains => (scene.mountain, mountain),
+        Criterion::Beach => (scene.beach, beach),
+        Criterion::City => (scene.city, city),
+        Criterion::Water => (scene.water, water),
+        Criterion::Forest => (scene.forest, forest),
+        Criterion::Animals => (scene.animal, animal),
+        Criterion::Food => (scene.food, food),
+        Criterion::GoldenHour => (scene.sunset, sunset),
+        _ => return false,
+    };
+    (0.0..=1.0).contains(&score) && score >= threshold
+}
+
 /// Whether mountains are clearly the main motif. Only the picture decides: neither the location nor
 /// the altitude or the home area matter.
 fn is_mountain(photo: &PhotoInfo, params: &SuggestParams) -> bool {
-    let [threshold, ..] = params.motif_thresholds;
-    photo
-        .scene
-        .is_some_and(|s| (0.0..=1.0).contains(&s.mountain) && s.mountain >= threshold)
-        && shows_no_portrait(photo, params)
+    shows_motif(photo, Criterion::Mountains, params) && shows_no_portrait(photo, params)
+}
+
+/// K11: a visible sunset, or a photo taken while the sun stood around the horizon. The latter needs
+/// a location, so without one only the picture decides.
+fn is_golden_hour(photo: &PhotoInfo, params: &SuggestParams) -> bool {
+    shows_motif(photo, Criterion::GoldenHour, params) || is_golden_light(photo, params)
+}
+
+/// All motif criteria: mountains (K10), golden hour (K11) and K19–K24. Each criterion groups on its own, so a photo
+/// can appear under several of them.
+pub(crate) fn all_motif_groups<'a>(
+    photos: &[&'a PhotoInfo],
+    trips: &[Group<'a>],
+    events: &[Vec<&'a PhotoInfo>],
+    params: &SuggestParams,
+) -> Vec<Group<'a>> {
+    let mut groups = mountain_groups(photos, trips, events, params);
+    groups.extend(motif_groups(
+        Criterion::GoldenHour,
+        photos,
+        trips,
+        events,
+        |photo| is_golden_hour(photo, params),
+        params,
+    ));
+    // Unlike mountains, these have no face rule: the classifier decides what the main motif is.
+    for criterion in [
+        Criterion::Beach,
+        Criterion::City,
+        Criterion::Water,
+        Criterion::Forest,
+        Criterion::Animals,
+        Criterion::Food,
+    ] {
+        groups.extend(motif_groups(
+            criterion,
+            photos,
+            trips,
+            events,
+            |photo| shows_motif(photo, criterion, params),
+            params,
+        ));
+    }
+    groups
 }
 
 /// K10: mountain photos per outing or month, named after the altitude where one is worth it.
@@ -1031,5 +1093,295 @@ mod tests {
     #[test]
     fn analysis_groups_of_an_empty_gallery_are_empty() {
         assert!(groups(&[], &SuggestParams::default()).is_empty());
+    }
+
+    const NEW_MOTIFS: [Criterion; 6] = [
+        Criterion::Beach,
+        Criterion::City,
+        Criterion::Water,
+        Criterion::Forest,
+        Criterion::Animals,
+        Criterion::Food,
+    ];
+
+    /// A photo that clearly shows `criterion`, without location and face data.
+    fn showing(criterion: Criterion, id: u64, month: u8, day: u8, hour: u8) -> PhotoBuilder {
+        PhotoBuilder::new(id)
+            .local_time(2026, month, day, hour, 0, 0)
+            .scene(0.0)
+            .motif(criterion, 0.95)
+    }
+
+    /// Selected IDs and group size of every suggestion of one criterion, sorted by IDs.
+    fn found(photos: &[PhotoInfo], criterion: Criterion) -> Vec<(Vec<u64>, usize)> {
+        let mut found: Vec<_> = run(photos)
+            .into_iter()
+            .filter(|s| s.criterion == criterion)
+            .map(|s| (s.photos, s.group_size))
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn motif_title(criterion: Criterion, month: u8, first: u8, last: u8) -> SuggestionTitle {
+        let date = |day| Date {
+            year: 2026,
+            month,
+            day,
+        };
+        SuggestionTitle::Motif {
+            criterion,
+            first: date(first),
+            last: date(last),
+        }
+    }
+
+    #[test]
+    fn all_motifs_group_and_share_photos() {
+        for (index, criterion) in NEW_MOTIFS.into_iter().enumerate() {
+            let base = index as u64 * 100;
+            let three = |build: &dyn Fn(PhotoBuilder) -> PhotoBuilder| -> Vec<PhotoInfo> {
+                (0..3_u8)
+                    .map(|i| build(showing(criterion, base + u64::from(i), 7, 4, 10 + i)).build())
+                    .collect()
+            };
+            let ids = vec![(vec![base, base + 1, base + 2], 3)];
+            // Neither location nor faces are needed, and a portrait does not disqualify.
+            assert_eq!(found(&three(&|b| b), criterion), ids, "{criterion:?}");
+            assert_eq!(found(&three(&|b| b.faces(1, 0.5)), criterion), ids);
+            assert_eq!(found(&three(&|b| b.motif(criterion, 0.9)), criterion), ids);
+            assert_eq!(
+                titles(&three(&|b| b), criterion),
+                [motif_title(criterion, 7, 4, 4)]
+            );
+            for other in NEW_MOTIFS.into_iter().filter(|other| *other != criterion) {
+                assert!(found(&three(&|b| b), other).is_empty(), "{other:?}");
+            }
+            for score in [0.0, 0.8999, 1.1, -0.1, f32::NAN, f32::INFINITY] {
+                let photos = three(&|b| b.motif(criterion, score));
+                assert!(
+                    found(&photos, criterion).is_empty(),
+                    "{criterion:?} {score}"
+                );
+            }
+            let mut unknown = three(&|b| b);
+            for photo in &mut unknown {
+                photo.scene = None;
+            }
+            // A missing score is not zero: it must not pass a threshold of zero either.
+            let params = SuggestParams {
+                motif_thresholds: [0.0; crate::suggest::SceneInfo::COUNT - 1],
+                ..SuggestParams::default()
+            };
+            assert!(
+                suggest(&unknown, fixed_today(), &params)
+                    .iter()
+                    .all(|s| !s.criterion.is_motif())
+            );
+            // Each criterion reads its own threshold, in the order of the scores.
+            let mut params = SuggestParams::default();
+            if let Some(threshold) = params.motif_thresholds.get_mut(index + 1) {
+                *threshold = 0.96;
+            }
+            assert!(
+                suggest(&three(&|b| b), fixed_today(), &params)
+                    .iter()
+                    .all(|s| s.criterion != criterion)
+            );
+        }
+        assert_motifs_share_photos();
+    }
+
+    /// Photos of one trip that show every motif, with and without a location.
+    fn assert_motifs_share_photos() {
+        let mut photos: Vec<_> = (0..90_u8)
+            .step_by(3)
+            .map(|i| {
+                PhotoBuilder::new(1000 + u64::from(i))
+                    .local_time(2026, 1 + i / 28, 1 + i % 28, 12, 0, 0)
+                    .gps(47.3769, 8.5417)
+                    .build()
+            })
+            .collect();
+        // Three days far away, some photos without a location.
+        for i in 0..9_u8 {
+            let mut builder = PhotoBuilder::new(u64::from(i))
+                .local_time(2026, 9, 10 + i / 3, 9 + i % 3 * 4, 0, 0)
+                .faces(0, 0.0)
+                .scene(0.8);
+            for criterion in NEW_MOTIFS {
+                builder = builder.motif(criterion, 0.95);
+            }
+            if i % 2 == 0 {
+                builder = builder.gps(46.0, 7.7);
+            }
+            photos.push(builder.build());
+        }
+        let result = run(&photos);
+        for criterion in NEW_MOTIFS
+            .into_iter()
+            .chain([Criterion::Trip, Criterion::Landscapes])
+        {
+            assert!(
+                result
+                    .iter()
+                    .any(|s| s.criterion == criterion && s.group_size == 9),
+                "{criterion:?}: {result:?}"
+            );
+        }
+        for criterion in NEW_MOTIFS {
+            assert_eq!(
+                titles(&photos, criterion),
+                [motif_title(criterion, 9, 10, 12)]
+            );
+        }
+    }
+
+    #[test]
+    fn motif_outings_consume_their_photos_and_months_take_the_rest() {
+        let criterion = Criterion::Animals;
+        // An outing of twelve, an outing of two and a single day in the same month.
+        let mut photos: Vec<_> = (0..12_u8)
+            .map(|i| showing(criterion, u64::from(i), 7, 4, 8 + i).build())
+            .collect();
+        photos.extend([
+            showing(criterion, 20, 7, 10, 10).build(),
+            showing(criterion, 21, 7, 10, 11).build(),
+            showing(criterion, 22, 7, 20, 10).build(),
+        ]);
+        let all = found(&photos, criterion);
+        let sizes: Vec<_> = all.iter().map(|(_, size)| *size).collect();
+        assert_eq!(sizes, [12, 3]);
+        assert_eq!(
+            all.get(1).map(|(ids, _)| ids.as_slice()),
+            Some(&[20, 21, 22][..])
+        );
+        let mut shuffled = photos.clone();
+        shuffled.reverse();
+        shuffled.rotate_left(4);
+        assert_eq!(run(&shuffled), run(&photos));
+    }
+
+    #[test]
+    fn motif_groups_need_three_photos_after_burst_collapse() {
+        for criterion in NEW_MOTIFS {
+            let mut photos: Vec<_> = (0..2_u8)
+                .map(|i| showing(criterion, u64::from(i), 7, 4, 10 + i).build())
+                .collect();
+            let mut burst = showing(criterion, 2, 7, 4, 11).build();
+            burst.taken_utc_ms += 1000;
+            photos.push(burst);
+            assert!(found(&photos, criterion).is_empty());
+            photos.push(showing(criterion, 3, 7, 4, 14).build());
+            assert_eq!(
+                found(&photos, criterion)
+                    .iter()
+                    .map(|(_, n)| n)
+                    .sum::<usize>(),
+                3
+            );
+        }
+    }
+
+    #[test]
+    fn motif_months_follow_the_local_date() {
+        let photos: Vec<_> = [1, 5, 9]
+            .into_iter()
+            .map(|day| {
+                // The first one is still 31 July in UTC.
+                showing(Criterion::Beach, u64::from(day), 8, day, 0)
+                    .local_time(2026, 8, day, 0, 30, 120)
+                    .build()
+            })
+            .collect();
+        assert_eq!(
+            titles(&photos, Criterion::Beach),
+            [motif_title(Criterion::Beach, 8, 1, 31)]
+        );
+    }
+
+    const ZURICH: (f64, f64) = (47.3769, 8.5417);
+    const SYDNEY: (f64, f64) = (-33.8688, 151.2093);
+
+    /// A photo taken at this UTC time, without location; `sunset` is the measured score.
+    fn evening(id: u64, month: u8, day: u8, hour: u8, sunset: f32) -> PhotoBuilder {
+        PhotoBuilder::new(id)
+            .local_time(
+                2026,
+                month,
+                day,
+                hour,
+                u8::try_from(id % 60).unwrap_or(0),
+                0,
+            )
+            .scene(0.0)
+            .motif(Criterion::GoldenHour, sunset)
+    }
+
+    /// Group size of every golden hour suggestion, sorted.
+    fn golden_sizes(photos: &[PhotoInfo]) -> Vec<usize> {
+        let mut sizes: Vec<_> = found(photos, Criterion::GoldenHour)
+            .into_iter()
+            .map(|(_, size)| size)
+            .collect();
+        sizes.sort_unstable();
+        sizes
+    }
+
+    #[test]
+    fn golden_hour_merges_visual_and_solar_once() {
+        let three = |build: &dyn Fn(u8) -> PhotoBuilder| -> Vec<PhotoInfo> {
+            (0..3_u8).map(|i| build(i).build()).collect()
+        };
+        // A visible sunset needs neither a location nor the right time, nor face data.
+        let visual = three(&|i| evening(u64::from(i), 6, 21, 12, 0.95));
+        assert_eq!(found(&visual, Criterion::GoldenHour), [(vec![0, 1, 2], 3)]);
+        assert_eq!(
+            titles(&visual, Criterion::GoldenHour),
+            [motif_title(Criterion::GoldenHour, 6, 21, 21)]
+        );
+        assert!(golden_sizes(&visual[..2]).is_empty());
+
+        // The sun decides without any picture, north and south, at the right longitude only.
+        let solar = |month, hour, (lat, lon): (f64, f64)| {
+            three(&|i| {
+                PhotoBuilder::new(u64::from(i))
+                    .local_time(2026, month, 21, hour, i, 0)
+                    .gps(lat, lon)
+            })
+        };
+        assert_eq!(golden_sizes(&solar(6, 19, ZURICH)), [3]);
+        assert_eq!(golden_sizes(&solar(12, 9, SYDNEY)), [3]);
+        assert!(golden_sizes(&solar(6, 19, (ZURICH.0, 100.0))).is_empty());
+        assert!(golden_sizes(&solar(6, 12, ZURICH)).is_empty());
+        for gps in [(91.0, 8.5), (47.0, 181.0), (f64::NAN, 8.5)] {
+            assert!(golden_sizes(&solar(6, 19, gps)).is_empty(), "{gps:?}");
+        }
+
+        // Unknown and invalid scores do not count, but leave the solar rule untouched.
+        for score in [0.0, 0.8999, 1.1, f32::NAN, f32::INFINITY] {
+            let photos = three(&|i| evening(u64::from(i), 6, 21, 12, score));
+            assert!(golden_sizes(&photos).is_empty(), "{score}");
+            let located =
+                three(&|i| evening(u64::from(i), 6, 21, 19, score).gps(ZURICH.0, ZURICH.1));
+            assert_eq!(golden_sizes(&located), [3], "{score}");
+        }
+
+        // Both reasons on the same photos give each photo once, mixed with single-reason ones.
+        let both = three(&|i| evening(u64::from(i), 6, 21, 19, 0.95).gps(ZURICH.0, ZURICH.1));
+        assert_eq!(found(&both, Criterion::GoldenHour), [(vec![0, 1, 2], 3)]);
+        let mut mixed = both;
+        mixed.push(evening(3, 6, 21, 19, 0.95).build());
+        mixed.push(evening(4, 6, 21, 19, 0.0).gps(ZURICH.0, ZURICH.1).build());
+        // Two more weeks of evenings without an outing fall into the month.
+        mixed.extend([2, 9, 16].map(|day| evening(u64::from(day) + 10, 6, day, 12, 0.95).build()));
+        mixed.sort_by_key(|photo| photo.taken_utc_ms);
+        assert_eq!(golden_sizes(&mixed), [3, 5]);
+        let shown: Vec<u64> = found(&mixed, Criterion::GoldenHour)
+            .into_iter()
+            .flat_map(|(ids, _)| ids)
+            .collect();
+        let unique: BTreeSet<_> = shown.iter().collect();
+        assert_eq!(unique.len(), shown.len());
     }
 }
