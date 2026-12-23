@@ -11,7 +11,11 @@ mod timing;
 use std::{env, path::Path};
 
 fn main() {
-    if run().is_err() {
+    if let Err(error) = run() {
+        // Only the motif report has errors that are known to name no private data.
+        if let Some(error) = error.downcast_ref::<dataset::MotifError>() {
+            eprintln!("{error}");
+        }
         eprintln!("Recognition comparison failed; check arguments, model and dataset.");
         std::process::exit(1);
     }
@@ -50,9 +54,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             input,
             option(&args, "--threads").unwrap_or("1,4"),
             option(&args, "--seconds").unwrap_or("60").parse()?,
-            scene_load(&args)?,
+            time_load(&args)?,
         ),
         Some("sizes") => timing::sizes(models),
+        Some("motif-report") => motif_report(&args, models),
         Some("scene") => {
             let image = Path::new(option(&args, "--image").ok_or("missing image")?);
             let variant = option(&args, "--variant")
@@ -65,22 +70,70 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// `--variant` adds a scene variant to the timing, without it only faces run.
-fn scene_load(
-    args: &[String],
-) -> Result<Option<(scenes::SceneVariant, f64)>, Box<dyn std::error::Error>> {
+/// Takes exactly its own options: there is no per-photo output to ask for.
+fn motif_report(args: &[String], models: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let usage = || {
+        dataset::MotifError::new(
+            "usage: motif-report --models DIR --dataset DIR --labels FILE --out DIR [--selection-only]",
+        )
+    };
+    let mut selection_only = false;
+    let mut rest = args.iter().skip(1);
+    while let Some(flag) = rest.next() {
+        match flag.as_str() {
+            "--selection-only" => selection_only = true,
+            "--models" | "--dataset" | "--labels" | "--out" => {
+                rest.next().ok_or_else(usage)?;
+            }
+            _ => return Err(usage().into()),
+        }
+    }
+    let path = |name| option(args, name).map(Path::new).ok_or_else(usage);
+    metrics::motif_report(
+        models,
+        path("--dataset")?,
+        path("--labels")?,
+        path("--out")?,
+        selection_only,
+    )
+}
+
+/// `--variant` adds a scene variant to the timing and `--motif-policy` the nine motif scores,
+/// without either only faces run.
+fn time_load(args: &[String]) -> Result<timing::Load, Box<dyn std::error::Error>> {
+    let share = match option(args, "--candidate-share") {
+        Some(share) => {
+            let share = share.parse()?;
+            if !(0.0..=1.0).contains(&share) {
+                return Err("candidate share must be between 0 and 1".into());
+            }
+            Some(share)
+        }
+        None => None,
+    };
+    if let Some(name) = option(args, "--motif-policy") {
+        let policy = scenes::MotifPolicy::from_name(name)
+            .ok_or("motif policy must be full, full-with-nature or old-gate")?;
+        if option(args, "--variant").is_some() {
+            return Err("--variant and --motif-policy exclude each other".into());
+        }
+        // Only the old gate skips photos, and its share has to be a measured one.
+        let share = match (policy, share) {
+            (scenes::MotifPolicy::OldGate, Some(share)) => share,
+            (scenes::MotifPolicy::OldGate, None) => {
+                return Err("old-gate needs --candidate-share".into());
+            }
+            (_, None) => 1.0,
+            (_, Some(_)) => return Err("this policy has no candidate share".into()),
+        };
+        return Ok(timing::Load::Motifs(policy, share));
+    }
     let Some(letter) = option(args, "--variant") else {
-        return Ok(None);
+        return Ok(timing::Load::Faces);
     };
     let variant = scenes::SceneVariant::from_letter(letter).ok_or("variant must be A, B or C")?;
-    let share = match option(args, "--candidate-share") {
-        Some(share) => share.parse()?,
-        None => metrics::last_candidate_share().unwrap_or(0.3),
-    };
-    if !(0.0..=1.0).contains(&share) {
-        return Err("candidate share must be between 0 and 1".into());
-    }
-    Ok(Some((variant, share)))
+    let share = share.or_else(metrics::last_candidate_share).unwrap_or(0.3);
+    Ok(timing::Load::Scene(variant, share))
 }
 
 fn classify_scene(
