@@ -78,8 +78,10 @@ Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature, mountai
   Kartenschlüssel und Vorschau). `pick_for_start` und `fill_start` verhindern überlappende Startkarten selbst.
 - **Motivgruppen (bisher K10):** Treffer ist der Motivwert ab `motif_thresholds` (vorläufig 0,90) ohne grosses Gesicht. `motif_groups`
   gruppiert erst je Reise, dann je Ereignis, den Rest je Kalendermonat, jeweils ab `motif_min` (3) Fotos und ohne Doppelte innerhalb
-  des Kriteriums. `Criterion::is_motif` kennzeichnet diese Kriterien; `uses_location` (Orts-Kriterien und Motive) entscheidet, welche
-  Vorschläge beim Widerruf der Ortsfreigabe sofort verworfen und neu gerechnet werden. K10 ist kein `needs_location`-Kriterium.
+  des Kriteriums. `Criterion::is_motif` kennzeichnet diese Kriterien; K10 ist kein `needs_location`-Kriterium. `uses_location` entscheidet, welche
+  Vorschläge beim Widerruf der Ortsfreigabe sofort verworfen und aus den bereinigten Fotos neu gerechnet werden: Orts-Kriterien,
+  Motive, Ereignisse und Ausrichtung (Ortssprünge trennen Ereignisse) sowie Monat/Jahreszeit/Jahr (Jahreszeit südlich gespiegelt).
+  Auch die grosse Vorschau mit ihrer kopierten Liste wird dabei geschlossen.
   Ab `mountain_title_altitude_m` (1000 m) steht die Höhe im Titel.
 - **Gruppenfotos (K17):** ab 3 erkannten Gesichtern (`group_faces`), je mindestens 4 Fotos im Monat.
 - **Landschaften (K18):** Naturwert ab 0,60 (`landscape_nature`) und grösstes Gesicht höchstens 2 % des Bildes

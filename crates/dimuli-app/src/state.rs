@@ -1227,6 +1227,17 @@ impl AppState {
     fn drop_gallery_locations(&mut self) {
         self.gallery.drop_locations();
         self.cancel_pending_suggestion();
+        self.drop_viewer();
+    }
+
+    /// Closes the preview: its copied list keeps titles and groups that may come from locations.
+    fn drop_viewer(&mut self) {
+        let opening = self.opening_from_preview();
+        self.close_viewer();
+        // The photos still being opened are only accepted on the preview or the start screen.
+        if opening {
+            self.screen = Screen::Start;
+        }
     }
 
     /// A later access report: like [`AppState::apply_gallery_access`], plus the deletion that a lost

@@ -251,10 +251,13 @@ impl Criterion {
     }
 
     /// Whether location metadata can shape the suggestions of this criterion, so that they become
-    /// invalid when the location consent is withdrawn. Motif groups take outings and an altitude in
-    /// the title from it, although they need neither.
+    /// invalid when the location consent is withdrawn. Beyond the criteria that need it: motif
+    /// groups take outings and an altitude in the title from it, events (and their orientation
+    /// variants) are split where the place jumps, and a season is mirrored south of the equator.
     pub const fn uses_location(self) -> bool {
-        self.needs_location() || self.is_motif()
+        self.needs_location()
+            || self.is_motif()
+            || matches!(self, Self::Event | Self::Period | Self::Orientation)
     }
 }
 
@@ -985,6 +988,6 @@ mod tests {
             .filter(|criterion| criterion.uses_location())
             .map(Criterion::number)
             .collect();
-        assert_eq!(location, [3, 5, 6, 10, 11]);
+        assert_eq!(location, [2, 3, 5, 6, 8, 10, 11, 16]);
     }
 }

@@ -1245,7 +1245,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo};
+    use collage_core::suggest::{
+        Criterion, Date, FaceInfo, GeoPoint, SceneInfo, Suggestion, SuggestionTitle,
+    };
 
     use crate::analysis_cache::fnv1a64;
     use crate::gallery::{GalleryAccess, StoredRights};
@@ -2263,6 +2265,275 @@ mod tests {
         blocked.finish()?;
         assert!(dir.has("analysis.bin"));
         assert!(!dir.has("locations.bin") && !dir.has("locations.bin.tmp"));
+        Ok(())
+    }
+
+    // --- location revocation with mixed suggestions ---
+
+    /// Away from [`LATITUDE`]/[`LONGITUDE`] by about 110 km and 220 km.
+    const TRIP_LATITUDE: f64 = 48.4;
+    const JUMP_LATITUDE: f64 = 49.4;
+    const HOUR_MS: i64 = 3_600_000;
+
+    fn mixed_today() -> Date {
+        today_from(1_800_000_000_000, 0)
+    }
+
+    /// One analysed photo `hours` after the start of the day `days_ago`.
+    fn placed(id: u64, days_ago: i64, hours: i64, latitude: f64, mountain: bool) -> PhotoRecord {
+        let mut scores = [0.0; SceneInfo::COUNT];
+        scores[1] = if mountain { 1.0 } else { 0.0 };
+        let day = mixed_today().days() - days_ago;
+        PhotoRecord {
+            // A minute apart per id, so that no two photos form a burst.
+            taken_utc_ms: Some((day * 24 + hours) * HOUR_MS + i64::from(id as u32 % 100) * 60_000),
+            date_exact: true,
+            faces: Some(FaceInfo {
+                count: 0,
+                largest_area: 0.0,
+            }),
+            scene: SceneInfo::from_scores(scores),
+            gps: Some(GeoPoint {
+                lat: latitude,
+                lon: LONGITUDE,
+            }),
+            altitude_m: Some(if mountain { 2350.0 } else { 400.0 }),
+            ..photo(id, 1, true)
+        }
+    }
+
+    /// Everyday photos at home, a trip with three mountain photos, and a day on which the place jumps.
+    fn mixed_gallery() -> Vec<PhotoRecord> {
+        let mut photos: Vec<_> = (0..20_u64)
+            .map(|i| placed(100 + i, 300 - 5 * i as i64, 12, LATITUDE, false))
+            .collect();
+        for day in 0..3_u64 {
+            for hour in 0..3_u64 {
+                let id = 200 + 3 * day + hour;
+                let at = 9 + 4 * hour as i64;
+                photos.push(placed(id, 60 - day as i64, at, TRIP_LATITUDE, hour == 0));
+            }
+        }
+        for i in 0..10_u64 {
+            let latitude = if i < 5 { LATITUDE } else { JUMP_LATITUDE };
+            photos.push(placed(300 + i, 30, 10 + i as i64 / 5, latitude, false));
+        }
+        photos
+    }
+
+    fn report(state: &mut AppState, kind: BatchKind) {
+        state.gallery_batch(GalleryBatch {
+            kind,
+            photos: mixed_gallery(),
+        });
+    }
+
+    fn suggest_now(state: &mut AppState) -> Result<(), Box<dyn Error>> {
+        let job = state
+            .begin_suggest(mixed_today())
+            .ok_or("nothing to suggest")?;
+        state.finish_suggest(run_suggest(job));
+        Ok(())
+    }
+
+    fn of(state: &AppState, criterion: Criterion) -> Vec<Suggestion> {
+        let found = state.gallery.suggestions.iter();
+        found
+            .filter(|s| s.criterion == criterion)
+            .cloned()
+            .collect()
+    }
+
+    fn shows_location(state: &AppState) -> bool {
+        let gallery = &state.gallery;
+        let cards = gallery.suggestions.iter().chain(&gallery.start_cards);
+        // Listed here rather than asked from `uses_location`, which is under test.
+        cards.into_iter().any(|card| {
+            use Criterion::{
+                Event, GoldenHour, Mountains, Orientation, Period, Revisits, SamePlace, Trip,
+            };
+            matches!(
+                card.criterion,
+                SamePlace | Trip | Revisits | GoldenHour | Mountains | Event | Period | Orientation
+            )
+        })
+    }
+
+    fn holds_coordinates(state: &AppState) -> bool {
+        let photos = state.gallery.photos.values();
+        photos
+            .into_iter()
+            .any(|p| p.gps.is_some() || p.altitude_m.is_some())
+            || !state.gallery.cache.locations.is_empty()
+    }
+
+    /// How the location is withdrawn, and what the preview is doing at that moment.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Revocation {
+        Toggle,
+        SystemOnPreview,
+        SystemWhileOpening,
+    }
+
+    fn revoke_mixed_suggestions(way: Revocation) -> TestResult {
+        let dir = TestDir::new()?;
+        let mut state = consented();
+        let commands = state.start_gallery(facts(true, true));
+        let old_token = scan_token(&commands).ok_or("no scan")?;
+        state.sync_gallery_version(Some(VERSION.to_owned()));
+        report(&mut state, BatchKind::Base);
+        report(&mut state, BatchKind::Extra);
+        let job = state.begin_analyze().ok_or("no analysis")?;
+        state.finish_analyze(AnalyzeResult {
+            seq: job.seq,
+            colors: Vec::new(),
+            failed: job.items.iter().map(|(id, _)| *id).collect(),
+        });
+        suggest_now(&mut state)?;
+        state.gallery_progress(old_token, 20, 39);
+
+        let mountains = of(&state, Criterion::Mountains);
+        let title = SuggestionTitle::Mountains { altitude_m: 2350 };
+        assert_eq!(mountains.first().map(|s| &s.title), Some(&title));
+        for criterion in [Criterion::Trip, Criterion::SamePlace] {
+            assert!(!of(&state, criterion).is_empty(), "{criterion:?}");
+        }
+        let jumped = |s: &Suggestion| s.photos.iter().all(|id| *id >= 300);
+        let events = of(&state, Criterion::Event);
+        assert_eq!(events.iter().filter(|s| jumped(s)).count(), 2);
+        assert!(shows_location(&state) && !state.gallery.start_cards.is_empty());
+
+        // A save is held just before publication, the scan and a suggestion job are still running.
+        let save = state.save_command().ok_or("nothing to save")?;
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (resume, resume_rx): (Sender<()>, Receiver<()>) = mpsc::channel();
+        let store = StoreHandle::spawn_with_hook(
+            dir.0.clone(),
+            |_| {},
+            move || {
+                let _ = ready_tx.send(());
+                let _ = resume_rx.recv_timeout(WAIT);
+            },
+        )?;
+        run_store_command(&store, &save, &state);
+        ready_rx.recv_timeout(WAIT)?;
+        state.gallery.dirty = true;
+        let stale = state.begin_suggest(mixed_today()).ok_or("no job")?;
+
+        let old_keys: Vec<_> = mountains
+            .iter()
+            .filter_map(|s| state.gallery.card_keys.key(&s.photos))
+            .collect();
+        assert!(!old_keys.is_empty());
+        state.screen = Screen::CatalogCriterion(Criterion::Mountains);
+        if way == Revocation::Toggle {
+            state.screen = Screen::Settings;
+            state.pending_open = mountains.first().map(|s| s.photos.clone());
+            state.confirm_new_collage = true;
+        } else {
+            assert!(state.view_suggestion(old_keys[0]));
+            if way == Revocation::SystemWhileOpening {
+                assert!(!state.edit_preview().is_empty());
+            }
+        }
+        let thumbnails = state.gallery.thumbnails.clone();
+        let analysis = state.gallery.cache.entries.clone();
+        let known = state.known_photos(false).len();
+
+        let commands = if way == Revocation::Toggle {
+            state.set_location_enabled(false)
+        } else {
+            state.gallery_access_changed(facts(true, false))
+        };
+
+        // Immediately, before anything is computed again.
+        assert!(!shows_location(&state) && !holds_coordinates(&state));
+        assert!(state.viewer.is_none() && state.screen != Screen::Preview);
+        assert!(state.pending_open.is_none() && !state.confirm_new_collage);
+        state.screen = Screen::CatalogCriterion(Criterion::Mountains);
+        assert!(old_keys.iter().all(|key| !state.view_suggestion(*key)));
+        let scans: Vec<_> = commands
+            .iter()
+            .filter(|c| matches!(c, GalleryCommand::Scan { .. }))
+            .collect();
+        let token = scan_token(&commands).ok_or("no scan")?;
+        assert_eq!(
+            scans,
+            [&GalleryCommand::Scan {
+                token,
+                with_location: false
+            }]
+        );
+        assert_ne!(token, old_token);
+
+        run_with(&store, &state, &commands);
+        resume.send(())?;
+        drop(resume);
+        run_store_command(&store, &save, &state);
+
+        // Late answers of the replaced scan and of the old suggestion job.
+        state.finish_suggest(run_suggest(stale));
+        assert!(!shows_location(&state));
+        state.gallery_progress(old_token, 30, 39);
+        assert_eq!(state.gallery.progress, None);
+        assert!(state.gallery_scan_done(old_token, true).is_empty());
+        assert!(state.gallery.scanning);
+        report(&mut state, BatchKind::Extra);
+        assert!(!holds_coordinates(&state));
+
+        // Allowed results stay, so nothing has to be analysed again.
+        assert_eq!(state.gallery.cache.entries, analysis);
+        assert_eq!(state.gallery.thumbnails, thumbnails);
+        assert_eq!(state.known_photos(false).len(), known);
+        assert_eq!(known, mixed_gallery().len());
+
+        state.gallery.dirty = true;
+        suggest_now(&mut state)?;
+        let rebuilt = of(&state, Criterion::Mountains);
+        assert_eq!(
+            rebuilt.first().map(|s| &s.photos),
+            mountains.first().map(|s| &s.photos)
+        );
+        assert!(matches!(
+            rebuilt.first().map(|s| &s.title),
+            Some(SuggestionTitle::Motif { .. })
+        ));
+        for card in state
+            .gallery
+            .suggestions
+            .iter()
+            .chain(&state.gallery.start_cards)
+        {
+            assert!(!card.criterion.needs_location(), "{card:?}");
+            assert!(!matches!(card.title, SuggestionTitle::Mountains { .. }));
+        }
+        // Without places the jump no longer splits the day. The day then forms one group, which
+        // duplicate detection folds into the same-day suggestion.
+        let split = state.gallery.suggestions.iter();
+        assert!(!split.clone().any(|s| jumped(s) && s.group_size == 5));
+        assert!(split.clone().any(|s| jumped(s) && s.group_size == 10));
+        report(&mut state, BatchKind::Base);
+        let commands = state.gallery_scan_done(token, true);
+        run_with(&store, &state, &commands);
+        drop(store);
+        assert!(!holds_coordinates(&state));
+        assert!(!dir.has("locations.bin") && !dir.has("locations.bin.tmp"));
+        let bytes = fs::read(dir.0.join("analysis.bin"))?;
+        for coordinate in [LATITUDE, LONGITUDE, TRIP_LATITUDE] {
+            assert!(!bytes.windows(8).any(|b| b == coordinate.to_le_bytes()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_suggestions_rebuilt_after_location_revocation() -> TestResult {
+        for way in [
+            Revocation::Toggle,
+            Revocation::SystemOnPreview,
+            Revocation::SystemWhileOpening,
+        ] {
+            revoke_mixed_suggestions(way)?;
+        }
         Ok(())
     }
 }
