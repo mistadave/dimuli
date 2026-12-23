@@ -103,9 +103,19 @@ impl PhotoBuilder {
         self
     }
 
-    /// Sets the available scene analysis.
+    /// Sets the available scene analysis; all motif scores are measured as absent.
     pub(crate) fn scene(mut self, nature: f32) -> Self {
-        self.0.scene = Some(SceneInfo { nature });
+        self.0.scene = Some(SceneInfo {
+            nature,
+            mountain: 0.0,
+            beach: 0.0,
+            city: 0.0,
+            water: 0.0,
+            forest: 0.0,
+            animal: 0.0,
+            food: 0.0,
+            sunset: 0.0,
+        });
         self
     }
 

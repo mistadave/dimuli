@@ -21,8 +21,9 @@ use scenes::SceneModels;
 
 /// Bumped when preprocessing, thresholds or result meanings change.
 /// This includes every change of [`SCENE_PREFILTER`] and of how the platforms read the front camera, which
-/// is stored together with the results (version 3: the lens name is read from the file).
-pub const RECOGNITION_VERSION: u32 = 3;
+/// is stored together with the results (version 3: the lens name is read from the file;
+/// version 4: nine scene scores, the large model runs for every photo).
+pub const RECOGNITION_VERSION: u32 = 4;
 /// The manifest the app was built with; its hashes identify the model files.
 pub(crate) const MANIFEST: &str = include_str!("../../models/manifest.tsv");
 const FACE_INPUT: usize = 320;
@@ -194,13 +195,14 @@ impl Recognizer {
             })
         });
         // Faces and scene are independent: one can be known while the other failed.
-        let nature = self.scenes.as_ref().ok().and_then(|models| {
-            let nature = guarded(|| models.nature(&image, SCENE_PREFILTER, &self.large_runs));
-            self.failures.record(nature)
+        // The small model alone gives no motif scores, so its scene stays unknown.
+        let scene = self.scenes.as_ref().ok().and_then(|models| {
+            let scores = guarded(|| models.scores(&image, SCENE_PREFILTER, &self.large_runs));
+            self.failures.record(scores).flatten()
         });
         Analysis {
             faces: self.failures.record(faces),
-            scene: nature.map(|nature| SceneInfo { nature }),
+            scene: scene.and_then(SceneInfo::from_scores),
         }
     }
 

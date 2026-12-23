@@ -239,7 +239,7 @@ mod tests {
             count: 2,
             largest_area: 0.1,
         });
-        photo.scene = Some(SceneInfo { nature: 0.8 });
+        photo.scene = SceneInfo::from_scores([0.8; SceneInfo::COUNT]);
         photo.front_camera = Some(true);
         photo.gps = Some(GeoPoint {
             lat: 46.0,
@@ -313,7 +313,7 @@ mod tests {
         let record = PhotoRecord::default();
         cache.store_extra(&photo, 100, &record);
         assert!(!cache.changed);
-        photo.scene = Some(SceneInfo { nature: 0.1 });
+        photo.scene = SceneInfo::from_scores([0.1; SceneInfo::COUNT]);
         cache.store_extra(&photo, 100, &record);
         assert!(cache.changed);
     }

@@ -677,7 +677,7 @@ mod tests {
             count: 1,
             largest_area: 0.18,
         });
-        let scene = Some(collage_core::suggest::SceneInfo { nature: 0.8 });
+        let scene = collage_core::suggest::SceneInfo::from_scores([0.8; 9]);
         gallery.merge(batch(BatchKind::Base, vec![record(1)]), true);
         gallery.merge(
             batch(

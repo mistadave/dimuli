@@ -43,11 +43,79 @@ pub struct FaceInfo {
     pub largest_area: f32,
 }
 
-/// Scene recognition results for an image.
+/// Scene recognition results for an image. Every score runs from 0 (measured, not visible) to 1
+/// (clearly visible); a photo without measurements has no `SceneInfo` at all.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneInfo {
-    /// Nature score, from 0 (no nature) to 1 (nature).
+    /// Nature in general; the only score behind the landscape and mountain rules so far.
     pub nature: f32,
+    /// Mountains.
+    pub mountain: f32,
+    /// Beach and sea.
+    pub beach: f32,
+    /// City and architecture.
+    pub city: f32,
+    /// Lakes and rivers.
+    pub water: f32,
+    /// Forest.
+    pub forest: f32,
+    /// Animals.
+    pub animal: f32,
+    /// Food and drinks.
+    pub food: f32,
+    /// Sunset.
+    pub sunset: f32,
+}
+
+impl SceneInfo {
+    /// Number of scores.
+    pub const COUNT: usize = 9;
+
+    /// The scores in their fixed order: nature, mountain, beach, city, water, forest, animal, food,
+    /// sunset. Transport and storage rely on this order.
+    pub fn scores(self) -> [f32; Self::COUNT] {
+        [
+            self.nature,
+            self.mountain,
+            self.beach,
+            self.city,
+            self.water,
+            self.forest,
+            self.animal,
+            self.food,
+            self.sunset,
+        ]
+    }
+
+    /// Builds the result from scores in the order of [`SceneInfo::scores`]; `None` if any of them
+    /// is not a number from 0 to 1.
+    pub fn from_scores(scores: [f32; Self::COUNT]) -> Option<Self> {
+        if !scores.iter().all(|score| (0.0..=1.0).contains(score)) {
+            return None;
+        }
+        let [
+            nature,
+            mountain,
+            beach,
+            city,
+            water,
+            forest,
+            animal,
+            food,
+            sunset,
+        ] = scores;
+        Some(Self {
+            nature,
+            mountain,
+            beach,
+            city,
+            water,
+            forest,
+            animal,
+            food,
+            sunset,
+        })
+    }
 }
 
 /// Saturation and hue of a preview.
@@ -614,7 +682,7 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
 #[cfg(test)]
 mod tests {
     use super::fixtures::{PhotoBuilder, fixed_today};
-    use super::{Criterion, Date, SuggestParams, SuggestionTitle, suggest};
+    use super::{Criterion, Date, SceneInfo, SuggestParams, SuggestionTitle, suggest};
 
     fn day(when: u8, count: u64) -> Vec<super::PhotoInfo> {
         (0..count)
@@ -842,6 +910,33 @@ mod tests {
             result.first().map(|s| s.photos.as_slice()),
             Some([0, 1, 2, 3, 4, 5].as_slice())
         );
+    }
+
+    #[test]
+    fn scene_scores_keep_their_order_and_accept_the_bounds() {
+        let scores = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0];
+        let scene = SceneInfo::from_scores(scores);
+        assert!(scene.is_some_and(|s| {
+            s.scores()
+                .iter()
+                .zip(scores)
+                .all(|(a, b)| (a - b).abs() < f32::EPSILON)
+                && (s.mountain - 0.1).abs() < f32::EPSILON
+                && (s.sunset - 1.0).abs() < f32::EPSILON
+        }));
+    }
+
+    #[test]
+    fn scene_scores_reject_any_invalid_value() {
+        for index in 0..SceneInfo::COUNT {
+            for invalid in [-0.1, 1.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut scores = [0.5; SceneInfo::COUNT];
+                if let Some(score) = scores.get_mut(index) {
+                    *score = invalid;
+                }
+                assert_eq!(SceneInfo::from_scores(scores), None, "{index} {invalid}");
+            }
+        }
     }
 
     #[test]

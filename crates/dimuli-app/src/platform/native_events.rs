@@ -86,7 +86,7 @@ pub(super) fn gallery_progress_event(token: i64, done: i32, total: i32) -> Optio
 }
 
 /// Number of longs per row in GalleryScanner.kt's layout table.
-pub(super) const STRIDE: usize = 18;
+pub(super) const STRIDE: usize = 26;
 
 /// Row offsets of GalleryScanner.kt's layout table.
 mod field {
@@ -107,11 +107,16 @@ mod field {
     pub(super) const FACES: usize = 14;
     pub(super) const FACE_AREA: usize = 15;
     pub(super) const CHANGE_STAMP: usize = 16;
+    /// First of the [`SceneInfo::COUNT`](super::SceneInfo::COUNT) scene words, in the order of
+    /// `SceneInfo::scores`: nature (17), mountain (18), beach, city, water, forest, animal, food,
+    /// sunset (25).
     pub(super) const NATURE: usize = 17;
 }
-/// Fixed-point scale of the face area and nature shares in a row.
+/// Words `native_analyse` returns: face count, face area and the scene scores.
+pub(super) const ANALYSIS_WORDS: usize = 2 + SceneInfo::COUNT;
+/// Fixed-point scale of the face area and scene scores in a row.
 const MILLIONTHS: i64 = 1_000_000;
-/// Marks an unknown count, area or nature share.
+/// Marks an unknown count, area or scene score.
 const UNKNOWN: i64 = -1;
 /// Limits input copied from the Java arrays.
 pub(super) const MAX_BATCH_ROWS: usize = 1000;
@@ -179,7 +184,7 @@ fn gallery_record(
     let face_count = row[field::FACES];
     let face_area = row[field::FACE_AREA];
     let change_stamp = row[field::CHANGE_STAMP];
-    let nature = row[field::NATURE];
+    let scene = row.get(field::NATURE..field::NATURE + SceneInfo::COUNT)?;
 
     let id = u64::try_from(id).ok().filter(|id| *id > 0)?;
     let lookup = |index| {
@@ -234,7 +239,7 @@ fn gallery_record(
             _ => None,
         };
         photo.faces = face_info(face_count, face_area);
-        photo.scene = scene_info(nature);
+        photo.scene = scene_info(scene);
         photo.analysed = flags & ANALYSED != 0 && photo.faces.is_some() && photo.scene.is_some();
         if flags & THUMBNAIL != 0 && dir.is_absolute() {
             photo.thumbnail = Some(dir.join(format!("t-{id}.jpg")));
@@ -273,31 +278,42 @@ fn face_info(count: i64, area: i64) -> Option<FaceInfo> {
     })
 }
 
-/// Reads the nature word of a row; anything outside 0 to one million stays unknown.
-fn scene_info(nature: i64) -> Option<SceneInfo> {
-    (0..=MILLIONTHS).contains(&nature).then(|| SceneInfo {
-        nature: scaled_f32(nature as f64 / MILLIONTHS as f64),
-    })
+/// Reads the scene words of a row; unless all of them are from 0 to one million, the whole scene
+/// stays unknown.
+fn scene_info(words: &[i64]) -> Option<SceneInfo> {
+    let words: &[i64; SceneInfo::COUNT] = words.try_into().ok()?;
+    if !words.iter().all(|word| (0..=MILLIONTHS).contains(word)) {
+        return None;
+    }
+    SceneInfo::from_scores(words.map(|word| scaled_f32(word as f64 / MILLIONTHS as f64)))
 }
 
 fn millionths(share: f32) -> i64 {
     (f64::from(share).clamp(0.0, 1.0) * MILLIONTHS as f64).round() as i64
 }
 
-/// The three numbers `native_analyse` returns: face count, largest face area and nature share,
-/// both shares in millionths. Faces and scene are unknown independently of each other.
-pub(super) fn analysis_words(analysis: Analysis) -> [i64; 3] {
+/// The numbers `native_analyse` returns: face count, largest face area and the scene scores in the
+/// order of [`SceneInfo::scores`], area and scores in millionths. Faces and scene are unknown (-1)
+/// independently of each other; an invalid score makes the whole scene unknown.
+pub(super) fn analysis_words(analysis: Analysis) -> [i64; ANALYSIS_WORDS] {
     let [count, area] = match analysis.faces {
         Some(faces) if faces.largest_area.is_finite() => {
             [i64::from(faces.count), millionths(faces.largest_area)]
         }
         _ => [UNKNOWN; 2],
     };
-    let nature = match analysis.scene {
-        Some(scene) if scene.nature.is_finite() => millionths(scene.nature),
-        _ => UNKNOWN,
-    };
-    [count, area, nature]
+    let mut words = [UNKNOWN; ANALYSIS_WORDS];
+    let [count_word, area_word, scene_words @ ..] = &mut words;
+    *count_word = count;
+    *area_word = area;
+    // The fields of `SceneInfo` are public, so its values are checked again here.
+    if let Some(scene) = analysis
+        .scene
+        .and_then(|scene| SceneInfo::from_scores(scene.scores()))
+    {
+        *scene_words = scene.scores().map(millionths);
+    }
+    words
 }
 
 /// Analyses a preview into the numbers of [`analysis_words`]; unknown without a recogniser.
@@ -306,7 +322,7 @@ pub(super) fn recognise_words(
     rgba: &[u8],
     width: u32,
     height: u32,
-) -> [i64; 3] {
+) -> [i64; ANALYSIS_WORDS] {
     analysis_words(recognizer.map_or_else(Analysis::default, |model| {
         model.analyse(rgba, width, height)
     }))
@@ -340,6 +356,13 @@ pub(super) fn read_limited(reader: impl Read, limit: u64) -> io::Result<Vec<u8>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::{sync::mpsc, time::Duration};
+
+    use crate::analysis_cache::AnalysisCache;
+    use crate::analysis_store::{AnalysisSnapshot, StoreEvent, StoreHandle, model_key};
+    use crate::gallery::GalleryState;
+    use crate::platform::KnownPhoto;
 
     fn row(fields: &[(usize, i64)]) -> [i64; STRIDE] {
         let mut row = [i64::MIN; STRIDE];
@@ -405,13 +428,14 @@ mod tests {
         for (flags, analysed, location_read) in
             [(ANALYSED, true, false), (LOCATION_READ, false, true)]
         {
-            let data = row(&[
+            let mut fields = vec![
                 (field::ID, 7),
                 (field::FLAGS, flags),
                 (field::FACES, 0),
                 (field::FACE_AREA, 0),
-                (field::NATURE, 0),
-            ]);
+            ];
+            fields.extend(scene_fields([0; SceneInfo::COUNT]));
+            let data = row(&fields);
             let photos = records(KIND_EXTRA, &data, &[], "");
             assert_eq!(
                 photos.first().map(|p| (p.analysed, p.location_read)),
@@ -583,20 +607,36 @@ mod tests {
         }
     }
 
-    fn scene_of(nature: i64) -> Option<SceneInfo> {
-        let data = row(&[(field::ID, 7), (field::FLAGS, 0), (field::NATURE, nature)]);
+    fn scene_fields(words: [i64; SceneInfo::COUNT]) -> Vec<(usize, i64)> {
+        (field::NATURE..).zip(words).collect()
+    }
+
+    fn scene_of(words: [i64; SceneInfo::COUNT]) -> Option<SceneInfo> {
+        let mut fields = vec![(field::ID, 7), (field::FLAGS, 0)];
+        fields.extend(scene_fields(words));
+        let data = row(&fields);
         records(KIND_EXTRA, &data, &[], "")
             .first()
             .and_then(|photo| photo.scene)
     }
 
     #[test]
-    fn gallery_batch_reads_nature_in_millionths() {
-        for (word, nature) in [(800_000, 0.8), (0, 0.0), (1_000_000, 1.0), (1, 0.000_001)] {
-            assert!(scene_of(word).is_some_and(|scene| (scene.nature - nature).abs() < 1e-6));
+    fn gallery_batch_reads_scene_scores_in_millionths() {
+        assert_eq!(field::NATURE + SceneInfo::COUNT, STRIDE);
+        for (word, score) in [(800_000, 0.8), (0, 0.0), (1_000_000, 1.0), (1, 0.000_001)] {
+            assert!(scene_of([word; SceneInfo::COUNT]).is_some_and(|scene| {
+                scene
+                    .scores()
+                    .iter()
+                    .all(|found| (found - score).abs() < 1e-6)
+            }));
         }
-        for word in [-1, -2, 1_000_001, i64::MAX, i64::MIN] {
-            assert_eq!(scene_of(word), None, "{word}");
+        for index in 0..SceneInfo::COUNT {
+            for invalid in [-1, -2, 1_000_001, i64::MAX, i64::MIN] {
+                let mut words = [500_000; SceneInfo::COUNT];
+                words[index] = invalid;
+                assert_eq!(scene_of(words), None, "{index} {invalid}");
+            }
         }
     }
 
@@ -606,27 +646,29 @@ mod tests {
             count: 3,
             largest_area: 0.123_456,
         };
-        let scene = SceneInfo { nature: 0.654_321 };
+        let scene = SceneInfo::from_scores([0.65, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.0, 1.0]);
         for faces in [None, Some(faces)] {
-            for scene in [None, Some(scene)] {
-                let [count, area, nature] = analysis_words(Analysis { faces, scene });
+            for scene in [None, scene] {
+                let [count, area, scene_words @ ..] = analysis_words(Analysis { faces, scene });
                 let found = faces_of(count, area);
                 assert_eq!(found.is_some(), faces.is_some());
                 assert!(found.zip(faces).is_none_or(|(found, faces)| {
                     found.count == faces.count
                         && (found.largest_area - faces.largest_area).abs() < 1e-6
                 }));
-                let found = scene_of(nature);
+                let found = scene_of(scene_words);
                 assert_eq!(found.is_some(), scene.is_some());
-                assert!(
+                assert!(found.zip(scene).is_none_or(|(found, scene)| {
                     found
-                        .zip(scene)
-                        .is_none_or(|(found, scene)| (found.nature - scene.nature).abs() < 1e-6)
-                );
+                        .scores()
+                        .iter()
+                        .zip(scene.scores())
+                        .all(|(a, b)| (a - b).abs() < 1e-6)
+                }));
             }
         }
         for (count, largest_area) in [(0, 0.0), (1, 0.000_001), (u8::MAX, 1.0)] {
-            let [word, area, _] = analysis_words(Analysis {
+            let [word, area, ..] = analysis_words(Analysis {
                 faces: Some(FaceInfo {
                     count,
                     largest_area,
@@ -649,13 +691,14 @@ mod tests {
             (2, -1, false),
             (-1, -1, false),
         ] {
-            let data = row(&[
+            let mut fields = vec![
                 (field::ID, 7),
                 (field::FLAGS, ANALYSED),
                 (field::FACES, faces),
                 (field::FACE_AREA, faces.min(0)),
-                (field::NATURE, nature),
-            ]);
+            ];
+            fields.extend(scene_fields([nature; SceneInfo::COUNT]));
+            let data = row(&fields);
             let analysed = records(KIND_EXTRA, &data, &[], "")
                 .first()
                 .map(|photo| photo.analysed);
@@ -665,15 +708,158 @@ mod tests {
 
     #[test]
     fn unknown_analysis_becomes_minus_one() {
-        assert_eq!(analysis_words(Analysis::default()), [-1, -1, -1]);
+        assert_eq!(analysis_words(Analysis::default()), [-1; ANALYSIS_WORDS]);
         let invalid = Analysis {
             faces: Some(FaceInfo {
                 count: 1,
                 largest_area: f32::NAN,
             }),
-            scene: Some(SceneInfo { nature: f32::NAN }),
+            scene: SceneInfo::from_scores([0.5; SceneInfo::COUNT]).map(|scene| SceneInfo {
+                sunset: f32::NAN,
+                ..scene
+            }),
         };
-        assert_eq!(analysis_words(invalid), [-1, -1, -1]);
+        assert_eq!(analysis_words(invalid), [-1; ANALYSIS_WORDS]);
+    }
+
+    /// The results of the only load request, after all earlier writes have finished.
+    fn load_stored(dir: &Path) -> AnalysisCache {
+        let (sender, receiver) = mpsc::channel();
+        let store = StoreHandle::spawn(dir.to_path_buf(), move |event| {
+            let _ = sender.send(event);
+        })
+        .unwrap();
+        assert!(store.load(model_key(), "gallery-1".into()));
+        loop {
+            if let StoreEvent::Loaded {
+                analysis,
+                locations,
+                ..
+            } = receiver.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                let mut cache = AnalysisCache::default();
+                cache.install(analysis, locations);
+                return cache;
+            }
+        }
+    }
+
+    #[test]
+    fn scene_scan_roundtrip_from_recognizer() {
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("models");
+        let recognizer = Recognizer::load(&|name| std::fs::read(models.join(name))).unwrap();
+        // The deterministic input of the reference files, as RGBA.
+        let rgba: Vec<u8> = (0..512 * 384)
+            .flat_map(|pixel: usize| {
+                let value = |channel| ((pixel * 3 + channel) * 7919 % 256) as u8;
+                [value(0), value(1), value(2), u8::MAX]
+            })
+            .collect();
+        let words = recognise_words(Some(&recognizer), &rgba, 512, 384);
+        assert_eq!(recognizer.large_runs(), 1);
+        assert_eq!(recognizer.take_failure(), None);
+
+        // Computed independently with ONNX Runtime; the small model rejects the pattern as nature.
+        let mut expected: Vec<f32> =
+            include_str!("../../../../tools/recognition-bench/reference/scenes.tsv")
+                .lines()
+                .find_map(|line| line.strip_prefix("tinyclip_scores\t"))
+                .unwrap()
+                .split('\t')
+                .map(|value| value.parse().unwrap())
+                .collect();
+        expected[0] = 0.0;
+        let [count, area, scores @ ..] = words;
+        assert_eq!(expected.len(), scores.len());
+        for (word, expected) in scores.iter().zip(&expected) {
+            let score = *word as f32 / MILLIONTHS as f32;
+            assert!((score - expected).abs() <= 0.01, "{score} {expected}");
+        }
+
+        // Photo 1 is complete, photo 2 lost its faces, photo 3 its scene.
+        let analyses = [
+            (1, [count, area], scores),
+            (2, [UNKNOWN; 2], scores),
+            (3, [count, area], [UNKNOWN; SceneInfo::COUNT]),
+        ];
+        let base_rows: Vec<i64> = (1..=3)
+            .flat_map(|id| base(&[(field::ID, id), (field::CHANGE_STAMP, 100)]))
+            .collect();
+        let extra_rows: Vec<i64> = analyses
+            .iter()
+            .flat_map(|&(id, [count, area], scene)| {
+                let mut fields = vec![
+                    (field::ID, id),
+                    (field::FLAGS, ANALYSED),
+                    (field::FACES, count),
+                    (field::FACE_AREA, area),
+                ];
+                fields.extend(scene_fields(scene));
+                row(&fields)
+            })
+            .collect();
+        let merge = |gallery: &mut GalleryState, kind, rows: &[i64]| {
+            let Some(PlatformEvent::GalleryBatch(batch)) = gallery_batch_event(kind, rows, &[], "")
+            else {
+                unreachable!()
+            };
+            gallery.merge(batch, false);
+        };
+        let mut gallery = GalleryState::default();
+        merge(&mut gallery, KIND_BASE, &base_rows);
+        merge(&mut gallery, KIND_EXTRA, &extra_rows);
+        let scanned = gallery.snapshot();
+        let found: Vec<_> = scanned
+            .iter()
+            .map(|photo| (photo.faces.is_some(), photo.scene.map(analysis_scene)))
+            .collect();
+        let scene = Some(scores);
+        assert_eq!(found, [(true, scene), (false, scene), (true, None)]);
+        for id in 1..=3 {
+            gallery.cache.store_colors(id, None);
+        }
+
+        let dir = std::env::temp_dir().join(format!("dimuli-roundtrip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = StoreHandle::spawn(dir.clone(), |_| {}).unwrap();
+        store.save_analysis(AnalysisSnapshot {
+            model_key: model_key(),
+            gallery_version: "gallery-1".into(),
+            entries: gallery.cache.complete_results().0,
+        });
+        // Dropping joins the writer.
+        drop(store);
+        let cache = load_stored(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(
+            cache.known(false, 10),
+            [KnownPhoto { id: 1, stamp: 100 }],
+            "only the complete photo is skipped by the next scan"
+        );
+        let mut restarted = GalleryState::default();
+        restarted.cache.install(cache.entries, cache.locations);
+        merge(&mut restarted, KIND_BASE, &base_rows);
+        let restored = restarted.snapshot();
+        assert_eq!(
+            restored.first().and_then(|photo| photo.scene),
+            scanned.first().and_then(|photo| photo.scene)
+        );
+        assert_eq!(
+            restored
+                .first()
+                .and_then(|photo| photo.scene.map(analysis_scene)),
+            scene
+        );
+    }
+
+    /// The scene words of one result, to compare all nine scores exactly.
+    fn analysis_scene(scene: SceneInfo) -> [i64; SceneInfo::COUNT] {
+        let [_, _, words @ ..] = analysis_words(Analysis {
+            faces: None,
+            scene: Some(scene),
+        });
+        words
     }
 
     #[test]
@@ -682,7 +868,7 @@ mod tests {
         assert!(loaded.is_none());
         assert_eq!(
             recognise_words(loaded.as_ref(), &[0; 4], 1, 1),
-            [-1, -1, -1]
+            [-1; ANALYSIS_WORDS]
         );
     }
 

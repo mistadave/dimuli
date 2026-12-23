@@ -57,7 +57,7 @@ Reine Rust-Logik ohne UI- oder Plattformabhängigkeit. Module:
 
 `suggest(photos, today, params) -> Vec<Suggestion>` ist reine Logik ohne Uhr und ohne Zufall: gleiche Galerie und gleicher Tag ergeben
 dieselben Vorschläge. Eingabe ist je Foto ein `PhotoInfo` (Zeit in UTC samt Zeitzonen-Abstand, Größe, Favorit, Album, optional GPS, Höhe, Frontkamera,
-Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature }` mit dem Naturwert 0–1, Farbwerte), Ausgabe je Vorschlag `Suggestion { criterion, title, photos, group_size, score, newest_utc_ms }`. `title` ist ein
+Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature, mountain, beach, city, water, forest, animal, food, sunset }` mit neun Werten 0–1 (`scores`/`from_scores` in dieser Reihenfolge; bisher nutzt nur `nature` eine Regel), Farbwerte), Ausgabe je Vorschlag `Suggestion { criterion, title, photos, group_size, score, newest_utc_ms }`. `title` ist ein
 `SuggestionTitle` ohne Text; die deutschen Titel entstehen in `texts.rs`. Alle Schwellen stehen in `SuggestParams`, `hidden` blendet Kriterien aus.
 
 | Untermodul | Kriterien bzw. Aufgabe |
@@ -159,7 +159,7 @@ pub fn apply_adjustments(rgba: &mut [u8], width: u32, height: u32, luts: &Filter
 | `licenses.rs` | Lizenzhinweise der Info-Seite: bettet `licenses/rust-crates.txt` (generiert) und `licenses/other-components.txt` (von Hand) per `include_str!` ein und parst sie (`parse`, panikfrei) zu `LicenseEntry { name, packages, text }`; `Models::ensure_licenses` (view.rs) setzt sie lazy als Modell an `Backend.licenses`, sobald der Info-Bildschirm geöffnet wird (`on_about_requested` in controller.rs); `Models::attach` setzt nur Version (`build_info::version`) und Lizenz-ID |
 | `build_info.rs` | Versionstext für Info-Bildschirm und Start-Log: `CARGO_PKG_VERSION` plus Commit, den `build.rs` als `DIMULI_GIT_COMMIT` einbettet (7 Zeichen, `-dirty` bei Änderungen an getrackten Build-Eingaben, leer ohne Git/Repo); `buildRust` führt denselben Stand als Task-Input |
 | `settings.rs` | `AppSettings` (Standardwerte des Benutzers, `Default` = Werkseinstellung): Format, Abstand, Rand, Ecken, Hintergrund (Preset-Index oder eigene Farbe), Export-Langkante (`EXPORT_SIZE_PRESETS` 2000/3000/4000/6000 px) und JPEG-Qualität (`JPEG_QUALITY_PRESETS` 75/85/95 plus „Eigene“ 25–100 in 1er-Schritten, `set_jpeg_quality`); Setter liefern „geändert“ (= Speichern nötig); `to_text`/`parse` (tolerant, nie Fehler); `load`/`save` (atomar: Temp-Datei + `rename`); Details siehe „Einstellungen“ unten |
-| `recognition/` | Lokale Bilderkennung (tract: Gesichter mit YuNet, Naturwert mit den Szenenmodellen) ohne UI und Plattform-I/O, auch vom Vergleichsprogramm `tools/recognition-bench` eingebunden: `Recognizer::load` liest `manifest.tsv` und die Modelle über eine Lesefunktion der Plattform, `analyse` nimmt RGBA-Pixel (Kante höchstens 512 px); Gesichter und Motiv sind unabhängig voneinander „unbekannt“, als analysiert gilt ein Foto nur mit beidem. Fehlen oder scheitern die Szenenmodelle beim Laden, bleiben die Gesichter (`scene_load_error`); den ersten Fehlschlag einer Analyse holt die Plattform mit `take_failure` ab und loggt ihn. `scenes.rs`: die Rollen im Manifest wählen die Variante (Kaskade, nur MobileNetV4, nur TinyCLIP); in der Kaskade läuft das grosse Modell erst ab dem Vorfilterwert `SCENE_PREFILTER` (0,200), sonst ist der Naturwert 0; `large_runs` zählt seine Aufrufe. `SceneModels::scores` liefert zusätzlich acht Motivwerte (Berg, Strand, Stadt, Gewässer, Wald, Tiere, Essen, Sonnenuntergang) aus derselben Bildeinbettung, in der Kaskade für jedes Foto (der Vorfilter begrenzt nur den Naturwert); die App nutzt sie noch nicht. Jede Änderung an Vorverarbeitung oder Schwellen erhöht `RECOGNITION_VERSION` |
+| `recognition/` | Lokale Bilderkennung (tract: Gesichter mit YuNet, Naturwert mit den Szenenmodellen) ohne UI und Plattform-I/O, auch vom Vergleichsprogramm `tools/recognition-bench` eingebunden: `Recognizer::load` liest `manifest.tsv` und die Modelle über eine Lesefunktion der Plattform, `analyse` nimmt RGBA-Pixel (Kante höchstens 512 px); Gesichter und Motiv sind unabhängig voneinander „unbekannt“, als analysiert gilt ein Foto nur mit beidem. Fehlen oder scheitern die Szenenmodelle beim Laden, bleiben die Gesichter (`scene_load_error`); den ersten Fehlschlag einer Analyse holt die Plattform mit `take_failure` ab und loggt ihn. `scenes.rs`: die Rollen im Manifest wählen die Variante (Kaskade, nur MobileNetV4, nur TinyCLIP); in der Kaskade läuft das grosse Modell erst ab dem Vorfilterwert `SCENE_PREFILTER` (0,200), sonst ist der Naturwert 0. `SceneModels::scores` liefert den Naturwert und acht Motivwerte (Berg, Strand, Stadt, Gewässer, Wald, Tiere, Essen, Sonnenuntergang) aus derselben Bildeinbettung; in der Kaskade läuft das grosse Modell dafür für jedes Foto (der Vorfilter begrenzt nur den Naturwert), `large_runs` zählt diese Aufrufe. Nur mit MobileNetV4 bleibt das Motiv unbekannt. Jede Änderung an Vorverarbeitung oder Schwellen erhöht `RECOGNITION_VERSION` |
 | `gallery.rs` | Auto-Collage-Zustand `GalleryState` (Zugriff, Fotos, Vorschläge, Start-Auswahl, Vorschauen, Scan- und Job-Merker), Einwilligungsmodell (`GalleryConsent`, `classify_access`), `GalleryCommand`s für die Plattform und die reinen Job-Funktionen `run_suggest`, `run_analyze`, `run_preview`. Die Übergänge stehen in `state.rs` (`gallery_*`, `begin_*`/`finish_*`), die Threads startet `controller.rs` |
 | `large_preview.rs` | Scharfe Bilder der großen Vorschau: `LargeCache` (höchstens gezeigter Vorschlag und Nachbarn), ein Ladeauftrag zugleich (`LargeCommand`), `run_large` komponiert im Thread `large-preview`. Die Übergänge stehen in `state/preview.rs`, das View-Modell in `view/preview.rs`, die Anbindung in `controller/large.rs` |
 | `analysis_cache.rs` | `AnalysisCache`: Analyse- und Ortsergebnisse im Speicher, je Foto-ID mit Änderungsstempel und Größe; welche Fotos als bekannt gelten (`known`), welche Ergebnisse gespeichert werden (`complete_results`), Aufräumen nach einem vollständigen Scan (`retain`) |
@@ -374,8 +374,10 @@ Bildgröße + erzeugt Vorschaubild → Controller erstellt `Collage` mit erster 
    - **Stufe 1** liefert alle MediaStore-Zeilen in Paketen (200).
    - **Stufe 2** nimmt das Analysefenster, neueste zuerst, und **überspringt** bekannte, unveränderte Fotos
      (`GENERATION_MODIFIED`; Rust prüft zusätzlich die Größe). Für die übrigen lesen 4 Worker EXIF, erzeugen aus einem
-     512-px-Vorschaubild das gespeicherte 256-px-Bild (`cacheDir/suggest`) und lassen Gesichter und Naturwert in **Rust**
-     erkennen (`native_analyse`, synchron im Worker mit dem `Recognizer` aus `recognition/`). Die Modelle lädt der Thread `models`
+     512-px-Vorschaubild das gespeicherte 256-px-Bild (`cacheDir/suggest`) und lassen Gesichter und Motive in **Rust**
+     erkennen (`native_analyse`, synchron im Worker mit dem `Recognizer` aus `recognition/`; Antwort sind 11 Zahlen:
+     Gesichtszahl, -fläche und neun Motivwerte, Fläche und Werte in Millionsteln, -1 = unbekannt, das Motiv nur vollständig).
+     Jede Zeile eines Pakets hat 26 Zahlen (Tabelle in `GalleryScanner.kt`, die Motivwerte auf 17–25). Die Modelle lädt der Thread `models`
      einmal je Prozess aus den APK-Assets `models/`. Als analysiert gilt ein Foto nur mit Gesichtern **und** Motiv, sonst
      versucht es der nächste Scan erneut.
    - **Frontkamera:** `android.media.ExifInterface` kennt `LensModel` nicht. Stufe 2 liest deshalb den Dateianfang auf demselben
@@ -513,10 +515,12 @@ Zwei Dateien im App-Verzeichnis (`Platform::data_dir`), feste Satzlängen, alle 
 | | `analysis.bin` | `locations.bin` |
 |---|---|---|
 | Kopf | 28 Byte: Kennung `DMLA`, Formatversion, `model_key`, Hash der Galerie-Version, Anzahl | 20 Byte: Kennung `DMLL`, Formatversion, Hash der Galerie-Version, Anzahl |
-| Satz | 93 Byte: Foto-ID, Änderungsstempel, Größe; Merker; Gesichtszahl; EXIF-Zeitzonen-Abstand; grösste Gesichtsfläche; Naturwert; mittlere Sättigung, gesättigter Anteil, 12 Farbton-Anteile | 45 Byte: Foto-ID, Änderungsstempel, Größe; Merker; Breite, Länge; Höhe |
+| Satz | 125 Byte: Foto-ID, Änderungsstempel, Größe; Merker; Gesichtszahl; EXIF-Zeitzonen-Abstand; grösste Gesichtsfläche; neun Motivwerte (Natur zuerst); mittlere Sättigung, gesättigter Anteil, 12 Farbton-Anteile | 45 Byte: Foto-ID, Änderungsstempel, Größe; Merker; Breite, Länge; Höhe |
 | Prüfsumme | 8 Byte FNV-1a am Ende | ebenso |
-| Höchstzahl | 10 000 Sätze (die mit den neuesten Stempeln), 930 036 Byte | 10 000 Sätze |
+| Höchstzahl | 10 000 Sätze (die mit den neuesten Stempeln), 1 250 036 Byte | 10 000 Sätze |
 
+- Die Formatversionen sind getrennt: `analysis.bin` hat Version 2 (neun Motivwerte), `locations.bin` Version 1. Eine
+  Analyse im alten Format wird verworfen und neu berechnet, gespeicherte Orte bleiben lesbar.
 - Die Merker sagen, was vorhanden ist: Gesichter, Motiv, Farben (oder fehlgeschlagen), Kamera bekannt / Frontkamera,
   EXIF-Zeitzone, fertig analysiert bzw. GPS und Höhe.
 - Beim Lesen werden Kennung, Versionen, exakte Länge, Merker, eindeutige Foto-IDs, Wertebereiche und Prüfsumme geprüft; eine

@@ -35,8 +35,9 @@ import kotlin.math.roundToLong
 internal interface Recognizer {
     /**
      * Analyses tightly packed RGBA [pixels] on the calling thread. Returns the face count, the largest
-     * face area and the nature share, both in millionths (-1 if unknown), or null if the native side is
-     * not available.
+     * face area and the nine scene scores (nature, mountain, beach, city, water, forest, animal, food,
+     * sunset), area and scores in millionths, or null if the native side is not available. Unknown
+     * values are -1; the scene scores are either all known or all unknown.
      */
     fun analyse(pixels: ByteArray, width: Int, height: Int): LongArray?
 
@@ -73,9 +74,9 @@ internal interface Recognizer {
  * | 14 | Detected faces (-1 if unknown) |
  * | 15 | Area of the largest face as share of the image in millionths (-1 if unknown) |
  * | 16 | MediaStore generation modified |
- * | 17 | Nature share of the scene in millionths (-1 if unknown) |
+ * | 17–25 | Scene scores in millionths: nature, mountain, beach, city, water, forest, animal, food, sunset (all -1 if unknown) |
  *
- * [KIND_BASE] supplies fields 0–9 and 16, [KIND_EXTRA] supplies 0, 4, 8, 10–15 and 17, and
+ * [KIND_BASE] supplies fields 0–9 and 16, [KIND_EXTRA] supplies 0, 4, 8, 10–15 and 17–25, and
  * [KIND_LOCATIONS] supplies 0 and 11–13.
  */
 internal class GalleryScanner(context: Context, workers: Int, private val recognizer: Recognizer) {
@@ -416,7 +417,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                     words[offset + FRONT_CAMERA] = -1
                     words[offset + FACES] = -1
                     words[offset + FACE_AREA] = -1
-                    words[offset + NATURE] = -1
+                    words.fill(-1, offset + NATURE, offset + NATURE + SCENE_SCORES)
                     val stamp = cursor.longOrAbsent(indices[10])
                     words[offset + GENERATION_MODIFIED] = stamp
                     synchronized(lock) {
@@ -498,8 +499,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                         thumbNs += result.thumbNs
                         facesNs += result.facesNs
                         faces += result.words[FACES].coerceAtLeast(0)
-                        if (result.words[FACES] < 0 || result.words[NATURE] < 0) unknown++
-                        if (result.words[NATURE] >= 0) natureKnown++
+                        if (result.words[FACES] < 0 || !sceneKnown(result.words)) unknown++
+                        if (sceneKnown(result.words)) natureKnown++
                         if (result.words[UTC_OFFSET] != ABSENT) offsets++
                         if (result.words[FRONT_CAMERA] >= 0) lenses++
                         if (result.words[FRONT_CAMERA] == 1L) front++
@@ -588,7 +589,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                 }
             }
             // Analysed only with faces and scene; otherwise the next scan tries the photo again.
-            if (result.words[FACES] >= 0 && result.words[NATURE] >= 0) {
+            if (result.words[FACES] >= 0 && sceneKnown(result.words)) {
                 result.words[FLAGS] = result.words[FLAGS] or ANALYSED
             }
             if (result.thumbNs == 0L) result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
@@ -742,7 +743,10 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         }
     }
 
-    /** Passes the pixels of [bitmap] (detection size) to the recogniser and stores its three words. */
+    /** Whether all scene scores of a row are known. */
+    private fun sceneKnown(words: LongArray) = (NATURE until NATURE + SCENE_SCORES).all { words[it] >= 0 }
+
+    /** Passes the pixels of [bitmap] (detection size) to the recogniser and stores its words. */
     private fun recognise(bitmap: Bitmap, words: LongArray) {
         // ARGB_8888 is laid out as R, G, B, A bytes in memory, the order the recogniser expects.
         val rgba = if (bitmap.config == Bitmap.Config.ARGB_8888 && bitmap.rowBytes == bitmap.width * 4) bitmap
@@ -754,17 +758,17 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                 ?: ByteArray(size).also(pixelBuffer::set)
             rgba.copyPixelsToBuffer(ByteBuffer.wrap(pixels))
             val result = recognizer.analyse(pixels, rgba.width, rgba.height) ?: return
-            if (result.size != 3) return
+            if (result.size != 2 + SCENE_SCORES) return
             words[FACES] = result[0]
             words[FACE_AREA] = result[1]
-            words[NATURE] = result[2]
+            result.copyInto(words, NATURE, 2, result.size)
         } finally {
             if (rgba !== bitmap) rgba.recycle()
         }
     }
 
     companion object {
-        const val STRIDE = 18
+        const val STRIDE = 26
 
         /** Token of requests that never report `done`. */
         private const val NO_TOKEN = 0L
@@ -800,7 +804,9 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         private const val FACES = 14
         private const val FACE_AREA = 15
         private const val GENERATION_MODIFIED = 16
+        // First scene score (nature, 17); mountain (18) to sunset (25) follow, as in native_events.rs.
         private const val NATURE = 17
+        private const val SCENE_SCORES = 9
         private const val FAVORITE = 1L
         private const val THUMBNAIL_WRITTEN = 2L
         private const val OFFSET_FROM_EXIF = 4L
@@ -814,7 +820,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
             this[FRONT_CAMERA] = -1
             this[FACES] = -1
             this[FACE_AREA] = -1
-            this[NATURE] = -1
+            fill(-1, NATURE, NATURE + SCENE_SCORES)
         }
 
         private val columns = arrayOf(

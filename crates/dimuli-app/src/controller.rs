@@ -1758,7 +1758,7 @@ mod tests {
                 count: 1,
                 largest_area: 0.1,
             }),
-            scene: Some(SceneInfo { nature: 0.5 }),
+            scene: SceneInfo::from_scores([0.5; SceneInfo::COUNT]),
             thumbnail: Some(PathBuf::from("unused.jpg")),
             location_read: location,
             gps: location.then_some(GeoPoint {

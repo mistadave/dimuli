@@ -521,8 +521,9 @@ class MainActivity : NativeActivity() {
 
     /**
      * Rust: `native_analyse` in platform/android.rs, JNI signature `([BII)[J`. Blocks the calling scan
-     * worker and returns `[faces, largest face area in millionths, nature in millionths]`; unknown
-     * values are -1.
+     * worker and returns `[faces, largest face area in millionths, nature, mountain, beach, city,
+     * water, forest, animal, food, sunset]`, the nine scene scores in millionths; unknown values are
+     * -1, the scene scores all at once.
      */
     private external fun nativeAnalyse(pixels: ByteArray, width: Int, height: Int): LongArray?
 

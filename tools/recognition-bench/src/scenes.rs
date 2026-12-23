@@ -3,7 +3,7 @@
 use std::{path::Path, sync::atomic::AtomicU64};
 
 use image::DynamicImage;
-use tract_onnx::prelude::TractResult;
+use tract_onnx::{prelude::TractResult, tract_core::internal::format_err};
 
 pub(crate) use crate::recognition::scenes::cascade;
 use crate::recognition::scenes::{MobileNet, SCORES, SceneModels, TinyClip};
@@ -65,6 +65,12 @@ fn load_large(directory: &Path) -> TractResult<TinyClip> {
     )
 }
 
+/// The nature share of the large model alone.
+fn large_nature(model: &TinyClip, image: &DynamicImage) -> TractResult<f32> {
+    let [nature, ..] = model.scores(image)?;
+    Ok(nature)
+}
+
 /// The loaded models of one variant, read from the models directory of this program.
 pub(crate) struct SceneModel(SceneModels);
 
@@ -85,9 +91,20 @@ impl SceneModel {
         image: &DynamicImage,
         prefilter_threshold: f32,
     ) -> TractResult<f32> {
-        // Only the app reports how often the large model ran.
-        self.0
-            .nature(image, prefilter_threshold, &AtomicU64::new(0))
+        // The app always runs the large model for the motif scores; the comparison of the nature
+        // value keeps the gated run.
+        match &self.0 {
+            SceneModels::Cascade(small, large) => {
+                if !(0.0..=1.0).contains(&prefilter_threshold) {
+                    return Err(format_err!("invalid prefilter threshold"));
+                }
+                cascade(small.nature(image)?, prefilter_threshold, || {
+                    large_nature(large, image)
+                })
+            }
+            SceneModels::MobileNet(model) => model.nature(image),
+            SceneModels::TinyClip(model) => large_nature(model, image),
+        }
     }
 
     /// Nature and motif scores named like [`SCORE_NAMES`], `None` for the small model alone.

@@ -819,8 +819,8 @@ fn native_gallery_scan_done<'local>(
 }
 
 /// Analyses one RGBA preview on the calling Kotlin worker and returns
-/// `[faces, area in millionths, nature in millionths]`; unknown values are -1. Returns data only
-/// and never touches UI objects.
+/// `[faces, area in millionths, nine scene scores in millionths]` (see [`analysis_words`]); unknown
+/// values are -1. Returns data only and never touches UI objects.
 fn native_analyse<'local>(
     env: &mut Env<'local>,
     _this: JObject<'local>,

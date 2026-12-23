@@ -233,10 +233,6 @@ impl Prompts {
         nature_share(set, &self.nature)
     }
 
-    fn nature(&self, embedding: &[f32]) -> TractResult<f32> {
-        self.nature_of(&self.logits(embedding)?)
-    }
-
     /// The nature share and one independent score per motif, in the order of [`SCORES`].
     fn scores(&self, embedding: &[f32]) -> TractResult<[f32; SCORES]> {
         let logits = self.logits(embedding)?;
@@ -312,10 +308,6 @@ impl TinyClip {
         self.network.run(input, EMBEDDING)
     }
 
-    pub(crate) fn nature(&self, image: &DynamicImage) -> TractResult<f32> {
-        self.prompts.nature(&self.embedding(image)?)
-    }
-
     /// The raw scores of one image from a single embedding, in the order of [`SCORES`].
     pub(crate) fn scores(&self, image: &DynamicImage) -> TractResult<[f32; SCORES]> {
         self.prompts.scores(&self.embedding(image)?)
@@ -355,35 +347,10 @@ impl SceneModels {
         })
     }
 
-    /// The nature share of one image, 0 if the cascade rejects it. `large_runs` counts the calls of the large model;
-    /// `prefilter_threshold` only affects the cascade.
-    pub(crate) fn nature(
-        &self,
-        image: &DynamicImage,
-        prefilter_threshold: f32,
-        large_runs: &AtomicU64,
-    ) -> TractResult<f32> {
-        let run_large = |model: &TinyClip| {
-            large_runs.fetch_add(1, Ordering::Relaxed);
-            model.nature(image)
-        };
-        match self {
-            Self::Cascade(small, large) => {
-                ensure!(
-                    (0.0..=1.0).contains(&prefilter_threshold),
-                    "invalid prefilter threshold"
-                );
-                let share = small.nature(image)?;
-                cascade(share, prefilter_threshold, || run_large(large))
-            }
-            Self::MobileNet(model) => model.nature(image),
-            Self::TinyClip(model) => run_large(model),
-        }
-    }
-
     /// All scores of one image, `None` for the small model alone, which cannot judge motifs.
-    /// Unlike [`SceneModels::nature`], the cascade runs the large model for every photo: the
-    /// prefilter only knows nature, so it gates the nature score and no motif.
+    /// The cascade runs the large model for every photo: the prefilter only knows nature, so it
+    /// gates the nature score (0 below the threshold) and no motif. `large_runs` counts the calls of
+    /// the large model; `prefilter_threshold` only affects the cascade.
     pub(crate) fn scores(
         &self,
         image: &DynamicImage,
@@ -407,17 +374,12 @@ impl SceneModels {
                 }
                 Ok(Some(scores))
             }
-            Self::MobileNet(_) => Ok(None),
+            // Still runs, so that a failing model is reported; the app does not ship this variant.
+            Self::MobileNet(model) => model.nature(image).map(|_| None),
             Self::TinyClip(model) => run_large(model).map(Some),
         }
     }
 }
-
-/// So far only the comparison program and the tests ask for motif scores; this reference keeps
-/// the app build free of dead-code warnings until the scan uses them.
-const _: ScoresMethod = SceneModels::scores;
-type ScoresMethod =
-    fn(&SceneModels, &DynamicImage, f32, &AtomicU64) -> TractResult<Option<[f32; SCORES]>>;
 
 /// Turns a model loading error or panic into a [`RecognitionError`].
 fn model_result<T>(load: impl FnOnce() -> TractResult<T>) -> Result<T, RecognitionError> {
@@ -578,7 +540,7 @@ mod tests {
             ),
             (
                 "tinyclip",
-                large.nature(&image).unwrap(),
+                large.scores(&image).unwrap()[0],
                 large.embedding(&image).unwrap(),
             ),
         ] {
@@ -689,7 +651,6 @@ mod tests {
         for (score, expected) in scores.iter().zip(expected) {
             assert!((score - expected).abs() < 1e-5, "{score} {expected}");
         }
-        assert!((prompts.nature(&embedding).unwrap() - expected[0]).abs() < 1e-5);
 
         for length in [0, EMBEDDING - 1, EMBEDDING + 1] {
             assert!(prompts.scores(&vec![0.0; length]).is_err());
@@ -718,7 +679,9 @@ mod tests {
         let gated = models.scores(&pattern(), 0.2, &calls).unwrap().unwrap();
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         let open = models.scores(&pattern(), 0.0, &calls).unwrap().unwrap();
-        assert!(gated[0].abs() < 1e-6 && open[0] > 0.0);
+        // The reference pattern has a small-model nature share of 0.002.
+        assert!(gated[0].abs() < 1e-6 && (open[0] - 0.027_676).abs() <= TOLERANCE);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
         assert_eq!(gated[1..], open[1..]);
         assert!(gated.iter().all(|score| (0.0..=1.0).contains(score)));
         assert!(models.scores(&pattern(), f32::NAN, &calls).is_err());
@@ -735,20 +698,6 @@ mod tests {
         let before = calls.load(Ordering::Relaxed);
         assert_eq!(small_only.scores(&pattern(), 0.2, &calls).unwrap(), None);
         assert_eq!(calls.load(Ordering::Relaxed), before);
-    }
-
-    #[test]
-    fn cascade_skips_the_large_model_below_the_threshold() {
-        let models = repo_models();
-        let calls = AtomicU64::new(0);
-        // The reference pattern has a nature share of 0.002.
-        let nature = models.nature(&pattern(), 0.2, &calls).unwrap();
-        assert!(nature.abs() < 1e-6);
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
-        let nature = models.nature(&pattern(), 0.0, &calls).unwrap();
-        assert!((nature - 0.027_676).abs() <= TOLERANCE);
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(models.nature(&pattern(), f32::NAN, &calls).is_err());
     }
 
     #[test]

@@ -18,12 +18,15 @@ use crate::recognition::{MANIFEST, RECOGNITION_VERSION};
 
 const ANALYSIS_FILE: &str = "analysis.bin";
 const LOCATION_FILE: &str = "locations.bin";
-const FORMAT_VERSION: u32 = 1;
+/// Version 2 stores nine scene scores instead of one.
+const ANALYSIS_FORMAT_VERSION: u32 = 2;
+/// Independent of the analysis, so that stored places survive a change of the analysis format.
+const LOCATION_FORMAT_VERSION: u32 = 1;
 const MAX_RECORDS: usize = 10_000;
 const CHECKSUM_BYTES: usize = 8;
 const ANALYSIS_HEADER: usize = 28;
 const LOCATION_HEADER: usize = 20;
-const ANALYSIS_RECORD: usize = 37 + 4 * (2 + HUE_BINS);
+const ANALYSIS_RECORD: usize = 33 + 4 * (SceneInfo::COUNT + 2 + HUE_BINS);
 const LOCATION_RECORD: usize = 45;
 const MAX_ANALYSIS_BYTES: usize = ANALYSIS_HEADER + MAX_RECORDS * ANALYSIS_RECORD + CHECKSUM_BYTES;
 const MAX_LOCATION_BYTES: usize = LOCATION_HEADER + MAX_RECORDS * LOCATION_RECORD + CHECKSUM_BYTES;
@@ -128,10 +131,16 @@ impl Reader<'_> {
     }
 }
 
-fn start_header(magic: &[u8; 4], model_key: Option<u64>, version: &str, count: usize) -> Vec<u8> {
+fn start_header(
+    magic: &[u8; 4],
+    format_version: u32,
+    model_key: Option<u64>,
+    version: &str,
+    count: usize,
+) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(magic);
-    bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&format_version.to_le_bytes());
     if let Some(key) = model_key {
         bytes.extend_from_slice(&key.to_le_bytes());
     }
@@ -163,6 +172,7 @@ fn encode_analysis(snapshot: &AnalysisSnapshot) -> Vec<u8> {
     let records = newest(&snapshot.entries, |entry| entry.stamp);
     let mut bytes = start_header(
         b"DMLA",
+        ANALYSIS_FORMAT_VERSION,
         Some(snapshot.model_key),
         &snapshot.gallery_version,
         records.len(),
@@ -203,7 +213,12 @@ fn encode_analysis(snapshot: &AnalysisSnapshot) -> Vec<u8> {
                 .map_or(0.0, |faces| faces.largest_area)
                 .to_le_bytes(),
         );
-        bytes.extend_from_slice(&entry.scene.map_or(0.0, |scene| scene.nature).to_le_bytes());
+        for score in entry
+            .scene
+            .map_or([0.0; SceneInfo::COUNT], SceneInfo::scores)
+        {
+            bytes.extend_from_slice(&score.to_le_bytes());
+        }
         let colors = entry.colors.unwrap_or(ColorStats {
             mean_saturation: 0.0,
             saturated_share: 0.0,
@@ -221,7 +236,13 @@ fn encode_analysis(snapshot: &AnalysisSnapshot) -> Vec<u8> {
 
 fn encode_locations(snapshot: &LocationSnapshot) -> Vec<u8> {
     let records = newest(&snapshot.entries, |entry| entry.stamp);
-    let mut bytes = start_header(b"DMLL", None, &snapshot.gallery_version, records.len());
+    let mut bytes = start_header(
+        b"DMLL",
+        LOCATION_FORMAT_VERSION,
+        None,
+        &snapshot.gallery_version,
+        records.len(),
+    );
     for (&id, entry) in records {
         write_key(&mut bytes, id, entry.stamp, entry.size);
         let flags = if entry.gps.is_some() { GPS } else { 0 }
@@ -242,6 +263,7 @@ fn encode_locations(snapshot: &LocationSnapshot) -> Vec<u8> {
 fn read_header<'a>(
     bytes: &'a [u8],
     magic: &[u8; 4],
+    format_version: u32,
     model_key: Option<u64>,
     version: &str,
     record_bytes: usize,
@@ -250,7 +272,7 @@ fn read_header<'a>(
         .split_last_chunk::<CHECKSUM_BYTES>()
         .ok_or("missing checksum")?;
     let mut reader = Reader { bytes: body };
-    if reader.take::<4>()? != *magic || reader.u32()? != FORMAT_VERSION {
+    if reader.take::<4>()? != *magic || reader.u32()? != format_version {
         return Err("unknown format");
     }
     if let Some(key) = model_key
@@ -307,7 +329,10 @@ fn read_analysis_entry(
         return Err("invalid offset");
     }
     let area = share(reader)?;
-    let nature = share(reader)?;
+    let mut scores = [0.0; SceneInfo::COUNT];
+    for score in &mut scores {
+        *score = share(reader)?;
+    }
     let mean_saturation = share(reader)?;
     let saturated_share = share(reader)?;
     let mut hue_share = [0.0; HUE_BINS];
@@ -321,7 +346,7 @@ fn read_analysis_entry(
             count,
             largest_area: area,
         }),
-        scene: (flags & SCENE != 0).then_some(SceneInfo { nature }),
+        scene: SceneInfo::from_scores(scores).filter(|_| flags & SCENE != 0),
         colors: (flags & COLORS != 0).then_some(ColorStats {
             mean_saturation,
             saturated_share,
@@ -342,6 +367,7 @@ fn decode_analysis(
     let (mut reader, count) = read_header(
         bytes,
         b"DMLA",
+        ANALYSIS_FORMAT_VERSION,
         Some(model_key),
         gallery_version,
         ANALYSIS_RECORD,
@@ -361,7 +387,14 @@ fn decode_locations(
     bytes: &[u8],
     gallery_version: &str,
 ) -> DecodeResult<BTreeMap<u64, LocationEntry>> {
-    let (mut reader, count) = read_header(bytes, b"DMLL", None, gallery_version, LOCATION_RECORD)?;
+    let (mut reader, count) = read_header(
+        bytes,
+        b"DMLL",
+        LOCATION_FORMAT_VERSION,
+        None,
+        gallery_version,
+        LOCATION_RECORD,
+    )?;
     let mut entries = BTreeMap::new();
     for _ in 0..count {
         let (id, stamp, size) = read_key(&mut reader)?;
@@ -811,7 +844,7 @@ mod tests {
                 count: 3,
                 largest_area: 0.2,
             }),
-            scene: Some(SceneInfo { nature: 0.7 }),
+            scene: SceneInfo::from_scores([0.7, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.0, 1.0]),
             colors: Some(ColorStats {
                 mean_saturation: 0.3,
                 saturated_share: 0.4,
@@ -966,6 +999,13 @@ mod tests {
             fs::metadata(dir.0.join(LOCATION_FILE))?.len() as usize,
             LOCATION_HEADER + 3 * LOCATION_RECORD + CHECKSUM_BYTES
         );
+        assert_eq!(ANALYSIS_RECORD, 125);
+        for (file, format) in [(ANALYSIS_FILE, 2u32), (LOCATION_FILE, 1)] {
+            assert_eq!(
+                fs::read(dir.0.join(file))?.get(4..8),
+                Some(&format.to_le_bytes()[..])
+            );
+        }
         Ok(())
     }
 

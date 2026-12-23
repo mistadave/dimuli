@@ -7632,7 +7632,7 @@ mod tests {
                         count: 1,
                         largest_area: 0.1,
                     }),
-                    scene: Some(SceneInfo { nature: 0.5 }),
+                    scene: SceneInfo::from_scores([0.5; SceneInfo::COUNT]),
                     location_read: location,
                     gps: location.then_some(GeoPoint {
                         lat: 46.0,
@@ -7863,7 +7863,7 @@ mod tests {
                 count: 0,
                 largest_area: 0.0,
             }),
-            scene: Some(SceneInfo { nature: 0.5 }),
+            scene: SceneInfo::from_scores([0.5; SceneInfo::COUNT]),
             location_read: location,
             gps: location.then_some(point),
             altitude_m: location.then_some(1800.0),
