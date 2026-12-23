@@ -174,7 +174,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 10.1. Auto-Collage | 24/24 | Complete    | 2026-12-18 |
 | 10.1.1. GitHub Actions CI and APK Builds | 1/1 | Complete    | 2026-12-18 |
 | 10.2. On-Device Image Recognition | 16/16 | In Progress | - |
-| 10.3. Trip and Scene Suggestions | 1/7 | In Progress | - |
+| 10.3. Trip and Scene Suggestions | 2/7 | In Progress | - |
 | 10.4. Place Names from OpenStreetMap | 0/0 | Not started | - |
 
 ### Phase 9: Filters and Adjustments
@@ -404,14 +404,14 @@ Plans:
 **Goal:** Location and scene criteria yield suggestions on real galleries instead of staying empty (owner request, 2026-12-18): improve "Reisen" and "In den Bergen", add "Am Strand" and evaluate further scenes, recognising scenes from image content and not only from GPS and altitude. First find out why they are empty (missing GPS, home detection, thresholds such as 1500 m or 50 km, the 24-month analysis window). Without matching photos a criterion stays empty; false hits are no solution. The constraints of Phase 10.2 apply. Corresponds to milestone 16 in `docs/PLAN.md`.
 **Requirements**: TBD
 **Depends on:** Phase 10.2
-**Plans:** 1/7 plans executed
+**Plans:** 2/7 plans executed
 
 Plans:
 **Wave 1**
 - [x] 10.3-01-PLAN.md — Multi-motif recognition and real image-to-CLI tracer
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 10.3-02-PLAN.md — Scan transport and compatible local analysis cache
+- [x] 10.3-02-PLAN.md — Scan transport and compatible local analysis cache
 
 **Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 10.3-03-PLAN.md — Mountain suggestions and consent-aware grouping
