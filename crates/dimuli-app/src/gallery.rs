@@ -559,9 +559,9 @@ impl GalleryState {
         self.locations_read = false;
         self.location_allowed = false;
         self.suggestions
-            .retain(|item| !item.criterion.needs_location());
+            .retain(|item| !item.criterion.uses_location());
         self.start_cards
-            .retain(|item| !item.criterion.needs_location());
+            .retain(|item| !item.criterion.uses_location());
         self.start_cards = fill_start(
             &self.start_cards,
             &self.suggestions,

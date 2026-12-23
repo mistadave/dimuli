@@ -534,7 +534,9 @@ fn empty_reason(
         && !any(|p| p.faces.is_some())
     {
         (texts::NO_FACE_DATA, false)
-    } else if criterion == Criterion::Landscapes && !any(|p| p.scene.is_some()) {
+    } else if (criterion == Criterion::Landscapes || criterion.is_motif())
+        && !any(|p| p.scene.is_some())
+    {
         (texts::NO_SCENE_DATA, false)
     } else {
         (texts::NO_MATCH, false)
@@ -2164,6 +2166,13 @@ mod tests {
             row(&entries, criterion).and_then(|e| e.reason)
         };
         assert_eq!(reason(&gallery, Criterion::Trip), Some("Keine Ortsdaten"));
+        assert_eq!(
+            reason(&gallery, Criterion::Mountains),
+            Some("Keine Motivdaten")
+        );
+        // Mountains need no location, so the row never asks for it.
+        let entries = catalog_entries(&gallery, false, &SuggestParams::default());
+        assert!(row(&entries, Criterion::Mountains).is_some_and(|e| !e.location_button));
         assert_eq!(
             reason(&gallery, Criterion::Favorites),
             Some("Keine Favoriten")

@@ -57,7 +57,7 @@ Reine Rust-Logik ohne UI- oder Plattformabhängigkeit. Module:
 
 `suggest(photos, today, params) -> Vec<Suggestion>` ist reine Logik ohne Uhr und ohne Zufall: gleiche Galerie und gleicher Tag ergeben
 dieselben Vorschläge. Eingabe ist je Foto ein `PhotoInfo` (Zeit in UTC samt Zeitzonen-Abstand, Größe, Favorit, Album, optional GPS, Höhe, Frontkamera,
-Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature, mountain, beach, city, water, forest, animal, food, sunset }` mit neun Werten 0–1 (`scores`/`from_scores` in dieser Reihenfolge; bisher nutzt nur `nature` eine Regel), Farbwerte), Ausgabe je Vorschlag `Suggestion { criterion, title, photos, group_size, score, newest_utc_ms }`. `title` ist ein
+Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature, mountain, beach, city, water, forest, animal, food, sunset }` mit neun Werten 0–1 (`scores`/`from_scores` in dieser Reihenfolge; bisher nutzen nur `nature` und `mountain` eine Regel), Farbwerte), Ausgabe je Vorschlag `Suggestion { criterion, title, photos, group_size, score, newest_utc_ms }`. `title` ist ein
 `SuggestionTitle` ohne Text; die deutschen Titel entstehen in `texts.rs`. Alle Schwellen stehen in `SuggestParams`, `hidden` blendet Kriterien aus.
 
 | Untermodul | Kriterien bzw. Aufgabe |
@@ -66,9 +66,9 @@ Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature, mountai
 | `time` | K1 Gleicher Tag, K2 Ereignis, K4 An diesem Tag, K7 Wochenende, K8 Monat/Jahreszeit/Jahr, K16 Ausrichtung |
 | `home` | Orte (Cluster), Zuhause-Gebiet und Routineorte aus den GPS-Daten |
 | `place` | K3 Gleicher Ort, K6 Immer wieder hier, K11 Abendstimmung (alle brauchen GPS) |
-| `trip` | K5 Reise (eigene Bildung über Nächte hinweg), K10 In den Bergen (je Reise oder Tagesfolge), `place_diagnostics` (nur Anzahlen, für das Log) |
+| `trip` | K5 Reise (eigene Bildung über Nächte hinweg), `place_diagnostics` (nur Anzahlen, für das Log) |
 | `holiday`, `library` | K9 Schweizer Feiertage (D-27); K12 Favoriten, K13 Alben |
-| `analysis` | K14 Selfies, K15 Farbthema/Schwarzweiss, K17 Gruppenfotos, K18 Landschaften; `is_selfie`, `is_group_photo`, `is_landscape` |
+| `analysis` | K14 Selfies, K15 Farbthema/Schwarzweiss, K17 Gruppenfotos, K18 Landschaften, K10 In den Bergen (Motivgruppen); `is_selfie`, `is_group_photo`, `is_landscape` |
 | `select` | gemeinsame Regeln: Serien zusammenfassen, 3–9 Fotos wählen, Score, Doppelte entfernen, `pick_for_start`, `fill_start` |
 
 - **Anzahl:** 3–9 Fotos, stabil aus Kriterium und neuestem Foto abgeleitet (`target_size`). Selfies werden stattdessen in mehrere
@@ -76,6 +76,11 @@ Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature, mountai
 - **Doppelte:** verglichen wird die volle Auswahl (9), nicht die gekürzte. K5, K10, K14, Gruppenfotos und Landschaften nur innerhalb
   des eigenen Kriteriums, der Katalog kann also dieselben Fotos unter mehreren Kriterien führen (gleiche Fotos teilen
   Kartenschlüssel und Vorschau). `pick_for_start` und `fill_start` verhindern überlappende Startkarten selbst.
+- **Motivgruppen (bisher K10):** Treffer ist der Motivwert ab `motif_thresholds` (vorläufig 0,90) ohne grosses Gesicht. `motif_groups`
+  gruppiert erst je Reise, dann je Ereignis, den Rest je Kalendermonat, jeweils ab `motif_min` (3) Fotos und ohne Doppelte innerhalb
+  des Kriteriums. `Criterion::is_motif` kennzeichnet diese Kriterien; `uses_location` (Orts-Kriterien und Motive) entscheidet, welche
+  Vorschläge beim Widerruf der Ortsfreigabe sofort verworfen und neu gerechnet werden. K10 ist kein `needs_location`-Kriterium.
+  Ab `mountain_title_altitude_m` (1000 m) steht die Höhe im Titel.
 - **Gruppenfotos (K17):** ab 3 erkannten Gesichtern (`group_faces`), je mindestens 4 Fotos im Monat.
 - **Landschaften (K18):** Naturwert ab 0,60 (`landscape_nature`) und grösstes Gesicht höchstens 2 % des Bildes
   (`landscape_max_face_area`), je mindestens 4 Fotos im Monat. Unbekannte Gesichts- oder Motivwerte zählen nicht.

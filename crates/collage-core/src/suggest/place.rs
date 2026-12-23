@@ -1,4 +1,4 @@
-//! Place and light suggestions, using only photo metadata; trips and mountains are in `trip`.
+//! Place and light suggestions, using only photo metadata; trips are in `trip`, motifs in `analysis`.
 
 use std::collections::BTreeSet;
 
@@ -415,29 +415,6 @@ mod tests {
             p.taken_utc_ms = when(day) + i64::try_from(p.id).unwrap_or_default() * 60_000;
         }
         assert!(only(&photos, Criterion::Revisits).is_empty());
-    }
-
-    #[test]
-    fn mountains_use_only_photos_above_the_altitude_threshold() {
-        let mut photos = trip_photos(5, 60_000);
-        for p in photos.iter_mut().take(4) {
-            p.altitude_m = Some(2352.0);
-        }
-        assert!(
-            only(&photos, Criterion::Mountains)
-                .first()
-                .is_some_and(|s| s.photos.len() == 4
-                    && matches!(s.title, SuggestionTitle::Mountains { altitude_m: 2350 }))
-        );
-        for p in &mut photos {
-            p.altitude_m = Some(1500.0);
-        }
-        assert!(only(&photos, Criterion::Mountains).is_empty());
-        for p in &mut photos {
-            p.altitude_m = Some(2352.0);
-            p.gps = None;
-        }
-        assert!(only(&photos, Criterion::Mountains).is_empty());
     }
 
     fn sun_photos(month: u8, geo: GeoPoint, minutes: i64, count: u64) -> Vec<PhotoInfo> {

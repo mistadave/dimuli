@@ -47,7 +47,7 @@ pub struct FaceInfo {
 /// (clearly visible); a photo without measurements has no `SceneInfo` at all.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneInfo {
-    /// Nature in general; the only score behind the landscape and mountain rules so far.
+    /// Nature in general; the only score behind the landscape rule.
     pub nature: f32,
     /// Mountains.
     pub mountain: f32,
@@ -237,12 +237,24 @@ impl Criterion {
         self as u8
     }
 
-    /// Whether this criterion depends on location or altitude metadata.
+    /// Whether this criterion finds nothing without location or altitude metadata.
     pub const fn needs_location(self) -> bool {
         matches!(
             self,
-            Self::SamePlace | Self::Trip | Self::Revisits | Self::Mountains | Self::GoldenHour
+            Self::SamePlace | Self::Trip | Self::Revisits | Self::GoldenHour
         )
+    }
+
+    /// Whether this criterion picks photos by the motif they show, with or without a location.
+    pub const fn is_motif(self) -> bool {
+        matches!(self, Self::Mountains)
+    }
+
+    /// Whether location metadata can shape the suggestions of this criterion, so that they become
+    /// invalid when the location consent is withdrawn. Motif groups take outings and an altitude in
+    /// the title from it, although they need neither.
+    pub const fn uses_location(self) -> bool {
+        self.needs_location() || self.is_motif()
     }
 }
 
@@ -347,10 +359,19 @@ pub enum SuggestionTitle {
         /// Calendar year.
         year: i32,
     },
-    /// Mountain photos.
+    /// Mountain photos whose highest known altitude is worth naming.
     Mountains {
         /// Representative altitude in metres.
         altitude_m: u16,
+    },
+    /// Photos showing one motif, of one outing or one calendar month.
+    Motif {
+        /// The motif criterion.
+        criterion: Criterion,
+        /// First local day; the first of the month for a monthly group.
+        first: Date,
+        /// Last local day; the end of the month for a monthly group.
+        last: Date,
     },
     /// Photos during golden or blue hour.
     GoldenHour,
@@ -506,12 +527,14 @@ pub struct SuggestParams {
     pub year_review_min: usize,
     /// Minimum photos on a holiday.
     pub holiday_min: usize,
-    /// Altitude in metres above which every photo is a mountain photo.
-    pub mountain_altitude_m: f32,
-    /// Altitude in metres from which a photo of nature without a large face is a mountain photo.
-    pub mountain_scenic_altitude_m: f32,
-    /// Minimum mountain photos.
-    pub mountain_min: usize,
+    /// Lowest score with which a photo shows a motif, in the order of [`SceneInfo::scores`] after
+    /// `nature`: mountain, beach, city, water, forest, animal, food, sunset. Provisional until
+    /// calibrated.
+    pub motif_thresholds: [f32; SceneInfo::COUNT - 1],
+    /// Minimum photos in a motif group.
+    pub motif_min: usize,
+    /// Altitude in metres from which a mountain suggestion names it in the title.
+    pub mountain_title_altitude_m: f32,
     /// Lowest solar elevation for golden or blue hour.
     pub golden_min_deg: f32,
     /// Highest solar elevation for golden or blue hour.
@@ -596,9 +619,9 @@ impl Default for SuggestParams {
             season_min: 10,
             year_review_min: 10,
             holiday_min: 4,
-            mountain_altitude_m: 1500.0,
-            mountain_scenic_altitude_m: 1000.0,
-            mountain_min: 4,
+            motif_thresholds: [0.90; SceneInfo::COUNT - 1],
+            motif_min: 3,
+            mountain_title_altitude_m: 1000.0,
             golden_min_deg: -4.0,
             golden_max_deg: 6.0,
             golden_min: 4,
@@ -656,7 +679,11 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
     let events = time::events(&collapsed, params);
     let mut groups = time::groups(&collapsed, &events, today_local, params);
     let places = home::Places::find(&collapsed, today_local, params);
-    groups.extend(trip::groups(&collapsed, &places, params));
+    let trips = trip::groups(&collapsed, &places, params);
+    groups.extend(analysis::mountain_groups(
+        &collapsed, &trips, &events, params,
+    ));
+    groups.extend(trips);
     groups.extend(place::groups(&collapsed, places, params));
     groups.extend(holiday::groups(&collapsed, today_local, params));
     groups.extend(library::groups(&collapsed, params));
@@ -950,6 +977,12 @@ mod tests {
         let location: Vec<_> = Criterion::ALL
             .into_iter()
             .filter(|criterion| criterion.needs_location())
+            .map(Criterion::number)
+            .collect();
+        assert_eq!(location, [3, 5, 6, 11]);
+        let location: Vec<_> = Criterion::ALL
+            .into_iter()
+            .filter(|criterion| criterion.uses_location())
             .map(Criterion::number)
             .collect();
         assert_eq!(location, [3, 5, 6, 10, 11]);

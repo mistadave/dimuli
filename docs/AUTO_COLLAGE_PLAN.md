@@ -23,7 +23,7 @@ erscheint als **Mini-Vorschau**, also als kleine, fertig gesetzte Collage. Antip
    dazu kommt `READ_MEDIA_VISUAL_USER_SELECTED` (Teilzugriff ab Android 14). Wer nicht erlaubt, nutzt die App wie
    bisher.
 2. **Zwei getrennte Zustimmungen:** (1) Fotozugriff, (2) Ortsdaten (GPS) als eigene, zweite Abfrage. Ohne die zweite
-   Zustimmung liest dimuli kein GPS, und die Ort-Kriterien (K3, K5, K6, K10, K11) bleiben aus. Beide sind jederzeit
+   Zustimmung liest dimuli kein GPS, und die Ort-Kriterien (K3, K5, K6, K11) bleiben aus; K10 erkennt Berge am Bildinhalt und braucht keine Ortsdaten. Beide sind jederzeit
    in den Einstellungen widerrufbar (siehe „Zustimmungen“).
 3. **Alle Kriterien unten** kommen in den Umfang (K1–K18). Am 21.12.2026 wurde K17 in Gruppenfotos (K17) und
    Landschaften (K18) geteilt (Phase 10.2, D-14).
@@ -174,7 +174,7 @@ Alles ist rein und auf dem Host testbar; Schwellen stehen in `SuggestParams::def
 | K7 | **Wochenende** | Sa+So eines Wochenendes (Fr ab 17 Uhr zählt dazu), Bilder an ≥ 2 Tagen, ≥ 6 Bilder | Zeit | „Wochenende 5.–6. Dezember“ |
 | K8 | **Monat / Jahreszeit / Jahresrückblick** | Letzter abgeschlossener Monat (≥ 10 Bilder); letzte meteorologische Jahreszeit (Südhalbkugel bei negativer Breite gespiegelt); Jahresrückblick nur vom 1.12. bis 31.1.; Auswahl gleichmäßig über den Zeitraum verteilt | Zeit | „November 2026“, „Sommer 2026“, „Jahresrückblick 2026“ |
 | K9 | **Feiertage** | Feiertage aus O4 im Datumsfenster (Silvester 31.12. ab 18 Uhr bis 1.1. 6 Uhr), ≥ 4 Bilder | Zeit | „Weihnachten 2025“ |
-| K10 | **In den Bergen** | Bilder mit Höhenangabe: > 1500 m, oder ≥ 1000 m mit Naturwert ≥ 0,60 und bekannten Gesichtsdaten ohne grosses Gesicht (≤ 12 % der Fläche). Gruppiert je Reise oder Folge von aufeinanderfolgenden Tagen, ≥ 4 Bilder. Liegt das Zuhause oder ein Routineort selbst ab 1000 m (mittlere Höhe), zählen Bilder im Umkreis von 5 km nicht. Ohne Höhe kein Treffer (Erkennung am Bildinhalt: Phase 10.3) | GPS-Höhe (+ Motiv, Gesichter) | „In den Bergen · 2350 m“ |
+| K10 | **In den Bergen** | Motivwert „Berg“ ab 0,90 (vorläufig, noch nicht kalibriert) und bekannte Gesichtsdaten mit 0 Gesichtern oder grösstem Gesicht von höchstens 2 % des Bildes. GPS, Höhe und Zuhause spielen für den Treffer keine Rolle (Phase 10.3, D-01 bis D-04; löst die Höhenregel aus D-32 ab). Gruppiert zuerst je Reise (K5), dann je Ereignis (Zeitblock wie K2), der Rest je Kalendermonat; jede Gruppe ≥ 3 Bilder, kein Bild zweimal innerhalb von K10 | Motiv- und Gesichtsdaten (Höhe nur für den Titel) | „In den Bergen · 2350 m“ (höchste Höhe der Gruppe ab 1000 m), sonst „In den Bergen · 3.–5. Juli 2026“ bzw. „In den Bergen · Juli 2026“ |
 | K11 | **Abendstimmung** | Sonnenhöhe zwischen −4° und +6° (goldene/blaue Stunde), über alle Zeiten gesammelt, ≥ 4 Bilder | GPS + Zeit | „Abendstimmung“ |
 | K12 | **Favoriten** | `IS_FAVORITE`, die neuesten zuerst, ≥ 4 Bilder | MediaStore | „Deine Favoriten“ |
 | K13 | **Album/Ordner** | Je Bucket außer Kamera/DCIM und Screenshots, die neuesten Bilder, ≥ 4 Bilder | MediaStore | „WhatsApp Images“ (Bucket-Name) |
@@ -191,9 +191,9 @@ mit mindestens 3 getrennten Besuchen (getrennt durch einen Tag mit GPS-Bild ande
 wird ein einzelner Ferienaufenthalt nicht zum Zuhause. Es gewinnt das Gebiet mit den meisten Tagen; Zuhause ist
 darin der Ort mit den meisten Tagen. Nur dieser Ort fällt aus K3 und K6 heraus. Ohne Zuhause entfällt K5. Nach
 Scan-Ende, auch bei abgebrochenem Scan, steht eine Logzeile nur mit Anzahlen (`places: home=… gps=… far=… trips=…
-altitude=… above1000=… above1500=… mountains=… dropped_few=… dropped_long=… dropped_routine=…`).
+altitude=… mountains=… dropped_few=… dropped_long=… dropped_routine=…`).
 
-**Ausgeschlossen** (brauchen ML oder Internet): Personen erkennen, Inhalte wie Strand oder Essen, Wetter.
+**Ausgeschlossen** (brauchen ML oder Internet): Personen erkennen, Inhalte wie Strand oder Essen (folgen mit Phase 10.3), Wetter.
 
 ### Für alle Kriterien
 

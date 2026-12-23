@@ -1,11 +1,13 @@
-//! Suggestions derived from image analysis: selfies, colour themes, group photos and landscapes.
+//! Suggestions derived from image analysis: selfies, colour themes, group photos, landscapes and
+//! motifs.
 //!
 //! Thresholds for face area, colour statistics and scene scores live in `SuggestParams`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::select::target_size;
-use super::{Criterion, Date, Group, PhotoInfo, SuggestParams, SuggestionTitle};
+use super::time::date_range;
+use super::{Criterion, Date, Group, PhotoInfo, SuggestParams, SuggestionTitle, days_in_month};
 
 pub(crate) fn groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Group<'a>> {
     let mut groups = colour_groups(photos, params);
@@ -148,56 +150,167 @@ pub fn is_landscape(photo: &PhotoInfo, params: &SuggestParams) -> bool {
     photo
         .scene
         .is_some_and(|s| (0.0..=1.0).contains(&s.nature) && s.nature >= params.landscape_nature)
-        && photo.faces.is_some_and(|f| {
-            (0.0..=1.0).contains(&f.largest_area)
-                && (f.count == 0 || f.largest_area <= params.landscape_max_face_area)
-        })
+        && shows_no_portrait(photo, params)
+}
+
+/// Whether faces are known and at most small figures, such as a hiker in a panorama.
+fn shows_no_portrait(photo: &PhotoInfo, params: &SuggestParams) -> bool {
+    photo.faces.is_some_and(|f| {
+        (0.0..=1.0).contains(&f.largest_area)
+            && (f.count == 0 || f.largest_area <= params.landscape_max_face_area)
+    })
+}
+
+/// Whether mountains are clearly the main motif. Only the picture decides: neither the location nor
+/// the altitude or the home area matter.
+fn is_mountain(photo: &PhotoInfo, params: &SuggestParams) -> bool {
+    let [threshold, ..] = params.motif_thresholds;
+    photo
+        .scene
+        .is_some_and(|s| (0.0..=1.0).contains(&s.mountain) && s.mountain >= threshold)
+        && shows_no_portrait(photo, params)
+}
+
+/// K10: mountain photos per outing or month, named after the altitude where one is worth it.
+pub(crate) fn mountain_groups<'a>(
+    photos: &[&'a PhotoInfo],
+    trips: &[Group<'a>],
+    events: &[Vec<&'a PhotoInfo>],
+    params: &SuggestParams,
+) -> Vec<Group<'a>> {
+    let mut groups = motif_groups(
+        Criterion::Mountains,
+        photos,
+        trips,
+        events,
+        |photo| is_mountain(photo, params),
+        params,
+    );
+    for group in &mut groups {
+        let top = group
+            .photos
+            .iter()
+            .filter_map(|photo| photo.altitude_m)
+            .filter(|m| m.is_finite() && *m >= params.mountain_title_altitude_m)
+            .max_by(f32::total_cmp);
+        if let Some(top) = top {
+            let altitude_m = ((top / 10.0).round() * 10.0).clamp(0.0, f32::from(u16::MAX)) as u16;
+            group.title = SuggestionTitle::Mountains { altitude_m };
+        }
+    }
+    groups
+}
+
+/// Groups the matching photos of one motif: by trip, then by event, and the rest by month.
+///
+/// `photos` is the time-ordered, burst-collapsed timeline that `trips` and `events` were built from.
+/// Every group needs `motif_min` matching photos and takes all of them, also those that are not
+/// selected for the collage, so no photo appears twice within the criterion. The photos of an outing
+/// with fewer matches stay free for later ones and for their month.
+fn motif_groups<'a>(
+    criterion: Criterion,
+    photos: &[&'a PhotoInfo],
+    trips: &[Group<'a>],
+    events: &[Vec<&'a PhotoInfo>],
+    matches: impl Fn(&PhotoInfo) -> bool,
+    params: &SuggestParams,
+) -> Vec<Group<'a>> {
+    let min = params.motif_min.max(1);
+    let title = |first, last| SuggestionTitle::Motif {
+        criterion,
+        first,
+        last,
+    };
+    let mut consumed = BTreeSet::new();
+    let mut groups = Vec::new();
+    let outings = trips
+        .iter()
+        .map(|trip| trip.photos.as_slice())
+        .chain(events.iter().map(Vec::as_slice));
+    for outing in outings {
+        let found: Vec<_> = outing
+            .iter()
+            .copied()
+            .filter(|photo| !consumed.contains(&photo.id) && matches(photo))
+            .collect();
+        if found.len() < min {
+            continue;
+        }
+        let Some((first, last)) = date_range(&found) else {
+            continue;
+        };
+        consumed.extend(found.iter().map(|photo| photo.id));
+        let title = title(Date::from_days(first), Date::from_days(last));
+        groups.push(group(criterion, title, found));
+    }
+    let rest = photos
+        .iter()
+        .copied()
+        .filter(|photo| !consumed.contains(&photo.id) && matches(photo));
+    for ((year, month), found) in by_month(rest) {
+        if found.len() < min {
+            continue;
+        }
+        let day = |day| Date { year, month, day };
+        let title = title(day(1), day(days_in_month(year, month)));
+        groups.push(group(criterion, title, found));
+    }
+    groups
+}
+
+/// Photos by local calendar year and month, keeping their order.
+fn by_month<'a>(
+    photos: impl Iterator<Item = &'a PhotoInfo>,
+) -> BTreeMap<(i32, u8), Vec<&'a PhotoInfo>> {
+    let mut months = BTreeMap::<_, Vec<_>>::new();
+    for photo in photos {
+        let date = Date::from_days(photo.local_day());
+        months
+            .entry((date.year, date.month))
+            .or_default()
+            .push(photo);
+    }
+    months
 }
 
 /// K17: group photos per month.
 fn group_photo_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Group<'a>> {
-    let mut months = BTreeMap::<(i32, u8), Vec<&'a PhotoInfo>>::new();
-    for &photo in photos.iter().filter(|photo| is_group_photo(photo, params)) {
-        let date = Date::from_days(photo.local_day());
-        months
-            .entry((date.year, date.month))
-            .or_default()
-            .push(photo);
-    }
-    months
-        .into_iter()
-        .filter(|(_, photos)| photos.len() >= params.people_min)
-        .map(|((year, month), photos)| {
-            group(
-                Criterion::GroupPhotos,
-                SuggestionTitle::GroupPhotos { year, month },
-                photos,
-            )
-        })
-        .collect()
+    by_month(
+        photos
+            .iter()
+            .copied()
+            .filter(|photo| is_group_photo(photo, params)),
+    )
+    .into_iter()
+    .filter(|(_, photos)| photos.len() >= params.people_min)
+    .map(|((year, month), photos)| {
+        group(
+            Criterion::GroupPhotos,
+            SuggestionTitle::GroupPhotos { year, month },
+            photos,
+        )
+    })
+    .collect()
 }
 
 /// K18: nature landscapes per month.
 fn landscape_groups<'a>(photos: &[&'a PhotoInfo], params: &SuggestParams) -> Vec<Group<'a>> {
-    let mut months = BTreeMap::<(i32, u8), Vec<&'a PhotoInfo>>::new();
-    for &photo in photos.iter().filter(|photo| is_landscape(photo, params)) {
-        let date = Date::from_days(photo.local_day());
-        months
-            .entry((date.year, date.month))
-            .or_default()
-            .push(photo);
-    }
-    months
-        .into_iter()
-        .filter(|(_, photos)| photos.len() >= params.people_min)
-        .map(|((year, month), photos)| {
-            group(
-                Criterion::Landscapes,
-                SuggestionTitle::Landscapes { year, month },
-                photos,
-            )
-        })
-        .collect()
+    by_month(
+        photos
+            .iter()
+            .copied()
+            .filter(|photo| is_landscape(photo, params)),
+    )
+    .into_iter()
+    .filter(|(_, photos)| photos.len() >= params.people_min)
+    .map(|((year, month), photos)| {
+        group(
+            Criterion::Landscapes,
+            SuggestionTitle::Landscapes { year, month },
+            photos,
+        )
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -695,6 +808,224 @@ mod tests {
             &one_day(|b| b.faces(0, 0.0).scene(0.8)),
             Criterion::Landscapes,
         );
+    }
+
+    /// A photo with clear mountains, no location and no face.
+    fn summit(id: u64, month: u8, day: u8, hour: u8) -> PhotoBuilder {
+        PhotoBuilder::new(id)
+            .local_time(2026, month, day, hour, 0, 0)
+            .scene(0.0)
+            .mountain(0.9)
+            .faces(0, 0.0)
+    }
+
+    /// Title and group size of every mountain suggestion, sorted by title.
+    fn mountains(photos: &[PhotoInfo]) -> Vec<(SuggestionTitle, usize)> {
+        let mut found: Vec<_> = run(photos)
+            .into_iter()
+            .filter(|s| s.criterion == Criterion::Mountains)
+            .map(|s| (s.title, s.group_size))
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn span(month: u8, first: u8, last: u8) -> SuggestionTitle {
+        let date = |day| Date {
+            year: 2026,
+            month,
+            day,
+        };
+        SuggestionTitle::Motif {
+            criterion: Criterion::Mountains,
+            first: date(first),
+            last: date(last),
+        }
+    }
+
+    #[test]
+    fn mountain_visual_rules() {
+        let three = |build: &dyn Fn(PhotoBuilder) -> PhotoBuilder| {
+            let photos: Vec<_> = (0..3_u8)
+                .map(|i| build(summit(u64::from(i), 7, 4, 10 + i)).build())
+                .collect();
+            mountains(&photos)
+        };
+        let found = [(span(7, 4, 4), 3)];
+        // Neither a location nor an altitude is needed, and a small hiker does not matter.
+        assert_eq!(three(&|b| b), found);
+        assert_eq!(three(&|b| b.faces(2, 0.02)), found);
+        assert_eq!(three(&|b| b.mountain(1.0)), found);
+        // The picture decides: not the altitude, not a portrait, not unknown values.
+        for score in [0.0, 0.8999, 1.1, f32::NAN, f32::INFINITY] {
+            let got = three(&|b| b.mountain(score).gps(46.5, 8.0).altitude(2350.0));
+            assert!(got.is_empty(), "{score}");
+        }
+        for area in [0.021, 0.5, 1.1, -0.1, f32::NAN] {
+            assert!(three(&|b| b.faces(1, area)).is_empty(), "{area}");
+        }
+        for unknown in [true, false] {
+            let photos: Vec<_> = (0..3_u8)
+                .map(|i| {
+                    let mut photo = summit(u64::from(i), 7, 4, 10 + i).build();
+                    if unknown {
+                        photo.faces = None;
+                    } else {
+                        photo.scene = None;
+                    }
+                    photo
+                })
+                .collect();
+            assert!(mountains(&photos).is_empty());
+        }
+    }
+
+    #[test]
+    fn mountains_near_home_are_suggested_without_suppression() {
+        let photos: Vec<_> = (0..90_u8)
+            .map(|i| {
+                summit(u64::from(i), 1 + i / 28, 1 + i % 28, 12)
+                    .gps(46.5, 8.0)
+                    .altitude(1800.0)
+                    .build()
+            })
+            .collect();
+        let found = mountains(&photos);
+        let title = SuggestionTitle::Mountains { altitude_m: 1800 };
+        assert_eq!(found.iter().map(|(_, size)| size).sum::<usize>(), 90);
+        assert!(found.iter().all(|(got, _)| *got == title), "{found:?}");
+    }
+
+    #[test]
+    fn mountain_title_names_only_a_high_altitude() {
+        let title = |altitude: f32| {
+            let photos: Vec<_> = (0..3_u8)
+                .map(|i| {
+                    summit(u64::from(i), 7, 4, 10 + i)
+                        .altitude(altitude)
+                        .build()
+                })
+                .collect();
+            mountains(&photos)
+                .into_iter()
+                .map(|(title, _)| title)
+                .next()
+        };
+        let named = |altitude_m| Some(SuggestionTitle::Mountains { altitude_m });
+        assert_eq!(title(2352.0), named(2350));
+        assert_eq!(title(1000.0), named(1000));
+        assert_eq!(title(f32::MAX), named(u16::MAX));
+        for altitude in [999.0, -400.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(title(altitude), Some(span(7, 4, 4)), "{altitude}");
+        }
+    }
+
+    #[test]
+    fn mountain_groups_need_three_photos_after_burst_collapse() {
+        let mut photos: Vec<_> = (0..2_u8)
+            .map(|i| summit(u64::from(i), 7, 4, 10 + i).build())
+            .collect();
+        assert!(mountains(&photos).is_empty());
+        let mut burst = summit(2, 7, 4, 11).build();
+        burst.taken_utc_ms += 1000;
+        photos.push(burst);
+        assert!(mountains(&photos).is_empty());
+        photos.push(summit(3, 7, 4, 14).build());
+        assert_eq!(mountains(&photos), [(span(7, 4, 4), 3)]);
+    }
+
+    #[test]
+    fn mountain_outings_come_first_and_the_month_takes_the_rest() {
+        // An outing of twelve, more than a collage holds, an outing of two and single days.
+        let mut photos: Vec<_> = (0..12_u8)
+            .map(|i| summit(u64::from(i), 7, 4, 8 + i).build())
+            .collect();
+        photos.extend([
+            summit(20, 7, 10, 10).build(),
+            summit(21, 7, 10, 11).build(),
+            summit(22, 7, 20, 10).build(),
+            summit(23, 8, 1, 10).build(),
+            summit(24, 8, 2, 10).build(),
+        ]);
+        let month = span(7, 1, 31);
+        assert_eq!(mountains(&photos), [(month, 3), (span(7, 4, 4), 12)]);
+        let shown: Vec<u64> = run(&photos)
+            .into_iter()
+            .filter(|s| s.criterion == Criterion::Mountains)
+            .flat_map(|s| s.photos)
+            .collect();
+        assert!(shown.iter().all(|id| !(23..=24).contains(id)));
+        let mut reversed = photos.clone();
+        reversed.reverse();
+        assert_eq!(run(&reversed), run(&photos));
+    }
+
+    #[test]
+    fn mountain_months_follow_the_local_date() {
+        let photos: Vec<_> = (0..3_u8)
+            .map(|i| {
+                // Still 31 July in UTC.
+                summit(u64::from(i), 8, 1, 0)
+                    .local_time(2026, 8, 1, 0, 10 * i, 120)
+                    .build()
+            })
+            .collect();
+        // Spread over three days so that no outing forms.
+        let mut apart = photos.clone();
+        for (photo, day) in apart.iter_mut().zip([0, 5, 9]) {
+            photo.taken_utc_ms += day * 86_400_000;
+        }
+        assert_eq!(mountains(&apart), [(span(8, 1, 31), 3)]);
+        assert_eq!(mountains(&photos), [(span(8, 1, 1), 3)]);
+    }
+
+    #[test]
+    fn a_mountain_trip_is_one_group_across_its_events_and_shares_photos() {
+        let mut photos: Vec<_> = (0..120_u8)
+            .step_by(3)
+            .map(|i| {
+                PhotoBuilder::new(u64::from(i))
+                    .local_time(2026, 1 + i / 28, 1 + i % 28, 12, 0, 0)
+                    .gps(47.3769, 8.5417)
+                    .build()
+            })
+            .collect();
+        // Three days away, one matching photo each, so no single event is large enough.
+        for day in 0..3_u8 {
+            for hour in [9, 13, 18] {
+                let id = 200 + u64::from(day) * 24 + u64::from(hour);
+                let builder = summit(id, 9, 10 + day, hour).gps(46.0, 7.7);
+                let builder = if hour == 9 {
+                    builder
+                } else {
+                    builder.mountain(0.0)
+                };
+                photos.push(builder.build());
+            }
+        }
+        photos.sort_by_key(|photo| photo.taken_utc_ms);
+        assert_eq!(mountains(&photos), [(span(9, 10, 12), 3)]);
+        assert!(run(&photos).iter().any(|s| s.criterion == Criterion::Trip));
+    }
+
+    #[test]
+    fn mountain_photos_also_count_as_landscapes() {
+        let photos: Vec<_> = (0..4_u8)
+            .map(|i| {
+                summit(u64::from(i), 7, 4, 10 + i)
+                    .scene(0.8)
+                    .mountain(0.95)
+                    .build()
+            })
+            .collect();
+        for criterion in [Criterion::Landscapes, Criterion::Mountains] {
+            assert!(
+                run(&photos)
+                    .iter()
+                    .any(|s| s.criterion == criterion && s.group_size == 4),
+                "{criterion:?}"
+            );
+        }
     }
 
     #[test]

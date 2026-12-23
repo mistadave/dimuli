@@ -361,8 +361,10 @@ mod tests {
 
     use crate::analysis_cache::AnalysisCache;
     use crate::analysis_store::{AnalysisSnapshot, StoreEvent, StoreHandle, model_key};
-    use crate::gallery::GalleryState;
+    use crate::gallery::{GalleryState, today_from};
     use crate::platform::KnownPhoto;
+    use crate::view::{catalog_entries, criterion_rows};
+    use collage_core::suggest::{Criterion, SuggestParams, suggest};
 
     fn row(fields: &[(usize, i64)]) -> [i64; STRIDE] {
         let mut row = [i64::MIN; STRIDE];
@@ -1245,5 +1247,173 @@ mod tests {
             shared_event(false),
             PlatformEvent::Shared(Err(crate::texts::SHARE_FAILED.to_owned()))
         );
+    }
+
+    /// A free sample photo of the comparison program, scaled like a gallery thumbnail and analysed
+    /// with the real models. The file name is its SHA-256, so the test cannot run on other pixels.
+    fn sample_words(
+        recognizer: &Recognizer,
+        folder: &str,
+        hash: &str,
+    ) -> Result<[i64; ANALYSIS_WORDS], Box<dyn std::error::Error>> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/recognition-bench/sample")
+            .join(folder)
+            .join(format!("{hash}.jpg"));
+        let sum = std::process::Command::new("sha256sum")
+            .arg(&path)
+            .output()?;
+        assert!(
+            sum.stdout.starts_with(hash.as_bytes()),
+            "missing or changed sample {}; see tools/recognition-bench/README.md",
+            path.display()
+        );
+        let preview = image::open(&path)?
+            .thumbnail(MAX_ANALYSIS_EDGE, MAX_ANALYSIS_EDGE)
+            .to_rgba8();
+        Ok(recognise_words(
+            Some(recognizer),
+            preview.as_raw(),
+            preview.width(),
+            preview.height(),
+        ))
+    }
+
+    /// Feeds analysed photos, ten minutes apart, through the batches of a gallery scan.
+    fn scan(
+        gallery: &mut GalleryState,
+        words: &[[i64; ANALYSIS_WORDS]],
+        location: &[(usize, i64)],
+    ) {
+        let allowed = !location.is_empty();
+        let mut base_rows = Vec::new();
+        let mut extra_rows = Vec::new();
+        for (id, &[count, area, scores @ ..]) in (1_i64..).zip(words) {
+            base_rows.extend(base(&[
+                (field::ID, id),
+                (field::DATE_TAKEN, 1_700_000_000_000 + id * 600_000),
+                (field::CHANGE_STAMP, 100),
+            ]));
+            let mut fields = vec![
+                (field::ID, id),
+                (field::FLAGS, ANALYSED),
+                (field::FACES, count),
+                (field::FACE_AREA, area),
+            ];
+            fields.extend(scene_fields(scores));
+            fields.extend_from_slice(location);
+            extra_rows.extend(row(&fields));
+        }
+        for (kind, rows) in [(KIND_BASE, base_rows), (KIND_EXTRA, extra_rows)] {
+            let Some(PlatformEvent::GalleryBatch(batch)) =
+                gallery_batch_event(kind, &rows, &[], "")
+            else {
+                unreachable!()
+            };
+            gallery.merge(batch, allowed);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the public sample photos: tools/recognition-bench/scripts/fetch-models.sh --sample"]
+    fn mountain_tracer_from_pixels_to_catalog() -> Result<(), Box<dyn std::error::Error>> {
+        const MOUNTAINS: [&str; 3] = [
+            // Denali behind a pond, a lake below a rock wall, a glacier valley.
+            "1ca86929e1ed252c95d1558da355c0ccbc4092c07e0f5e313da8bbad828b7210",
+            "93612e1607e7c25551542e8d45e287e00ab8624693b4a6aff0fcc088adc4e436",
+            "fd77b814e1177a61ae790c9377607f3388ce1656141ae3345394660d094f5467",
+        ];
+        const NO_MOUNTAIN: &str =
+            "9ffa37b9903dcae4395287baf548000b4abc0f88f993350c03b372ec14401a4e";
+        // For this test only, independent of the release thresholds: between these three photos
+        // (0.93 and more) and the highest of the other sample photos (0.85, seen from orbit).
+        let mut params = SuggestParams::default();
+        params.motif_thresholds[0] = 0.89;
+        let today = today_from(1_700_100_000_000, 0);
+
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("models");
+        let recognizer = Recognizer::load(&|name| std::fs::read(models.join(name)))?;
+        let words = MOUNTAINS
+            .iter()
+            .map(|hash| sample_words(&recognizer, "landscape", hash))
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(recognizer.take_failure(), None);
+        let mut gallery = GalleryState::default();
+        scan(&mut gallery, &words, &[]);
+        for id in 1..=3 {
+            gallery.cache.store_colors(id, None);
+        }
+
+        let dir = std::env::temp_dir().join(format!("dimuli-tracer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let store = StoreHandle::spawn(dir.clone(), |_| {})?;
+        store.save_analysis(AnalysisSnapshot {
+            model_key: model_key(),
+            gallery_version: "gallery-1".into(),
+            entries: gallery.cache.complete_results().0,
+        });
+        // Dropping joins the writer.
+        drop(store);
+        let cache = load_stored(&dir);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(cache.known(false, 10).len(), 3);
+
+        let mut restarted = GalleryState::default();
+        restarted.cache.install(cache.entries, cache.locations);
+        for id in 1..=3 {
+            let mut row = base(&[(field::ID, id), (field::CHANGE_STAMP, 100)]);
+            row[field::DATE_TAKEN] = 1_700_000_000_000 + id * 600_000;
+            let Some(PlatformEvent::GalleryBatch(batch)) =
+                gallery_batch_event(KIND_BASE, &row, &[], "")
+            else {
+                unreachable!()
+            };
+            restarted.merge(batch, false);
+        }
+        let photos = restarted.snapshot();
+        assert!(photos.iter().all(|photo| photo.gps.is_none()));
+        for photo in photos.iter() {
+            println!("photo {}: {:?} {:?}", photo.id, photo.faces, photo.scene);
+        }
+        restarted.suggestions = suggest(&photos, today, &params);
+        let rows = criterion_rows(&restarted, Criterion::Mountains);
+        assert_eq!(rows.len(), 1);
+        let card = rows
+            .first()
+            .and_then(|&index| restarted.suggestions.get(index));
+        assert_eq!(
+            card.map(|card| card.photos.as_slice()),
+            Some(&[1, 2, 3][..])
+        );
+        let entry = catalog_entries(&restarted, false, &params)
+            .into_iter()
+            .find(|entry| entry.criterion == Criterion::Mountains);
+        assert!(entry.is_some_and(|entry| entry.count == 1
+            && entry.reason.is_none()
+            && !entry.location_button));
+
+        // A high place without mountains in the picture is no mountain suggestion.
+        let other = sample_words(&recognizer, "other", NO_MOUNTAIN)?;
+        let mut high = GalleryState::default();
+        scan(
+            &mut high,
+            &[other; 3],
+            &[
+                (field::LATITUDE, 465_000_000),
+                (field::LONGITUDE, 80_000_000),
+                (field::ALTITUDE, 35_000),
+            ],
+        );
+        let photos = high.snapshot();
+        assert_eq!(photos.len(), 3);
+        assert!(photos.iter().all(|photo| photo.scene.is_some()
+            && photo.altitude_m.is_some_and(|m| (m - 3500.0).abs() < 0.1)));
+        high.suggestions = suggest(&photos, today, &params);
+        assert!(criterion_rows(&high, Criterion::Mountains).is_empty());
+        let entry = catalog_entries(&high, true, &params)
+            .into_iter()
+            .find(|entry| entry.criterion == Criterion::Mountains);
+        assert!(entry.is_some_and(|entry| entry.count == 0 && entry.reason.is_some()));
+        Ok(())
     }
 }

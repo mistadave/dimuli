@@ -17,15 +17,11 @@ pub(crate) struct Home {
     pub(crate) point: GeoPoint,
     /// Index of that place in [`Places::clusters`].
     pub(crate) cluster: usize,
-    /// Median altitude of its photos, when known.
-    pub(crate) altitude_m: Option<f32>,
 }
 
 /// A far place visited so often and over so long that being there is no trip, such as a workplace.
 pub(crate) struct Routine {
     pub(crate) point: GeoPoint,
-    /// Median altitude of its photos, when known.
-    pub(crate) altitude_m: Option<f32>,
 }
 
 /// Places of a gallery with the ones that belong to everyday life.
@@ -68,7 +64,6 @@ impl<'a> Places<'a> {
             Some(Home {
                 point: visited.get(cluster)?.centre?,
                 cluster,
-                altitude_m: median_altitude(recent.get(cluster)?),
             })
         });
         // Old workplaces and homes stay routine, so this looks at all photos.
@@ -78,7 +73,6 @@ impl<'a> Places<'a> {
             .filter_map(|photos| {
                 Some(Routine {
                     point: centre(photos)?,
-                    altitude_m: median_altitude(photos),
                 })
             })
             .collect();
@@ -113,16 +107,6 @@ impl<'a> Places<'a> {
 
 fn centre(photos: &[&PhotoInfo]) -> Option<GeoPoint> {
     spherical_centroid(photos.iter().filter_map(|photo| photo.gps))
-}
-
-fn median_altitude(photos: &[&PhotoInfo]) -> Option<f32> {
-    let mut altitudes: Vec<_> = photos
-        .iter()
-        .filter_map(|photo| photo.altitude_m)
-        .filter(|altitude| altitude.is_finite())
-        .collect();
-    altitudes.sort_unstable_by(f32::total_cmp);
-    altitudes.get(altitudes.len() / 2).copied()
 }
 
 /// Local days from the first to the last of `days`, both included.

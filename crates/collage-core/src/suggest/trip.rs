@@ -1,12 +1,13 @@
-//! Trips and mountain days, built from photo locations independently of events.
+//! Trips, built from photo locations independently of events, and the location diagnostics.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
 
-use super::geo::{haversine_m, valid_point};
+use super::analysis::mountain_groups;
+use super::geo::valid_point;
 use super::home::Places;
-use super::time::date_range;
+use super::time::{date_range, events};
 use super::{Criterion, Date, Group, PhotoInfo, SuggestParams, SuggestionTitle};
 
 /// Counts describing why trips and mountain photos were or were not found.
@@ -24,11 +25,7 @@ pub struct PlaceDiagnostics {
     pub trips: usize,
     /// Located photos with an altitude.
     pub altitude: usize,
-    /// Those at least at the scenic mountain altitude.
-    pub above_scenic: usize,
-    /// Those above the mountain altitude.
-    pub above_high: usize,
-    /// Groups of mountain photos large enough to be suggested.
+    /// Groups of photos showing mountains large enough to be suggested, with or without location.
     pub mountains: usize,
     /// Runs away from home with too few photos.
     pub dropped_few: usize,
@@ -42,15 +39,13 @@ impl fmt::Display for PlaceDiagnostics {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "home={} gps={} far={} trips={} altitude={} above1000={} above1500={} mountains={} \
-             dropped_few={} dropped_long={} dropped_routine={}",
+            "home={} gps={} far={} trips={} altitude={} mountains={} dropped_few={} \
+             dropped_long={} dropped_routine={}",
             if self.home_known { "known" } else { "unknown" },
             self.gps,
             self.far,
             self.trips,
             self.altitude,
-            self.above_scenic,
-            self.above_high,
             self.mountains,
             self.dropped_few,
             self.dropped_long,
@@ -149,109 +144,28 @@ fn trip_span(
     Ok((first, days))
 }
 
-fn is_mountain(photo: &PhotoInfo, places: &Places<'_>, params: &SuggestParams) -> bool {
-    let Some(gps) = photo.gps.filter(|point| valid_point(*point)) else {
-        return false;
-    };
-    let Some(altitude) = photo.altitude_m.filter(|altitude| altitude.is_finite()) else {
-        return false;
-    };
-    // Living or working high up makes the surroundings ordinary.
-    let everyday = places
-        .home
-        .iter()
-        .map(|home| (home.point, home.altitude_m))
-        .chain(
-            places
-                .routine
-                .iter()
-                .map(|place| (place.point, place.altitude_m)),
-        )
-        .any(|(point, height)| {
-            height.is_some_and(|m| m >= params.mountain_scenic_altitude_m)
-                && haversine_m(point, gps) <= params.home_radius_m
-        });
-    // Lower down only clear nature counts: unknown faces or a portrait are not enough.
-    let scenic = altitude >= params.mountain_scenic_altitude_m
-        && photo
-            .scene
-            .is_some_and(|scene| scene.nature >= params.landscape_nature)
-        && photo
-            .faces
-            .is_some_and(|faces| faces.count == 0 || faces.largest_area <= params.selfie_face_area);
-    !everyday && (altitude > params.mountain_altitude_m || scenic)
-}
-
-/// Mountain photos of one trip or of consecutive days, only groups of `mountain_min` or more.
-fn mountain_runs<'a>(
-    photos: &[&'a PhotoInfo],
-    runs: &[Run],
-    places: &Places<'_>,
-    params: &SuggestParams,
-) -> Vec<Vec<&'a PhotoInfo>> {
-    let mut trip_of = vec![None; photos.len()];
-    for (trip, run) in runs.iter().enumerate() {
-        if let Some(slots) = trip_of.get_mut(run.range.clone()) {
-            slots.fill(Some(trip));
-        }
-    }
-    let high: Vec<_> = photos
-        .iter()
-        .copied()
-        .zip(trip_of)
-        .filter(|(photo, _)| is_mountain(photo, places, params))
-        .collect();
-    high.chunk_by(|(a, trip_a), (b, trip_b)| {
-        (trip_a.is_some() && trip_a == trip_b) || b.local_day().saturating_sub(a.local_day()) <= 1
-    })
-    .filter(|run| run.len() >= params.mountain_min)
-    .map(|run| run.iter().map(|(photo, _)| *photo).collect())
-    .collect()
-}
-
+/// The accepted trips of the time-ordered, burst-collapsed `photos`, oldest first.
 pub(crate) fn groups<'a>(
     photos: &[&'a PhotoInfo],
     places: &Places<'_>,
     params: &SuggestParams,
 ) -> Vec<Group<'a>> {
-    let runs = runs(photos, |photo| places.is_far(photo, params), params);
-    let trips = runs.iter().filter_map(|run| {
-        let (first, days) = trip_span(photos, run, params).ok()?;
-        let run = photos.get(run.range.clone())?;
-        Some(group(
-            Criterion::Trip,
-            SuggestionTitle::Trip {
-                days: u16::try_from(days).unwrap_or(u16::MAX),
-                first: Date::from_days(first),
-            },
-            run.to_vec(),
-        ))
-    });
-    let mountains = mountain_runs(photos, &runs, places, params)
-        .into_iter()
+    runs(photos, |photo| places.is_far(photo, params), params)
+        .iter()
         .filter_map(|run| {
-            let top = run
-                .iter()
-                .filter_map(|photo| photo.altitude_m)
-                .max_by(f32::total_cmp)?;
-            let altitude_m = ((top / 10.0).round() * 10.0).clamp(0.0, f32::from(u16::MAX)) as u16;
-            Some(group(
-                Criterion::Mountains,
-                SuggestionTitle::Mountains { altitude_m },
-                run,
-            ))
-        });
-    trips.chain(mountains).collect()
-}
-
-fn group(criterion: Criterion, title: SuggestionTitle, photos: Vec<&PhotoInfo>) -> Group<'_> {
-    Group {
-        criterion,
-        title,
-        photos,
-        bonus: false,
-        whole: false,
-    }
+            let (first, days) = trip_span(photos, run, params).ok()?;
+            Some(Group {
+                criterion: Criterion::Trip,
+                title: SuggestionTitle::Trip {
+                    days: u16::try_from(days).unwrap_or(u16::MAX),
+                    first: Date::from_days(first),
+                },
+                photos: photos.get(run.range.clone())?.to_vec(),
+                bonus: false,
+                whole: false,
+            })
+        })
+        .collect()
 }
 
 /// Counts for the time-ordered, burst-collapsed `photos`.
@@ -295,13 +209,13 @@ pub(crate) fn diagnostics(
             .count(),
         trips: spans.iter().filter(|span| span.is_ok()).count(),
         altitude: altitudes().count(),
-        above_scenic: altitudes()
-            .filter(|&m| m >= params.mountain_scenic_altitude_m)
-            .count(),
-        above_high: altitudes()
-            .filter(|&m| m > params.mountain_altitude_m)
-            .count(),
-        mountains: mountain_runs(photos, &found, &places, params).len(),
+        mountains: mountain_groups(
+            photos,
+            &groups(photos, &places, params),
+            &events(photos, params),
+            params,
+        )
+        .len(),
         dropped_few: spans.iter().filter(|s| **s == Err(Dropped::TooFew)).count(),
         dropped_long: spans
             .iter()
@@ -531,7 +445,12 @@ mod tests {
     fn trips_and_mountains_stand_next_to_day_suggestions_of_the_same_photos() {
         let mut gallery = Gallery::at_home(0, 600);
         for hour in 9..18 {
-            gallery.add(650, hour, |b| b.gps(AWAY.lat, AWAY.lon).altitude(2000.0));
+            gallery.add(650, hour, |b| {
+                b.gps(AWAY.lat, AWAY.lon)
+                    .scene(0.0)
+                    .mountain(1.0)
+                    .faces(0, 0.0)
+            });
         }
         let all = suggest(&gallery.0, fixed_today(), &SuggestParams::default());
         for criterion in [Criterion::SameDay, Criterion::Trip, Criterion::Mountains] {
@@ -542,98 +461,27 @@ mod tests {
         }
     }
 
-    fn mountain(gallery: &mut Gallery, day: i64, altitude: f32, nature: f32, face: f32) {
-        gallery.add(day, 12, |b| {
-            b.gps(AWAY.lat, AWAY.lon)
-                .altitude(altitude)
-                .scene(nature)
-                .faces(u8::from(face > 0.0), face)
-        });
-    }
-
-    #[test]
-    fn mountain_photos_of_consecutive_days_count_together() {
-        let mut gallery = Gallery::at_home(0, 300);
-        for day in 400..404 {
-            mountain(&mut gallery, day, 2000.0, 0.0, 0.0);
-        }
-        let got = gallery.only(Criterion::Mountains);
-        assert!(got.first().is_some_and(|s| s.group_size == 4));
-    }
-
-    #[test]
-    fn mountain_photos_days_apart_count_together_only_within_one_trip() {
-        let mut gallery = Gallery::at_home(0, 300);
-        for day in [400, 403, 406, 409] {
-            mountain(&mut gallery, day, 2000.0, 0.0, 0.0);
-        }
-        assert_eq!(gallery.only(Criterion::Mountains).len(), 1);
-        let mut apart = Gallery::at_home(0, 300);
-        for day in [400, 401, 420, 421] {
-            mountain(&mut apart, day, 2000.0, 0.0, 0.0);
-        }
-        assert!(apart.only(Criterion::Mountains).is_empty());
-    }
-
-    #[test]
-    fn mountains_below_the_high_threshold_need_nature_without_a_large_face() {
-        let found = |altitude, nature, face| {
-            let mut gallery = Gallery::at_home(0, 300);
-            for hour in 0..4 {
-                mountain(&mut gallery, 400 + hour, altitude, nature, face);
-            }
-            !gallery.only(Criterion::Mountains).is_empty()
-        };
-        assert!(found(1000.0, 0.6, 0.0));
-        assert!(found(1200.0, 0.9, 0.05));
-        assert!(!found(999.0, 0.9, 0.0));
-        assert!(!found(1200.0, 0.59, 0.0));
-        assert!(!found(1200.0, 0.9, 0.3));
-        assert!(!found(f32::NAN, 0.9, 0.0));
-        assert!(found(1600.0, 0.0, 0.3));
-        // Unknown faces are not enough below the high threshold.
-        let mut gallery = Gallery::at_home(0, 300);
-        for day in 400..404 {
-            gallery.add(day, 12, |b| {
-                b.gps(AWAY.lat, AWAY.lon).altitude(1200.0).scene(0.9)
-            });
-        }
-        assert!(gallery.only(Criterion::Mountains).is_empty());
-    }
-
-    #[test]
-    fn a_home_in_the_mountains_is_not_a_mountain_suggestion() {
-        let mut gallery = Gallery::default();
-        for day in (0..300).step_by(3) {
-            gallery.add(day, 12, |b| {
-                b.gps(HOME.lat, HOME.lon)
-                    .altitude(1800.0)
-                    .scene(0.9)
-                    .faces(0, 0.0)
-            });
-        }
-        assert!(gallery.only(Criterion::Mountains).is_empty());
-        for day in 400..404 {
-            mountain(&mut gallery, day, 2500.0, 0.0, 0.0);
-        }
-        let got = gallery.only(Criterion::Mountains);
-        assert!(got.first().is_some_and(|s| s.group_size == 4));
-    }
-
     #[test]
     fn diagnostics_count_a_gallery_with_half_the_locations_missing() {
         let mut gallery = Gallery::at_home(0, 300);
         for day in 400..405 {
             for hour in [9, 13, 18] {
-                gallery.add(day, hour, |b| b.gps(AWAY.lat, AWAY.lon).altitude(1600.0));
+                gallery.add(day, hour, |b| {
+                    b.gps(AWAY.lat, AWAY.lon)
+                        .altitude(1600.0)
+                        .scene(0.0)
+                        .mountain(1.0)
+                        .faces(0, 0.0)
+                });
                 gallery.at(day, hour + 1, None);
             }
         }
         let got = gallery.diagnostics();
+        // One outing per matching photo is too small, so all of them form one month.
         assert_eq!(
             got.to_string(),
-            "home=known gps=76 far=15 trips=1 altitude=15 above1000=15 above1500=15 mountains=1 \
-             dropped_few=0 dropped_long=0 dropped_routine=0"
+            "home=known gps=76 far=15 trips=1 altitude=15 mountains=1 dropped_few=0 \
+             dropped_long=0 dropped_routine=0"
         );
     }
 
@@ -697,20 +545,6 @@ mod tests {
         let got = gallery.diagnostics();
         assert!(got.home_known);
         assert!(got.dropped_routine > 0);
-    }
-
-    #[test]
-    fn a_high_workplace_is_no_mountain_suggestion() {
-        let mut gallery = Gallery::at_home(0, 600);
-        for week in 0..10 {
-            for day in 0..4 {
-                gallery.add(7 * week + day, 12, |b| {
-                    b.gps(AWAY.lat, AWAY.lon).altitude(1700.0)
-                });
-            }
-        }
-        gallery.0.sort_by_key(|photo| photo.taken_utc_ms);
-        assert!(gallery.only(Criterion::Mountains).is_empty());
     }
 
     #[test]

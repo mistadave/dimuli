@@ -1,7 +1,7 @@
 //! User-visible texts produced by Rust code (German). Texts of the `.slint` files live in `ui/texts.slint`.
 //! Messages say what happened and what the user can do, without technical details.
 
-use collage_core::suggest::{Criterion, Date, Holiday, Season, SuggestionTitle};
+use collage_core::suggest::{Criterion, Date, Holiday, Season, SuggestionTitle, days_in_month};
 
 pub(crate) const LOADING: &str = "Bilder werden geladen …";
 pub(crate) const RESTARTED: &str = "Die App wurde vom System geschlossen. Die Collage konnte nicht erhalten bleiben. Wähle die Bilder bitte erneut aus.";
@@ -143,6 +143,18 @@ fn month_year(year: i32, month: u8) -> String {
     format!("{} {year}", month_name(month))
 }
 
+/// The time of a motif group: "Juli 2026" for a whole calendar month, otherwise the days.
+fn motif_span(first: Date, last: Date) -> String {
+    let whole_month = first.day == 1
+        && (first.year, first.month) == (last.year, last.month)
+        && last.day == days_in_month(last.year, last.month);
+    if whole_month {
+        month_year(first.year, first.month)
+    } else {
+        day_span(first, last, true)
+    }
+}
+
 /// A span of months with short names, so that it fits on a card: "Juli 2026", "Mai – Juli 2026" within a
 /// year, "Apr. 2025 – Dez. 2026" across years.
 fn month_span(first: Date, last: Date) -> String {
@@ -174,6 +186,7 @@ pub(crate) fn criterion_card_title(title: &SuggestionTitle) -> String {
         SuggestionTitle::GroupPhotos { year, month }
         | SuggestionTitle::Landscapes { year, month } => month_year(*year, *month),
         SuggestionTitle::Place { first, .. } => month_year(first.year, first.month),
+        SuggestionTitle::Motif { first, last, .. } => motif_span(*first, *last),
         other => suggestion_title(other),
     }
 }
@@ -224,6 +237,15 @@ pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
             format!("{} {year}", holiday_name(*holiday))
         }
         SuggestionTitle::Mountains { altitude_m } => format!("In den Bergen · {altitude_m} m"),
+        SuggestionTitle::Motif {
+            criterion,
+            first,
+            last,
+        } => format!(
+            "{} · {}",
+            criterion_name(*criterion),
+            motif_span(*first, *last)
+        ),
         SuggestionTitle::GoldenHour => "Abendstimmung".to_owned(),
         SuggestionTitle::Favorites => "Deine Favoriten".to_owned(),
         SuggestionTitle::Album { name } => name.to_string(),
@@ -547,6 +569,27 @@ mod tests {
         assert_eq!(
             t(SuggestionTitle::Mountains { altitude_m: 2350 }),
             "In den Bergen · 2350 m"
+        );
+        let motif = |first, last| SuggestionTitle::Motif {
+            criterion: Criterion::Mountains,
+            first,
+            last,
+        };
+        assert_eq!(
+            t(motif(date(2026, 7, 3), date(2026, 7, 5))),
+            "In den Bergen · 3.–5. Juli 2026"
+        );
+        assert_eq!(
+            t(motif(date(2024, 2, 1), date(2024, 2, 29))),
+            "In den Bergen · Februar 2024"
+        );
+        assert_eq!(
+            criterion_card_title(&motif(date(2026, 7, 1), date(2026, 7, 31))),
+            "Juli 2026"
+        );
+        assert_eq!(
+            criterion_card_title(&motif(date(2026, 7, 1), date(2026, 7, 1))),
+            "1. Juli 2026"
         );
         assert_eq!(t(SuggestionTitle::GoldenHour), "Abendstimmung");
         assert_eq!(t(SuggestionTitle::Favorites), "Deine Favoriten");

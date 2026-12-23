@@ -3175,7 +3175,11 @@ mod tests {
             score: 1.0,
             newest_utc_ms: 0,
         };
-        state.gallery.suggestions = vec![make(Criterion::Trip), make(Criterion::SameDay)];
+        state.gallery.suggestions = vec![
+            make(Criterion::Trip),
+            make(Criterion::Mountains),
+            make(Criterion::SameDay),
+        ];
         state.gallery.start_cards = state.gallery.suggestions.clone();
         state.gallery.refresh_card_keys();
         state.gallery.photos.insert(1, analyze_photo(1));
@@ -3189,7 +3193,7 @@ mod tests {
                 .gallery
                 .suggestions
                 .iter()
-                .all(|s| !s.criterion.needs_location())
+                .all(|s| !s.criterion.uses_location())
         );
         assert_eq!(state.gallery.suggestions.len(), 1);
         assert!(
@@ -3197,7 +3201,7 @@ mod tests {
                 .gallery
                 .start_cards
                 .iter()
-                .all(|item| !item.criterion.needs_location())
+                .all(|item| !item.criterion.uses_location())
         );
         let mut stale = crate::gallery::run_suggest(job);
         stale.start.push(0);
@@ -3207,7 +3211,7 @@ mod tests {
                 .gallery
                 .start_cards
                 .iter()
-                .all(|item| !item.criterion.needs_location())
+                .all(|item| !item.criterion.uses_location())
         );
     }
 

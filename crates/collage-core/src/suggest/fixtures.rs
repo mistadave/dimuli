@@ -119,6 +119,14 @@ impl PhotoBuilder {
         self
     }
 
+    /// Sets the mountain score, on top of the scene analysis set before.
+    pub(crate) fn mountain(mut self, score: f32) -> Self {
+        if let Some(scene) = &mut self.0.scene {
+            scene.mountain = score;
+        }
+        self
+    }
+
     /// Sets the available colour analysis.
     pub(crate) fn colors(mut self, colors: ColorStats) -> Self {
         self.0.colors = Some(colors);
