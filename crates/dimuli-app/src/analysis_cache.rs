@@ -43,7 +43,10 @@ impl AnalysisCache {
         analysis: BTreeMap<u64, AnalysisEntry>,
         locations: BTreeMap<u64, LocationEntry>,
     ) {
-        for (id, entry) in analysis {
+        for (id, mut entry) in analysis {
+            // The stored flag alone is not trusted: the next scan has to retry a record without
+            // both results.
+            entry.analysed &= entry.faces.is_some() && entry.scene.is_some();
             self.entries.entry(id).or_insert(entry);
         }
         for (id, location) in locations {

@@ -1247,6 +1247,7 @@ mod tests {
 
     use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo};
 
+    use crate::analysis_cache::fnv1a64;
     use crate::gallery::{GalleryAccess, StoredRights};
     use crate::platform::{AccessFacts, BatchKind, GalleryBatch, PhotoRecord};
     use crate::settings::{CONSENT_TEXT_VERSION, LocationConsent, StorageConsent};
@@ -1864,6 +1865,129 @@ mod tests {
         assert_eq!(known_ids(&state), [1, 3]);
         let restored = state.gallery.photos.get(&1).ok_or("photo 1")?;
         assert!(restored.faces.is_some() && restored.scene.is_some() && restored.gps.is_some());
+        Ok(())
+    }
+
+    /// The files as version 0.3 wrote them: one nature value in an analysis record of 93 bytes,
+    /// and the location file, whose format did not change.
+    fn former_files(model_key: u64) -> (Vec<u8>, Vec<u8>) {
+        fn header(magic: &[u8; 4], model_key: Option<u64>) -> Vec<u8> {
+            let mut bytes = magic.to_vec();
+            bytes.extend(1u32.to_le_bytes());
+            bytes.extend(model_key.into_iter().flat_map(u64::to_le_bytes));
+            bytes.extend(fnv1a64(VERSION.as_bytes()).to_le_bytes());
+            bytes.extend(3u32.to_le_bytes());
+            bytes
+        }
+        fn key(bytes: &mut Vec<u8>, id: u64) {
+            bytes.extend(id.to_le_bytes());
+            bytes.extend(1i64.to_le_bytes());
+            bytes.extend(400u32.to_le_bytes());
+            bytes.extend(300u32.to_le_bytes());
+        }
+        let mut analysis = header(b"DMLA", Some(model_key));
+        let mut locations = header(b"DMLL", None);
+        for id in 1..=3u64 {
+            key(&mut analysis, id);
+            // Faces, scene, colours and analysed.
+            analysis.extend(0b1000_0111u16.to_le_bytes());
+            analysis.push(1);
+            analysis.extend(0i16.to_le_bytes());
+            // Face area, nature, saturation, saturated share and twelve hues.
+            for value in [0.1f32, 0.5].into_iter().chain([0.0; 14]) {
+                analysis.extend(value.to_le_bytes());
+            }
+            key(&mut locations, id);
+            locations.push(1);
+            locations.extend(LATITUDE.to_le_bytes());
+            locations.extend(LONGITUDE.to_le_bytes());
+            locations.extend(0f32.to_le_bytes());
+        }
+        assert_eq!(analysis.len(), 28 + 3 * 93);
+        assert_eq!(locations.len(), 20 + 3 * 45);
+        for bytes in [&mut analysis, &mut locations] {
+            let checksum = fnv1a64(bytes);
+            bytes.extend(checksum.to_le_bytes());
+        }
+        (analysis, locations)
+    }
+
+    /// The photo IDs with a place in the location file.
+    fn places_on_disk(dir: &TestDir) -> Result<Vec<u64>, Box<dyn Error>> {
+        let (tx, rx) = mpsc::channel();
+        let store = StoreHandle::spawn(dir.0.clone(), move |event| {
+            let _ = tx.send(event);
+        })?;
+        store.load(analysis_store::model_key(), VERSION.into());
+        let StoreEvent::Loaded { locations, .. } = rx.recv_timeout(WAIT)? else {
+            return Err("expected the loaded event".into());
+        };
+        Ok(locations.into_keys().collect())
+    }
+
+    #[test]
+    fn scene_cache_upgrade_keeps_locations() -> TestResult {
+        // The key of recognition version 3, and the current one: the format alone rejects the file.
+        let mut former_key = crate::recognition::MANIFEST.as_bytes().to_vec();
+        former_key.extend(3u32.to_le_bytes());
+        for model_key in [fnv1a64(&former_key), analysis_store::model_key()] {
+            let (analysis, locations) = former_files(model_key);
+            for location_consent in [true, false] {
+                let dir = TestDir::new()?;
+                fs::write(dir.0.join("analysis.bin"), &analysis)?;
+                fs::write(dir.0.join("locations.bin"), &locations)?;
+                let mut settings = consented().settings;
+                if !location_consent {
+                    settings.gallery.location_consent_version = 0;
+                }
+                let mut state = second_run(&dir, settings)?;
+                assert!(!dir.has("analysis.bin"));
+                assert!(state.gallery.cache.entries.is_empty());
+                let stored: Vec<_> = state.gallery.cache.locations.keys().copied().collect();
+                if !location_consent {
+                    assert!(stored.is_empty());
+                    continue;
+                }
+                assert_eq!(stored, [1, 2, 3]);
+                assert!(known_ids(&state).is_empty() && state.known_photos(false).is_empty());
+
+                // The places apply as soon as the gallery lists the photos.
+                state.gallery_batch(GalleryBatch {
+                    kind: BatchKind::Base,
+                    photos: (1..=3).map(|id| photo(id, 1, false)).collect(),
+                });
+                let place = |state: &AppState, id| {
+                    state.gallery.photos.get(&id).and_then(|photo| photo.gps)
+                };
+                let expected = Some(GeoPoint {
+                    lat: LATITUDE,
+                    lon: LONGITUDE,
+                });
+                assert!((1..=3).all(|id| place(&state, id) == expected));
+                assert!(known_ids(&state).is_empty());
+
+                // Halfway: only completely analysed photos keep their place on disk.
+                let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+                state.gallery_batch(GalleryBatch {
+                    kind: BatchKind::Extra,
+                    photos: vec![photo(1, 1, true)],
+                });
+                run_with(&store, &state, &[GalleryCommand::SaveStored]);
+                drop(store);
+                assert_eq!(places_on_disk(&dir)?, [1]);
+                assert_eq!(state.gallery.cache.locations.len(), 3);
+                assert!((1..=3).all(|id| place(&state, id) == expected));
+
+                let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+                state.gallery_batch(GalleryBatch {
+                    kind: BatchKind::Extra,
+                    photos: vec![photo(2, 1, true), photo(3, 1, true)],
+                });
+                run_with(&store, &state, &[GalleryCommand::SaveStored]);
+                drop(store);
+                assert_eq!(places_on_disk(&dir)?, [1, 2, 3]);
+            }
+        }
         Ok(())
     }
 

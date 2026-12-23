@@ -521,6 +521,7 @@ Zwei Dateien im App-Verzeichnis (`Platform::data_dir`), feste Satzlängen, alle 
 
 - Die Formatversionen sind getrennt: `analysis.bin` hat Version 2 (neun Motivwerte), `locations.bin` Version 1. Eine
   Analyse im alten Format wird verworfen und neu berechnet, gespeicherte Orte bleiben lesbar.
+  Bis der Neu-Scan fertig ist, enthält `locations.bin` nach dem ersten Speichern nur die Orte der schon neu analysierten Fotos.
 - Die Merker sagen, was vorhanden ist: Gesichter, Motiv, Farben (oder fehlgeschlagen), Kamera bekannt / Frontkamera,
   EXIF-Zeitzone, fertig analysiert bzw. GPS und Höhe.
 - Beim Lesen werden Kennung, Versionen, exakte Länge, Merker, eindeutige Foto-IDs, Wertebereiche und Prüfsumme geprüft; eine

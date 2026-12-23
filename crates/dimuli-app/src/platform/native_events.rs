@@ -863,6 +863,110 @@ mod tests {
     }
 
     #[test]
+    fn scene_wire_rejects_partial_scores() {
+        // Also the rows of the former layout with one scene word are no longer read.
+        for length in [18, STRIDE - 1, STRIDE + 1, 2 * STRIDE - 1] {
+            assert_eq!(
+                gallery_batch_event(KIND_EXTRA, &vec![0; length], &[], ""),
+                None,
+                "{length}"
+            );
+        }
+
+        let extra = |scene| {
+            let mut fields = vec![
+                (field::ID, 1),
+                (field::FLAGS, ANALYSED),
+                (field::FACES, 1),
+                (field::FACE_AREA, 1000),
+            ];
+            fields.extend(scene_fields(scene));
+            row(&fields)
+        };
+        let merge = |gallery: &mut GalleryState, kind, row: &[i64]| {
+            let Some(PlatformEvent::GalleryBatch(batch)) = gallery_batch_event(kind, row, &[], "")
+            else {
+                unreachable!()
+            };
+            gallery.merge(batch, false);
+        };
+        let complete = [500_000; SceneInfo::COUNT];
+        for index in 0..SceneInfo::COUNT {
+            for invalid in [UNKNOWN, 1_000_001] {
+                let mut partial = complete;
+                partial[index] = invalid;
+                let mut gallery = GalleryState::default();
+                merge(
+                    &mut gallery,
+                    KIND_BASE,
+                    &base(&[(field::ID, 1), (field::CHANGE_STAMP, 100)]),
+                );
+                merge(&mut gallery, KIND_EXTRA, &extra(partial));
+                gallery.cache.store_colors(1, None);
+                let found = gallery.snapshot();
+                assert!(
+                    found
+                        .first()
+                        .is_some_and(|p| p.faces.is_some() && p.scene.is_none()),
+                    "{index} {invalid}"
+                );
+                assert!(gallery.cache.known(false, 10).is_empty());
+                assert!(gallery.cache.complete_results().0.is_empty());
+
+                // The next scan delivers all scores, and only then is the photo done.
+                merge(&mut gallery, KIND_EXTRA, &extra(complete));
+                assert_eq!(gallery.cache.known(false, 10).len(), 1);
+            }
+        }
+
+        // The sending side does not let a single bad value through either.
+        let Some(scene) = SceneInfo::from_scores([0.5; SceneInfo::COUNT]) else {
+            unreachable!()
+        };
+        for index in 0..SceneInfo::COUNT {
+            for invalid in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
+                let mut scores = scene.scores();
+                scores[index] = invalid;
+                let [
+                    nature,
+                    mountain,
+                    beach,
+                    city,
+                    water,
+                    forest,
+                    animal,
+                    food,
+                    sunset,
+                ] = scores;
+                let words = analysis_words(Analysis {
+                    faces: Some(FaceInfo {
+                        count: 2,
+                        largest_area: 0.5,
+                    }),
+                    scene: Some(SceneInfo {
+                        nature,
+                        mountain,
+                        beach,
+                        city,
+                        water,
+                        forest,
+                        animal,
+                        food,
+                        sunset,
+                    }),
+                });
+                let [count, area, scene_words @ ..] = words;
+                assert_eq!((count, area), (2, 500_000));
+                assert_eq!(
+                    scene_words,
+                    [UNKNOWN; SceneInfo::COUNT],
+                    "{index} {invalid}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_failed_model_load_gives_unknown() {
         let loaded = Recognizer::load(&|_| Err(io::ErrorKind::NotFound.into())).ok();
         assert!(loaded.is_none());

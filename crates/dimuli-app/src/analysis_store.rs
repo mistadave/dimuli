@@ -809,6 +809,7 @@ fn process_barrier(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis_cache::AnalysisCache;
     use std::time::Duration;
 
     const VERSION: &str = "gallery-1";
@@ -1100,6 +1101,85 @@ mod tests {
             lon: 0.0,
         });
         assert!(decode_locations(&encode_locations(&snapshot), VERSION).is_err());
+    }
+
+    #[test]
+    fn scene_cache_rejects_incomplete_records() -> io::Result<()> {
+        // Positions in the file: header, then the second record with key, flags, face count,
+        // offset, face area and the scene scores.
+        const RECORD: usize = ANALYSIS_HEADER + ANALYSIS_RECORD;
+        const FLAGS_AT: usize = RECORD + 24;
+        const SCORES_AT: usize = RECORD + 33;
+        let valid = encode_analysis(&sample_analysis());
+        assert!(decode_analysis(&valid, MODEL, VERSION).is_ok());
+
+        for score in 0..SceneInfo::COUNT {
+            for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.001, 1.001] {
+                let mut bytes = valid.clone();
+                let at = SCORES_AT + 4 * score;
+                bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                rechecksum(&mut bytes);
+                assert_eq!(
+                    decode_analysis(&bytes, MODEL, VERSION),
+                    Err("invalid analysis value"),
+                    "{score} {value}"
+                );
+            }
+        }
+
+        // A correct checksum does not excuse a wrong count or length.
+        let body = valid.len() - CHECKSUM_BYTES;
+        let mut wrong = Vec::new();
+        for count in [2u32, 4] {
+            let mut bytes = valid.clone();
+            bytes[24..28].copy_from_slice(&count.to_le_bytes());
+            wrong.push(bytes);
+        }
+        let mut short = valid.clone();
+        short.drain(body - 4..body);
+        wrong.push(short);
+        let mut long = valid.clone();
+        long.splice(body..body, [0; 4]);
+        wrong.push(long);
+        for mut bytes in wrong {
+            rechecksum(&mut bytes);
+            assert_eq!(
+                decode_analysis(&bytes, MODEL, VERSION),
+                Err("invalid file size")
+            );
+        }
+
+        // A record that claims to be analysed without faces or scene is analysed again.
+        for missing in [FACES, SCENE] {
+            let mut bytes = valid.clone();
+            let flags = u16::from_le_bytes([bytes[FLAGS_AT], bytes[FLAGS_AT + 1]]) & !missing;
+            bytes[FLAGS_AT..FLAGS_AT + 2].copy_from_slice(&flags.to_le_bytes());
+            rechecksum(&mut bytes);
+            let mut cache = AnalysisCache::default();
+            cache.install(
+                decode_analysis(&bytes, MODEL, VERSION).unwrap(),
+                BTreeMap::new(),
+            );
+            let known: Vec<_> = cache.known(false, 10).iter().map(|p| p.id).collect();
+            assert!(known.contains(&1) && !known.contains(&2), "{known:?}");
+            assert!(!cache.complete_results().0.contains_key(&2));
+        }
+
+        // From disk: one invalid score drops the whole analysis, so that every photo runs again,
+        // and leaves the places alone.
+        let dir = TestDir::new()?;
+        let mut bytes = valid;
+        bytes[SCORES_AT..SCORES_AT + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        rechecksum(&mut bytes);
+        fs::write(dir.0.join(ANALYSIS_FILE), bytes)?;
+        let (store, rx) = channel_store(&dir)?;
+        store.save_locations(sample_locations());
+        store.load(MODEL, VERSION.into());
+        let (analysis, locations, _) = loaded(&rx);
+        assert!(analysis.is_empty());
+        assert_eq!(locations, sample_locations().entries);
+        assert!(!dir.0.join(ANALYSIS_FILE).exists());
+        Ok(())
     }
 
     #[test]
