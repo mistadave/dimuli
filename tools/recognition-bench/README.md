@@ -91,7 +91,7 @@ $BENCH --dataset ~/motive --labels ~/motive/labels.tsv --out ~/motive-berichte/p
 
 Die Ausgabe `motif-report.md` liegt ausserhalb des Datensatzes (im Repository nur unter `results/`) und wird nie überschrieben. Sie enthält nur Summen: je Motiv die Schwelle aus der Auswahlhälfte (höchste Trefferquote bei mindestens 90 % Präzision, sonst `unqualified`), TP/FP/FN, Präzision und Trefferquote beider Hälften, Stichprobengrösse und Status, den Vergleich der Strategien mit Kandidatenanteil und übersprungenen Positiven, die Wirkung auf die Landschaftsregel sowie Versionen, Prüfsummen der Modelle und Prompts und einen Fingerabdruck der Aufteilung. Dateinamen, Pfade, Koordinaten und Einzelergebnisse erscheinen nirgends; eine `--details`-Option gibt es nicht. Fehler in der Label-Datei nennen nur die Zeilennummer.
 
-Vor der Prüfhälfte werden Prompts, Schwellen, Strategie, Gesichtsbedingung und Versionen festgelegt. Die Prüfhälfte wird einmal gelesen; wird danach noch etwas verstellt, braucht es neue, unabhängige beschriftete Fotos für die Prüfung.
+Vor der Prüfhälfte werden Prompts, Schwellen, Strategie, Gesichtsbedingung und Versionen festgelegt. Im Vergleich der Strategien (samt Landschaftstabelle) erscheint die Prüfhälfte nur für die Strategie der App, bei den anderen steht `not evaluated`: eine Strategie wird allein nach der Auswahlhälfte gewählt. Die Prüfhälfte wird einmal gelesen; wird danach noch etwas verstellt, braucht es neue, unabhängige beschriftete Fotos für die Prüfung.
 
 Einen breiteren MobileNet-Vorfilter (mit Stadt, Tieren, Essen und Sonnenuntergang) vergleicht der Bericht nicht: im Repository steht keine nachprüfbare Zuordnung der ImageNet-Klassenindizes zu Bezeichnungen ausser den neun Naturklassen der App.
 

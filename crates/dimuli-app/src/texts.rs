@@ -187,6 +187,11 @@ pub(crate) fn criterion_card_title(title: &SuggestionTitle) -> String {
         | SuggestionTitle::Landscapes { year, month } => month_year(*year, *month),
         SuggestionTitle::Place { first, .. } => month_year(first.year, first.month),
         SuggestionTitle::Motif { first, last, .. } => motif_span(*first, *last),
+        SuggestionTitle::Mountains {
+            altitude_m,
+            first,
+            last,
+        } => format!("{} · {altitude_m} m", motif_span(*first, *last)),
         other => suggestion_title(other),
     }
 }
@@ -236,7 +241,7 @@ pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
         SuggestionTitle::Holiday { holiday, year } => {
             format!("{} {year}", holiday_name(*holiday))
         }
-        SuggestionTitle::Mountains { altitude_m } => format!("In den Bergen · {altitude_m} m"),
+        SuggestionTitle::Mountains { altitude_m, .. } => format!("In den Bergen · {altitude_m} m"),
         SuggestionTitle::Motif {
             criterion,
             first,
@@ -571,9 +576,17 @@ mod tests {
             }),
             "Weihnachten 2025"
         );
+        let summit = |first, last| SuggestionTitle::Mountains {
+            altitude_m: 2350,
+            first,
+            last,
+        };
+        let outing = summit(date(2026, 7, 3), date(2026, 7, 5));
+        assert_eq!(criterion_card_title(&outing), "3.–5. Juli 2026 · 2350 m");
+        assert_eq!(t(outing), "In den Bergen · 2350 m");
         assert_eq!(
-            t(SuggestionTitle::Mountains { altitude_m: 2350 }),
-            "In den Bergen · 2350 m"
+            criterion_card_title(&summit(date(2026, 7, 1), date(2026, 7, 31))),
+            "Juli 2026 · 2350 m"
         );
         let motif = |first, last| SuggestionTitle::Motif {
             criterion: Criterion::Mountains,
@@ -658,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn criterion_names_cover_all_eighteen() {
+    fn criterion_names_cover_all_twenty_four() {
         let names: std::collections::BTreeSet<&str> =
             Criterion::ALL.iter().map(|&c| criterion_name(c)).collect();
         assert_eq!(names.len(), 24);

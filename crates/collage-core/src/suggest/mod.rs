@@ -391,6 +391,10 @@ pub enum SuggestionTitle {
     Mountains {
         /// Representative altitude in metres.
         altitude_m: u16,
+        /// First local day; the first of the month for a monthly group.
+        first: Date,
+        /// Last local day; the end of the month for a monthly group.
+        last: Date,
     },
     /// Photos showing one motif, of one outing or one calendar month.
     Motif {

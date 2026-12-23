@@ -1857,8 +1857,13 @@ impl AppState {
             return Vec::new();
         }
         let was_allowed = self.location_allowed();
+        // Refusing what was never active must not take suggestions away; in doubt they are dropped.
+        let may_hold_locations = self.settings.gallery.location == LocationConsent::Granted
+            || self.gallery.holds_location_data();
         self.set_location_consent(LocationConsent::Declined);
-        self.drop_gallery_locations();
+        if may_hold_locations {
+            self.drop_gallery_locations();
+        }
         let mut commands =
             if was_allowed && self.settings.gallery.suggestions && self.gallery.access.readable() {
                 // Replacing the scan halts any in-flight location or preview reads at the platform.

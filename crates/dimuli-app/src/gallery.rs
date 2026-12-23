@@ -550,6 +550,32 @@ impl GalleryState {
         self.cache = cache;
     }
 
+    /// Whether any location data is held or on its way, so that suggestions may be shaped by it.
+    pub(crate) fn holds_location_data(&self) -> bool {
+        self.location_allowed
+            || self.locations_read
+            || !self.cache.locations.is_empty()
+            // Such a card only ever comes from places.
+            || self
+                .suggestions
+                .iter()
+                .chain(&self.start_cards)
+                .any(|item| item.criterion.needs_location())
+            || self
+                .photos
+                .values()
+                .any(|photo| photo.gps.is_some() || photo.altitude_m.is_some())
+            || matches!(
+                self.pending,
+                Some(
+                    ScanKind::Locations
+                        | ScanKind::Scan {
+                            with_location: true
+                        }
+                )
+            )
+    }
+
     pub(crate) fn drop_locations(&mut self) {
         self.cache.clear_locations();
         for photo in self.photos.values_mut() {
@@ -612,7 +638,7 @@ impl GalleryState {
 mod tests {
     use super::*;
     use crate::platform::PhotoRecord;
-    use collage_core::suggest::{Criterion, FaceInfo, GeoPoint};
+    use collage_core::suggest::{Criterion, FaceInfo, GeoPoint, SuggestionTitle};
     use std::path::PathBuf;
 
     const UTC_DAY: i64 = 86_400_000;
@@ -813,6 +839,96 @@ mod tests {
                 .get(&1)
                 .is_some_and(|p| p.gps.is_none() && p.altitude_m.is_none())
         );
+    }
+
+    #[test]
+    fn every_source_of_location_data_is_noticed() {
+        assert!(!GalleryState::default().holds_location_data());
+        let photo = || PhotoInfo {
+            id: 1,
+            taken_utc_ms: 0,
+            utc_offset_min: 0,
+            date_exact: true,
+            size: (1, 1),
+            gps: None,
+            altitude_m: None,
+            favorite: false,
+            bucket: None,
+            front_camera: None,
+            faces: None,
+            scene: None,
+            colors: None,
+        };
+        let with_photo = |photo: PhotoInfo| GalleryState {
+            photos: BTreeMap::from([(1, photo)]),
+            ..GalleryState::default()
+        };
+        assert!(!with_photo(photo()).holds_location_data());
+        let gps = Some(GeoPoint {
+            lat: 46.0,
+            lon: 8.0,
+        });
+        assert!(with_photo(PhotoInfo { gps, ..photo() }).holds_location_data());
+        let altitude_m = Some(500.0);
+        assert!(
+            with_photo(PhotoInfo {
+                altitude_m,
+                ..photo()
+            })
+            .holds_location_data()
+        );
+
+        let mut cached = GalleryState::default();
+        cached
+            .cache
+            .store_location(&PhotoInfo { gps, ..photo() }, 1);
+        assert!(cached.holds_location_data());
+        let card = |criterion| Suggestion {
+            criterion,
+            title: SuggestionTitle::Favorites,
+            photos: vec![1],
+            group_size: 1,
+            score: 1.0,
+            newest_utc_ms: 0,
+        };
+        for gallery in [
+            GalleryState {
+                suggestions: vec![card(Criterion::Trip)],
+                ..GalleryState::default()
+            },
+            GalleryState {
+                start_cards: vec![card(Criterion::SamePlace)],
+                ..GalleryState::default()
+            },
+            GalleryState {
+                locations_read: true,
+                ..GalleryState::default()
+            },
+            GalleryState {
+                location_allowed: true,
+                ..GalleryState::default()
+            },
+            GalleryState {
+                pending: Some(ScanKind::Locations),
+                ..GalleryState::default()
+            },
+            GalleryState {
+                pending: Some(ScanKind::Scan {
+                    with_location: true,
+                }),
+                ..GalleryState::default()
+            },
+        ] {
+            assert!(gallery.holds_location_data());
+        }
+        let visual = GalleryState {
+            suggestions: vec![card(Criterion::Beach)],
+            pending: Some(ScanKind::Scan {
+                with_location: false,
+            }),
+            ..GalleryState::default()
+        };
+        assert!(!visual.holds_location_data());
     }
 
     #[test]

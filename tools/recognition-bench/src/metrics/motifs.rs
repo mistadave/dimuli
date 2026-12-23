@@ -272,6 +272,11 @@ fn landscapes_of(photos: &[MotifPhoto], policy: MotifPolicy, split: Split) -> (u
         })
 }
 
+/// The holdout half must not take part in choosing a policy, so only the app's own one reads it.
+fn reads_holdout(policy: MotifPolicy, selection_only: bool) -> bool {
+    !selection_only && policy == MotifPolicy::APP
+}
+
 /// Every policy judged on the same values, each with its own thresholds from the selection half.
 fn policy_section(
     report: &mut String,
@@ -280,7 +285,8 @@ fn policy_section(
 ) -> std::fmt::Result {
     writeln!(
         report,
-        "\n## Candidate policies\n\nEach photo ran through both models once. `full` is the reference, `{}` is what the app does, `old-gate` also gates the large model at a nature share of {SCENE_PREFILTER:.3}. A wider prefilter is not compared: the repository has no verifiable ImageNet label mapping for non-nature classes. A skipped positive can never be found.",
+        "\n## Candidate policies\n\nEach photo ran through both models once. `full` is the reference, `{}` is what the app does, `old-gate` also gates the large model at a nature share of {SCENE_PREFILTER:.3}. A wider prefilter is not compared: the repository has no verifiable ImageNet label mapping for non-nature classes. A skipped positive can never be found. A policy is chosen on the selection half only, so the holdout half is read for `{}` alone.",
+        MotifPolicy::APP.name(),
         MotifPolicy::APP.name()
     )?;
     for policy in MotifPolicy::ALL {
@@ -314,7 +320,7 @@ fn policy_section(
                     },
                 )
             };
-            let (holdout_skipped, holdout) = if selection_only {
+            let (holdout_skipped, holdout) = if !reads_holdout(policy, selection_only) {
                 (
                     "not evaluated".into(),
                     "not evaluated | not evaluated".into(),
@@ -340,7 +346,7 @@ fn policy_section(
             let (found, lost) = landscapes_of(photos, policy, split);
             format!("{found} / {lost}")
         };
-        let holdout = if selection_only {
+        let holdout = if !reads_holdout(policy, selection_only) {
             "not evaluated".into()
         } else {
             cell(Split::Holdout)
@@ -922,12 +928,16 @@ mod tests {
         assert!(report.contains(
             "### old-gate\n\nCandidate share (photos that reach the large model): 33.3% (2/6)."
         ));
-        assert!(report.contains("| city | 100.0% (1/1) | 100.0% (1/1) | unqualified |"));
-        assert!(report.contains("| full | 2 / 0 | 2 / 0 |"));
-        assert!(report.contains("| old-gate | 1 / 1 | 1 / 1 |"));
+        // Only the app's policy reads the holdout half.
+        assert!(report.contains("A policy is chosen on the selection half only"));
+        assert!(report.contains("| city | 100.0% (1/1) | not evaluated | unqualified |"));
+        assert!(!report.contains("| city | 100.0% (1/1) | 100.0% (1/1) |"));
+        assert!(report.contains("| full | 2 / 0 | not evaluated |"));
+        assert!(report.contains("| full-with-nature | 1 / 1 | 1 / 1 |"));
+        assert!(report.contains("| old-gate | 1 / 1 | not evaluated |"));
         // Without the holdout half nothing of it shows.
         let frozen = render(&photos, &provenance, true).unwrap();
-        assert!(frozen.contains("| old-gate | 1 / 1 | not evaluated |"));
-        assert!(frozen.contains("| city | 100.0% (1/1) | not evaluated | unqualified |"));
+        assert!(frozen.contains("| full-with-nature | 1 / 1 | not evaluated |"));
+        assert!(!frozen.contains("| 1 / 1 | 1 / 1 |"));
     }
 }

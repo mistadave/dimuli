@@ -255,9 +255,15 @@ pub(crate) fn mountain_groups<'a>(
             .filter_map(|photo| photo.altitude_m)
             .filter(|m| m.is_finite() && *m >= params.mountain_title_altitude_m)
             .max_by(f32::total_cmp);
-        if let Some(top) = top {
+        if let Some(top) = top
+            && let SuggestionTitle::Motif { first, last, .. } = group.title
+        {
             let altitude_m = ((top / 10.0).round() * 10.0).clamp(0.0, f32::from(u16::MAX)) as u16;
-            group.title = SuggestionTitle::Mountains { altitude_m };
+            group.title = SuggestionTitle::Mountains {
+                altitude_m,
+                first,
+                last,
+            };
         }
     }
     groups
@@ -953,9 +959,20 @@ mod tests {
             })
             .collect();
         let found = mountains(&photos);
-        let title = SuggestionTitle::Mountains { altitude_m: 1800 };
         assert_eq!(found.iter().map(|(_, size)| size).sum::<usize>(), 90);
-        assert!(found.iter().all(|(got, _)| *got == title), "{found:?}");
+        let spans: BTreeSet<_> = found
+            .iter()
+            .map(|(title, _)| match title {
+                SuggestionTitle::Mountains {
+                    altitude_m: 1800,
+                    first,
+                    last,
+                } => (*first, *last),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        // Every group keeps its own period, so that the cards can be told apart.
+        assert_eq!(spans.len(), found.len());
     }
 
     #[test]
@@ -973,7 +990,18 @@ mod tests {
                 .map(|(title, _)| title)
                 .next()
         };
-        let named = |altitude_m| Some(SuggestionTitle::Mountains { altitude_m });
+        let day = Date {
+            year: 2026,
+            month: 7,
+            day: 4,
+        };
+        let named = |altitude_m| {
+            Some(SuggestionTitle::Mountains {
+                altitude_m,
+                first: day,
+                last: day,
+            })
+        };
         assert_eq!(title(2352.0), named(2350));
         assert_eq!(title(1000.0), named(1000));
         assert_eq!(title(f32::MAX), named(u16::MAX));

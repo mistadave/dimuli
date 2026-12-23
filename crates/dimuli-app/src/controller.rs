@@ -2393,8 +2393,13 @@ mod tests {
         state.gallery_progress(old_token, 20, 39);
 
         let mountains = of(&state, Criterion::Mountains);
-        let title = SuggestionTitle::Mountains { altitude_m: 2350 };
-        assert_eq!(mountains.first().map(|s| &s.title), Some(&title));
+        assert!(matches!(
+            mountains.first().map(|s| &s.title),
+            Some(SuggestionTitle::Mountains {
+                altitude_m: 2350,
+                ..
+            })
+        ));
         for criterion in [Criterion::Trip, Criterion::SamePlace] {
             assert!(!of(&state, criterion).is_empty(), "{criterion:?}");
         }
@@ -2599,6 +2604,60 @@ mod tests {
             rebuilt.first().map(|s| s.photos.as_slice()),
             Some(&[1, 2, 3][..])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn refusing_a_never_active_location_keeps_the_suggestions() -> TestResult {
+        let mut state = consented();
+        state.settings.gallery.location = LocationConsent::Unasked;
+        state.start_gallery(facts(true, false));
+        state.sync_gallery_version(Some(VERSION.to_owned()));
+        let photos: Vec<_> = (1..=5_u64)
+            .map(|id| {
+                let mut record = placed(id, 20, 8 + id as i64, LATITUDE, false);
+                record.gps = None;
+                record.altitude_m = None;
+                let mut scores = [0.0; SceneInfo::COUNT];
+                scores[2] = if id <= 3 { 1.0 } else { 0.0 };
+                record.scene = SceneInfo::from_scores(scores);
+                record
+            })
+            .collect();
+        for kind in [BatchKind::Base, BatchKind::Extra] {
+            state.gallery_batch(GalleryBatch {
+                kind,
+                photos: photos.clone(),
+            });
+        }
+        let job = state.begin_analyze().ok_or("no analysis")?;
+        state.finish_analyze(AnalyzeResult {
+            seq: job.seq,
+            colors: Vec::new(),
+            failed: job.items.iter().map(|(id, _)| *id).collect(),
+        });
+        suggest_now(&mut state)?;
+        let beach = of(&state, Criterion::Beach);
+        let card = beach.first().ok_or("no beach card")?;
+        let key = state.gallery.card_keys.key(&card.photos).ok_or("no key")?;
+        state.gallery.start_cards = beach.clone();
+        state.gallery.refresh_card_keys();
+        let suggestions = state.gallery.suggestions.clone();
+
+        // "Nein danke" on the explainer.
+        assert!(state.open_explainer(Permission::Location));
+        state.explainer_dismiss();
+        assert_eq!(state.settings.gallery.location, LocationConsent::Declined);
+        assert_eq!(state.gallery.suggestions, suggestions);
+        assert_eq!(state.gallery.start_cards, beach);
+
+        // The same with a preview open.
+        state.screen = Screen::CatalogCriterion(Criterion::Beach);
+        assert!(state.view_suggestion(key));
+        state.set_location_enabled(false);
+        assert!(state.viewer.is_some());
+        assert_eq!(state.gallery.suggestions, suggestions);
+        assert_eq!(state.gallery.start_cards, beach);
         Ok(())
     }
 

@@ -84,7 +84,8 @@ Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature, mountai
   `uses_location` entscheidet, welche Vorschläge beim Widerruf der Ortsfreigabe sofort verworfen und aus den bereinigten Fotos
   neu gerechnet werden: Orts-Kriterien, Motive, Ereignisse und Ausrichtung (Ortssprünge trennen Ereignisse) sowie
   Monat/Jahreszeit/Jahr (Jahreszeit südlich gespiegelt). Auch die grosse Vorschau mit ihrer kopierten Liste wird dabei
-  geschlossen. Ab `mountain_title_altitude_m` (1000 m) steht bei Bergen die Höhe im Titel.
+  geschlossen. Eine Ablehnung ohne je aktive Freigabe und ohne gehaltene Ortsdaten (`holds_location_data`) verwirft nichts.
+  Ab `mountain_title_altitude_m` (1000 m) steht bei Bergen die Höhe im Titel, in der Kriterienliste zusammen mit dem Zeitraum.
 - **Gruppenfotos (K17):** ab 3 erkannten Gesichtern (`group_faces`), je mindestens 4 Fotos im Monat.
 - **Landschaften (K18):** Naturwert ab 0,60 (`landscape_nature`) und grösstes Gesicht höchstens 2 % des Bildes
   (`landscape_max_face_area`), je mindestens 4 Fotos im Monat. Unbekannte Gesichts- oder Motivwerte zählen nicht.
