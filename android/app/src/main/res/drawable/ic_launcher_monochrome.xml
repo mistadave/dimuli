@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The three picture fields of the icon, in pixel coordinates of design/icon/icon.png.
+     The group maps them onto the position of the foreground bitmap. Only the alpha channel is used. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.062222"
+        android:scaleY="0.062282"
+        android:translateX="15.7333"
+        android:translateY="22.0183">
+        <path
+            android:fillColor="#ffffff"
+            android:pathData="M350,211 L526,188.7 C548,186 564,200 562,222 L518,841 C516,866 505,880 481,880 L350,880 C276,874 226,820 226,742 L226,380 C226,290 275,222 350,211 Z" />
+        <path
+            android:fillColor="#ffffff"
+            android:pathData="M637,177.5 L796,155.5 C815,152.5 830,151 848,152 C960,152 1007,240 1006,362 L1006,515 C1006,537 993,550 970,550 L610,550 C590,550 578.5,536 579.5,515 L601,225 C602,199 613,181 637,177.5 Z" />
+        <path
+            android:fillColor="#ffffff"
+            android:pathData="M610,586 L973,586 C993,586 1006,600 1006,621 L1006,735 C1006,820 950,880 865,880 L590,880 C567,880 552.5,868 553,848 L572,621 C573.5,599 587,586 610,586 Z" />
+    </group>
+</vector>
