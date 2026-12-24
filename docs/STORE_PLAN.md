@@ -11,12 +11,12 @@ die offizielle Play-Console-Hilfe prüfen.
 | `targetSdk` / `minSdk` | 37 / 33 | Play verlangt seit 31.08.2026 mindestens API 36 → erfüllt |
 | Berechtigungen | genau drei, nur auf Wunsch: `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION` (Menge von `check-apk.sh` geprüft); keine `INTERNET`-Berechtigung | Erklärung zur Foto-Berechtigung in der Play Console nötig; Datensicherheit weiterhin „keine Daten erhoben“, siehe S4 und Risiken |
 | 16-KB-Seiten | erfüllt (`check-apk.sh`) | Pflicht für native Bibliotheken |
-| Build | nur Debug-APK, Debug-Schlüssel | Release-**AAB**, eigener Upload-Schlüssel |
+| Build | Debug-APK sowie signierte Release-APK und AAB mit eigenem Upload-Schlüssel (lokal gebaut am 24.12.2026) | Release-**AAB**, eigener Upload-Schlüssel |
 | Version | `versionCode 7`, `versionName 0.4.1` | jede Store-Version braucht einen höheren `versionCode` |
 | Icon | endgültiges Icon (adaptiv, mit einfarbiger Variante) | 512×512-PNG liegt in `design/icon/play-store-512.png` |
 | Slint-Lizenz | Royalty-free 2.0, `AboutSlint` auf dem Info-Bildschirm (Zahnrad auf dem Start → Einstellungen → Info) | Attribution vorhanden; bleibt Pflicht |
 | Lizenz eigener Code | Apache-2.0 (`LICENSE`, `Cargo.toml`), festgelegt am 16.11.2026 | erledigt |
-| Remote-Repo | keines | nötig nur, falls Quellcode/Datenschutzseite öffentlich sein sollen |
+| Remote-Repo | GitHub (`mistadave/dimuli`) | nötig nur, falls Quellcode/Datenschutzseite öffentlich sein sollen |
 
 ## Entscheidungen vorab (Besitzer)
 
@@ -43,8 +43,8 @@ die offizielle Play-Console-Hilfe prüfen.
 > Signier-Konfiguration in Gradle (unten „Erledigt“) bleibt davon unberührt.
 - Upload-Schlüssel erzeugen (einmalig, Passwörter werden interaktiv abgefragt), **außerhalb des Repos**:
   ```sh
-  mkdir -p ~/schluessel
-  keytool -genkeypair -v -keystore ~/schluessel/dimuli-upload.jks -alias dimuli-upload \
+  mkdir -p ~/Documents/security/dimuli
+  keytool -genkeypair -v -keystore ~/Documents/security/dimuli/dimuli-upload.jks -alias dimuli-upload \
     -keyalg RSA -keysize 4096 -validity 10000
   ```
   Schlüsseldatei und Passwörter im Passwortmanager sichern plus Offline-Kopie. Ohne den Schlüssel keine Updates
@@ -54,6 +54,15 @@ die offizielle Play-Console-Hilfe prüfen.
   `keyPassword`) oder in den Umgebungsvariablen `DIMULI_STORE_FILE`, `DIMULI_STORE_PASSWORD`, `DIMULI_KEY_ALIAS`,
   `DIMULI_KEY_PASSWORD`. Ohne vollständige Daten stoppen `assembleRelease`/`bundleRelease` früh mit einer Meldung
   (vor dem Rust-Build). Nie ins Repo einchecken.
+- **Erledigt:** `android/scripts/build-release.sh` als Alternative ohne Passwort in Datei oder Shell-Historie: fragt
+  es am Terminal ab, prüft Passwort und Alias mit `keytool`, baut APK und AAB (ohne Gradle-Daemon und
+  Configuration Cache) und führt `check-apk.sh` aus. Schlüsseldatei: `-k <datei>`, `DIMULI_STORE_FILE` oder
+  `~/Documents/security/dimuli/dimuli-upload.jks`; Alias: `DIMULI_KEY_ALIAS` oder `dimuli-upload`. Bricht ab,
+  solange `android/keystore.properties` existiert.
+- **Erledigt:** CI (`.github/workflows/ci.yml`, Job `release-apk`) baut bei einem Versions-Tag das signierte APK und
+  AAB und hängt sie samt `mapping.txt` an das GitHub Release. Dafür braucht es die Repository-Secrets
+  `DIMULI_KEYSTORE_BASE64` und `DIMULI_STORE_PASSWORD` (Einrichtung: `README.md`, „GitHub Actions“). Der
+  Upload-Schlüssel liegt damit auch bei GitHub.
 - **Erledigt:** R8 (Code- und Ressourcen-Shrinking) mit Keep-Regeln für die JNI-Brücke
   (`android/app/src/main/keepRules/jni-bridge.keep`); Release ist nicht debugbar. Jede Kotlin-Methode, die Rust
   per Namen aufruft, muss `public` sein.
@@ -74,7 +83,7 @@ die offizielle Play-Console-Hilfe prüfen.
 - **Offen aus Phase 10.3** (Besitzer, 24.12.2026: in die Phase Signierung/Play Store, Phase 11, verschoben): die
   signierte Release-APK dieses Stands bauen und prüfen (`check-apk.sh` mit Größengrenze, Installation und Start).
 - Größengrenze: das Release-APK darf höchstens 77 271 799 Byte groß sein (`check-apk.sh`, Zuwachs höchstens 40 MB durch die
-  Erkennung; zuletzt gemessen 74 402 450 Byte am 22.12.2026, vor Phase 10.3).
+  Erkennung; zuletzt gemessen 74 862 375 Byte am 24.12.2026, Version 0.4.1).
 - Native Debug-Symbole für Play bereitstellen, damit Abstürze in Android vitals lesbar sind.
 - `check-apk.sh` erweitern oder `bundletool` nutzen, damit Alignment, Berechtigungen und SDK-Stufen auch für das
   AAB geprüft werden.

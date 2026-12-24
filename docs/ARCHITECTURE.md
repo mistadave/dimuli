@@ -366,8 +366,8 @@ Die Signatur kommt aus `android/keystore.properties` (git-ignoriert, Vorlage `ke
 
 Rust-Release-Profil (Workspace-`Cargo.toml`): `lto = "fat"`, `codegen-units = 1`, `opt-level = "s"` für die Laufzeit-Crates der
 Erkennung (`tract-*`, `ndarray`, `rustfft`, `prost`). Das Release-APK darf höchstens 77 271 799 Byte gross sein (`check-apk.sh`,
-Basis 37 271 799 Byte plus 40 MB); gemessen wurden 74 402 450 Byte am 22.12.2026; der Stand von Phase 10.3 ist noch nicht gemessen (Phase 11). CI baut kein Release-APK, die Grenze wird also nur lokal
-geprüft.
+Basis 37 271 799 Byte plus 40 MB); zuletzt gemessen 74 862 375 Byte am 24.12.2026 (Version 0.4.1). CI baut das signierte Release-APK bei Versions-Tags (Job `release-apk`) und prüft die Grenze dort mit
+`check-apk.sh`.
 
 ## Abläufe
 

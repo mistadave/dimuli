@@ -57,6 +57,7 @@ emulator -avd dimuli_api36                  # Emulator im eigenen Terminal; Seri
 android/gradlew -p android assembleDebug    # Debug-APK für arm64-v8a und x86_64; buildRust ruft cargo ndk
 android/scripts/check-apk.sh                # 16-KB-Alignment, genau die drei Medien-Berechtigungen, SDK-Stufen, Modelle, APK-Grösse; braucht beide ABIs (anderes APK als Argument)
 android/gradlew -p android assembleDebug -PrustAbis=x86_64   # schneller: nur Emulator-ABI (Gerät: arm64-v8a)
+android/scripts/build-release.sh            # signiertes Release (APK + AAB) inkl. check-apk; fragt das Keystore-Passwort ab (-k <datei>)
 android/scripts/smoke.sh -s emulator-5554   # installieren, starten, Start-Log prüfen, Zurück schließt die App
 android/scripts/push-test-gallery.sh -s emulator-5554 <ordner>   # Testgalerie in den Emulator laden (nie aufs Telefon)
 android/scripts/make-recognition-gallery.sh --out <ordner>   # Testgalerie mit echten Beispielbildern für die Bilderkennung

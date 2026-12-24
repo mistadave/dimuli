@@ -49,10 +49,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      # The anchored setup steps are shared with release-apk.
+      - &checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Check version tag
+      - &check_version
+        name: Check version tag
         run: |
           version="${GITHUB_REF_NAME#v}"
           cargo_version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml)
@@ -61,11 +64,13 @@ jobs:
             echo "Version tag $GITHUB_REF_NAME must match Cargo ($cargo_version) and Android ($android_version)."
             exit 1
           fi
-      - uses: actions/setup-java@v6
+      - &setup_java
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
-      - name: Set up Android SDK and NDK
+      - &setup_sdk
+        name: Set up Android SDK and NDK
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           # sdkmanager may close stdin before yes exits; use its exit status.
@@ -75,7 +80,8 @@ jobs:
           "$sdkmanager" --install 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
-      - name: Set up Rust for Android
+      - &setup_rust
+        name: Set up Rust for Android
         run: |
           rustup toolchain install 1.99.1 --profile minimal --target aarch64-linux-android --target x86_64-linux-android
           rustup override set 1.99.1
@@ -98,9 +104,78 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
+  release-apk:
+    if: github.ref_type == 'tag'
+    needs: tests
+    runs-on: ubuntu-24.04
+    # Fat LTO makes the release build much slower than the debug build.
+    timeout-minutes: 90
+    env:
+      DIMULI_KEY_ALIAS: dimuli-upload
+    steps:
+      - *checkout
+      - *check_version
+      - *setup_java
+      - *setup_sdk
+      - *setup_rust
+      - name: Decode and check the upload keystore
+        env:
+          DIMULI_KEYSTORE_BASE64: ${{ secrets.DIMULI_KEYSTORE_BASE64 }}
+          DIMULI_STORE_PASSWORD: ${{ secrets.DIMULI_STORE_PASSWORD }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          [[ -n "$DIMULI_KEYSTORE_BASE64" ]] || fail "Repository secret DIMULI_KEYSTORE_BASE64 is missing."
+          [[ -n "$DIMULI_STORE_PASSWORD" ]] || fail "Repository secret DIMULI_STORE_PASSWORD is missing."
+          umask 077
+          keystore="$RUNNER_TEMP/dimuli-upload.jks"
+          printf '%s' "$DIMULI_KEYSTORE_BASE64" | base64 --decode > "$keystore" \
+            || fail "DIMULI_KEYSTORE_BASE64 is not valid Base64."
+          keytool -list -keystore "$keystore" -storepass:env DIMULI_STORE_PASSWORD > /dev/null \
+            || fail "Cannot open the keystore: wrong DIMULI_STORE_PASSWORD or not a keystore."
+          keytool -list -keystore "$keystore" -storepass:env DIMULI_STORE_PASSWORD -alias "$DIMULI_KEY_ALIAS" > /dev/null \
+            || fail "Alias $DIMULI_KEY_ALIAS not found in the keystore."
+      - name: Build signed release APK and AAB
+        env:
+          DIMULI_STORE_FILE: ${{ runner.temp }}/dimuli-upload.jks
+          DIMULI_STORE_PASSWORD: ${{ secrets.DIMULI_STORE_PASSWORD }}
+          # PKCS12: the key password is the store password.
+          DIMULI_KEY_PASSWORD: ${{ secrets.DIMULI_STORE_PASSWORD }}
+        run: android/gradlew -p android assembleRelease bundleRelease --no-daemon --no-configuration-cache
+      - name: Delete the upload keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/dimuli-upload.jks"
+      - name: Verify release and prepare artifact
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          outputs=android/app/build/outputs
+          apk="$outputs/apk/release/app-release.apk"
+          aab="$outputs/bundle/release/app-release.aab"
+          android/scripts/check-apk.sh "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "$apk"
+          badging=$("$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$apk")
+          grep -qF "versionName='$version'" <<< "$badging"
+          # jarsigner also exits 0 for an unsigned file, so check its message. The warnings about the
+          # self-signed certificate are expected.
+          report=$(jarsigner -J-Duser.language=en -verify "$aab")
+          echo "$report"
+          grep -qx 'jar verified\.' <<< "$report"
+          mkdir -p dist
+          cp "$apk" "dist/dimuli-$version.apk"
+          cp "$aab" "dist/dimuli-$version.aab"
+          cp "$outputs/mapping/release/mapping.txt" "dist/dimuli-$version-mapping.txt"
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: dimuli-${{ github.ref_name }}-release
+          path: dist/*
+          if-no-files-found: error
+
   release:
     if: github.ref_type == 'tag'
-    needs: apk
+    needs: [apk, release-apk]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -110,13 +185,22 @@ jobs:
         with:
           name: dimuli-${{ github.ref_name }}-debug
           path: dist
-      - name: Publish APK in GitHub Release
+      - uses: actions/download-artifact@v8
+        with:
+          name: dimuli-${{ github.ref_name }}-release
+          path: dist
+      - name: Publish files in GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
           version="${tag#v}"
-          apk="dist/dimuli-$version-debug.apk"
+          files=(
+            "dist/dimuli-$version.apk"
+            "dist/dimuli-$version.aab"
+            "dist/dimuli-$version-mapping.txt"
+            "dist/dimuli-$version-debug.apk"
+          )
           # A tag can be recreated while an earlier build is still running.
           current_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq '.sha')
           if [[ "$current_sha" != "$GITHUB_SHA" ]]; then
@@ -124,9 +208,9 @@ jobs:
             exit 0
           fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$tag" "$apk" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" "$apk" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "dimuli $version" --generate-notes \
-              --notes 'Android debug APK (ARM64 and x86-64) signed with the CI debug key.'
+              --notes 'Android builds for ARM64 and x86-64: signed release APK and AAB (upload key) with the R8 mapping, and a debug APK signed with the CI debug key.'
           fi
