@@ -22,8 +22,9 @@ use scenes::SceneModels;
 /// Bumped when preprocessing, thresholds or result meanings change.
 /// This includes every change of [`SCENE_PREFILTER`] and of how the platforms read the front camera, which
 /// is stored together with the results (version 3: the lens name is read from the file;
-/// version 4: nine scene scores, the large model runs for every photo).
-pub const RECOGNITION_VERSION: u32 = 4;
+/// version 4: nine scene scores, the large model runs for every photo; version 5: new animal and food
+/// prompts).
+pub const RECOGNITION_VERSION: u32 = 5;
 /// The manifest the app was built with; its hashes identify the model files.
 pub(crate) const MANIFEST: &str = include_str!("../../models/manifest.tsv");
 pub(crate) const FACE_INPUT: usize = 320;

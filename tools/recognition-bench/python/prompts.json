@@ -98,28 +98,51 @@
     "a photo of an object"
   ],
   "animal_pos": [
-    "an animal as the main subject",
-    "a portrait of a pet",
-    "a bird or wild animal in nature"
+    "a photo of a cow",
+    "cows on a pasture",
+    "a photo of a dog",
+    "a photo of a cat",
+    "a photo of a horse",
+    "a photo of a bird",
+    "a wild animal in nature",
+    "a farm animal",
+    "a photo of a sheep or goat"
   ],
   "animal_neg": [
     "a stuffed toy animal",
-    "a person in the foreground with a tiny animal far behind",
     "a portrait of a person",
-    "a landscape without animals",
-    "a photo of an object"
+    "a group photo of people",
+    "a mountain landscape",
+    "an empty meadow",
+    "a photo of an object",
+    "a photo of food",
+    "an indoor photo of a room",
+    "a photo of a vehicle"
   ],
   "food_pos": [
-    "a plated meal",
+    "a plate of food",
     "a close-up of food",
-    "a drink as the main subject"
+    "a dessert or cake",
+    "a glass of beer or wine",
+    "a cocktail",
+    "a cup of coffee",
+    "drinks on a table"
   ],
   "food_neg": [
     "people sitting at a table",
     "a photo of a kitchen",
-    "an object that is not edible",
     "a portrait of a person",
-    "a landscape without food"
+    "a landscape",
+    "a group photo of people",
+    "people at a party",
+    "a car tire or wheel",
+    "an ice hockey rink",
+    "people playing sports",
+    "the sea or a lake",
+    "a photo of an object",
+    "a machine or a tool",
+    "a photo of a building",
+    "a screenshot or document"
   ],
   "sunset_pos": [
     "a visible sunset",

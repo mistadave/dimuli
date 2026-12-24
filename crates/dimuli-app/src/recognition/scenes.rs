@@ -701,6 +701,24 @@ mod tests {
     }
 
     #[test]
+    fn motif_policy_matches_calibration() {
+        // `full-with-nature`: the large model judges every photo, also one that the prefilter
+        // rejects as nature, and only the nature score is gated.
+        let calls = AtomicU64::new(0);
+        let rejected = repo_models()
+            .scores(&pattern(), super::super::SCENE_PREFILTER, &calls)
+            .unwrap()
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(rejected[0].abs() < 1e-6);
+        let expected = reference_row("tinyclip_scores");
+        assert_eq!(rejected.len(), expected.len());
+        for (score, expected) in rejected.iter().zip(expected).skip(1) {
+            assert!((score - expected).abs() <= TOLERANCE, "{score} {expected}");
+        }
+    }
+
+    #[test]
     fn cascade_gate_includes_the_threshold() {
         let mut calls = 0;
         let nature = [0.001, 0.5, 0.03, 0.019, 0.02, f32::NAN].map(|share| {

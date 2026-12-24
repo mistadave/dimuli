@@ -558,8 +558,9 @@ pub struct SuggestParams {
     /// Minimum photos on a holiday.
     pub holiday_min: usize,
     /// Lowest score with which a photo shows a motif, in the order of [`SceneInfo::scores`] after
-    /// `nature`: mountain, beach, city, water, forest, animal, food, sunset. Provisional until
-    /// calibrated.
+    /// `nature`: mountain, beach, city, water, forest, animal, food, sunset. Chosen by the owner, not measured
+    /// on labelled photos: animal and food from checks on public sample images, the others by looking
+    /// at the suggestions.
     pub motif_thresholds: [f32; SceneInfo::COUNT - 1],
     /// Minimum photos in a motif group.
     pub motif_min: usize,
@@ -647,7 +648,7 @@ impl Default for SuggestParams {
             season_min: 10,
             year_review_min: 10,
             holiday_min: 4,
-            motif_thresholds: [0.90; SceneInfo::COUNT - 1],
+            motif_thresholds: [0.90, 0.90, 0.90, 0.90, 0.90, 0.80, 0.80, 0.90],
             motif_min: 3,
             mountain_title_altitude_m: 1000.0,
             golden_min_deg: -4.0,
@@ -737,6 +738,32 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
 mod tests {
     use super::fixtures::{PhotoBuilder, fixed_today};
     use super::{Criterion, Date, SceneInfo, SuggestParams, SuggestionTitle, suggest};
+
+    #[test]
+    fn motif_defaults_match_calibration() {
+        // Copy of 10.3-THRESHOLDS.tsv. Not included from there: phase folders get archived, and
+        // the code must not stop compiling when planning documents move.
+        let calibrated = [
+            0.90, // mountain
+            0.90, // beach
+            0.90, // city
+            0.90, // water
+            0.90, // forest
+            0.80, // animal
+            0.80, // food
+            0.90, // sunset
+        ];
+        for (actual, expected) in SuggestParams::default()
+            .motif_thresholds
+            .iter()
+            .zip(calibrated)
+        {
+            assert!(
+                (actual - expected).abs() < f32::EPSILON,
+                "{actual} {expected}"
+            );
+        }
+    }
 
     fn day(when: u8, count: u64) -> Vec<super::PhotoInfo> {
         (0..count)

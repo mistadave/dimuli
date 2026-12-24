@@ -1185,7 +1185,11 @@ mod tests {
             for other in NEW_MOTIFS.into_iter().filter(|other| *other != criterion) {
                 assert!(found(&three(&|b| b), other).is_empty(), "{other:?}");
             }
-            for score in [0.0, 0.8999, 1.1, -0.1, f32::NAN, f32::INFINITY] {
+            let below = SuggestParams::default()
+                .motif_thresholds
+                .get(index + 1)
+                .map_or(0.0, |threshold| threshold - 0.0001);
+            for score in [0.0, below, 1.1, -0.1, f32::NAN, f32::INFINITY] {
                 let photos = three(&|b| b.motif(criterion, score));
                 assert!(
                     found(&photos, criterion).is_empty(),

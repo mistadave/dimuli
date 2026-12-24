@@ -1,0 +1,9 @@
+motif	threshold	basis
+mountain	0.90	owner_visual_check
+beach	0.90	owner_visual_check
+city	0.90	owner_visual_check
+water	0.90	owner_visual_check
+forest	0.90	owner_visual_check
+animal	0.80	owner_feedback_public_images
+food	0.80	owner_feedback_public_images
+sunset	0.90	owner_visual_check

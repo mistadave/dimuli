@@ -76,7 +76,7 @@ Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature, mountai
 - **Doppelte:** verglichen wird die volle Auswahl (9), nicht die gekürzte. K5, die Motive (K10, K11, K19–K24), K14, Gruppenfotos und Landschaften nur innerhalb
   des eigenen Kriteriums, der Katalog kann also dieselben Fotos unter mehreren Kriterien führen (gleiche Fotos teilen
   Kartenschlüssel und Vorschau). `pick_for_start` und `fill_start` verhindern überlappende Startkarten selbst.
-- **Motivgruppen (K10, K11, K19–K24):** Treffer ist der Motivwert ab `motif_thresholds` (vorläufig 0,90; endlich und in 0–1,
+- **Motivgruppen (K10, K11, K19–K24):** Treffer ist der Motivwert ab `motif_thresholds` (0,90, Tiere und Essen & Getränke 0,80; endlich und in 0–1,
   fehlende Werte zählen nicht). Nur Berge (K10) verlangen zusätzlich, dass kein grosses Gesicht zu sehen ist; Abendstimmung
   (K11) zählt auch Fotos mit Sonne um den Horizont (`is_golden_light`, braucht GPS). `motif_groups`
   gruppiert je Kriterium erst je Reise, dann je Ereignis, den Rest je Kalendermonat, jeweils ab `motif_min` (3) Fotos und ohne

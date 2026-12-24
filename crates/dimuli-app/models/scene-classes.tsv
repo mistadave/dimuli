@@ -68,22 +68,45 @@ forest_neg	a bare rocky landscape without trees
 forest_neg	a photo of buildings
 forest_neg	a portrait of a person
 forest_neg	a photo of an object
-animal_pos	an animal as the main subject
-animal_pos	a portrait of a pet
-animal_pos	a bird or wild animal in nature
+animal_pos	a photo of a cow
+animal_pos	cows on a pasture
+animal_pos	a photo of a dog
+animal_pos	a photo of a cat
+animal_pos	a photo of a horse
+animal_pos	a photo of a bird
+animal_pos	a wild animal in nature
+animal_pos	a farm animal
+animal_pos	a photo of a sheep or goat
 animal_neg	a stuffed toy animal
-animal_neg	a person in the foreground with a tiny animal far behind
 animal_neg	a portrait of a person
-animal_neg	a landscape without animals
+animal_neg	a group photo of people
+animal_neg	a mountain landscape
+animal_neg	an empty meadow
 animal_neg	a photo of an object
-food_pos	a plated meal
+animal_neg	a photo of food
+animal_neg	an indoor photo of a room
+animal_neg	a photo of a vehicle
+food_pos	a plate of food
 food_pos	a close-up of food
-food_pos	a drink as the main subject
+food_pos	a dessert or cake
+food_pos	a glass of beer or wine
+food_pos	a cocktail
+food_pos	a cup of coffee
+food_pos	drinks on a table
 food_neg	people sitting at a table
 food_neg	a photo of a kitchen
-food_neg	an object that is not edible
 food_neg	a portrait of a person
-food_neg	a landscape without food
+food_neg	a landscape
+food_neg	a group photo of people
+food_neg	people at a party
+food_neg	a car tire or wheel
+food_neg	an ice hockey rink
+food_neg	people playing sports
+food_neg	the sea or a lake
+food_neg	a photo of an object
+food_neg	a machine or a tool
+food_neg	a photo of a building
+food_neg	a screenshot or document
 sunset_pos	a visible sunset
 sunset_pos	the sun low on the horizon
 sunset_pos	a colourful evening sky at sunset
