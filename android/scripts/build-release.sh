@@ -31,6 +31,12 @@ done
 shift $((OPTIND - 1))
 (($# == 0)) || { echo "$USAGE" >&2; exit 2; }
 
+# check-apk.sh needs both only after the long build.
+for name in ANDROID_HOME ANDROID_NDK_HOME; do
+    [ -n "${!name:-}" ] || fail "$name is not set"
+    [ -d "${!name}" ] || fail "$name is not a directory: ${!name}"
+done
+
 # Gradle resolves relative paths against android/, not against the caller's directory.
 [[ "$store_file" == /* ]] || store_file="$PWD/$store_file"
 [ -f "$store_file" ] || fail "keystore missing: $store_file"
