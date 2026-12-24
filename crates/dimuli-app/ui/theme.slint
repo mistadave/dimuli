@@ -61,6 +61,19 @@ export global Theme {
     public pure function suggestion-card-width(screen: length) -> length {
         return min(suggestion-card-max-width, (screen - 2 * spacing-l - (suggestion-columns - 1) * spacing-s) / suggestion-columns);
     }
+    // Criteria catalogue tiles: this many fit in a row on a phone held upright, more on wider windows.
+    out property <int> catalog-columns: 2;
+    out property <length> catalog-tile-max-width: 200px;
+    // Below this tile width names use the small font, so that long words do not break.
+    out property <length> catalog-narrow-tile: 168px;
+    // Texts below the (square) preview: two name lines, the count line and the gaps between them.
+    out property <length> catalog-name-height: 2 * font-m * 1.3;
+    out property <length> catalog-count-height: font-s * 1.3;
+    out property <length> catalog-text-height: catalog-name-height + catalog-count-height + 2 * spacing-xs;
+    // Width of a catalogue tile for the window width `screen`; the screen's side padding is deducted.
+    public pure function catalog-tile-width(screen: length) -> length {
+        return min(catalog-tile-max-width, (screen - 2 * spacing-m - (catalog-columns - 1) * spacing-s) / catalog-columns);
+    }
     // Round symbol at the top of the permission explainer.
     out property <length> explainer-symbol: 72px;
     // Visible circle of a thumbnail's remove control (its touch area is touch-target).

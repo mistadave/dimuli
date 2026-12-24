@@ -256,13 +256,13 @@ altitude=… mountains=… dropped_few=… dropped_long=… dropped_routine=…`
   Hinweis „Nur ausgewählte Fotos“ mit dem Knopf „Auswahl ändern“.
 - Antippen öffnet die große Vorschau (blätterbar); „Als Collage bearbeiten“ öffnet den Editor. Ist schon eine Collage da,
   kommt erst hier die bestehende Rückfrage „Neue Collage“.
-- Solange gescannt wird, zeigen Start, Katalog und Kriterienliste die Zeile „Fotos werden analysiert … n von m“ mit
+- Solange gescannt wird, zeigen Start, Katalog und Kriterien-Raster die Zeile „Fotos werden analysiert … n von m“ mit
   Fortschrittsbalken; gezeigte Startkarten behalten ihren Platz.
 
 **Kriterienkatalog** (neuer Bildschirm, Zurück führt zum Start):
 
-- Eine Liste aller Kriterien mit Symbol, Name und der Zahl der Vorschläge. Kriterien ohne Vorschläge stehen
-  ausgegraut unten, mit dem Grund („Keine Ortsdaten“, „Keine Favoriten“, „Keine Motivdaten“).
+- Ein Kachelraster aller Kriterien mit Vorschaubild, Name und der Zahl der Vorschläge. Kriterien ohne Vorschläge stehen
+  ausgegraut am Schluss, mit dem Grund („Keine Ortsdaten“, „Keine Favoriten“, „Keine Motivdaten“).
 - Wer ein Kriterium wählt, sieht dessen Vorschläge als Raster aus Mini-Vorschauen, neueste zuerst. Antippen öffnet die große Vorschau.
 
 **Erklärbildschirm `PermissionExplainer`** (neue Komponente, `Screen::Explain(Permission)`): vor dem Fotozugriff und
@@ -330,7 +330,7 @@ in [`PLAN.md`](PLAN.md) (Meilenstein 15).
 - Gespeicherte Ergebnisse: vor der Zustimmung keine Datei; Neustart ohne erneute Analyse; Schalter und Entzug löschen die
   Dateien; nach einem Scan mit Teilzugriff fehlen abgewählte Fotos (Tests mit echten Dateien).
 - Große Vorschau: Blättern, „Als Collage bearbeiten“ und Zurück führt in die Vorschau bzw. zur Liste.
-- Fortschrittszeile: während des Scans auf Start, Katalog und Kriterienliste, danach weg.
+- Fortschrittszeile: während des Scans auf Start, Katalog und Kriterien-Raster, danach weg.
 
 ## Risiken
 

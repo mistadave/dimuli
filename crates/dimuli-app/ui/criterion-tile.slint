@@ -1,0 +1,97 @@
+import { Theme } from "theme.slint";
+import { Texts } from "texts.slint";
+import { Backend } from "backend.slint";
+import { CriterionView } from "types.slint";
+import { AppButton } from "app-button.slint";
+import { CardFrame } from "card-frame.slint";
+
+// One criterion of the catalogue: square preview, name and number of suggestions. Without suggestions the
+// tile is greyed and not tappable, and the square holds the reason and, for locations, the "Erlauben"
+// button. The caller sets the width (`Theme.catalog-tile-width`); the height follows.
+export component CriterionTile inherits CardFrame {
+    in property <CriterionView> item;
+    callback tapped(int);
+    // Taken at the press: a running scan reorders the rows, and the tap must open what was touched.
+    private property <int> pressed-criterion: 0;
+
+    height: self.width + Theme.catalog-text-height;
+    pressed: area.pressed;
+
+    // First, so the location button stays on top and keeps its tap.
+    area := TouchArea {
+        enabled: root.item.enabled;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.pressed-criterion = root.item.criterion;
+            }
+            if (event.kind == PointerEventKind.cancel) {
+                root.pressed-criterion = 0;
+            }
+        }
+        clicked => {
+            root.tapped(root.pressed-criterion);
+            root.pressed-criterion = 0;
+        }
+    }
+
+    VerticalLayout {
+        padding: Theme.suggestion-card-padding;
+        spacing: Theme.spacing-xs;
+
+        Rectangle {
+            height: root.width - 2 * Theme.suggestion-card-padding;
+            border-radius: Theme.radius-s;
+            // Darker without suggestions, so the button stands out.
+            background: root.item.enabled ? Theme.surface-raised : Theme.background;
+            clip: true;
+
+            if root.item.enabled && root.item.has-symbol: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.item.symbol;
+                image-fit: cover;
+            }
+            if !root.item.enabled: VerticalLayout {
+                padding: Theme.spacing-s;
+                spacing: Theme.spacing-s;
+                alignment: center;
+
+                Text {
+                    text: root.item.reason;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    font-size: Theme.font-s;
+                    color: Theme.on-surface-muted;
+                }
+                if root.item.location-button: AppButton {
+                    compact: true;
+                    text: Texts.gallery-allow;
+                    clicked => {
+                        Backend.allow-location();
+                    }
+                }
+            }
+        }
+        Text {
+            height: Theme.catalog-name-height;
+            text: root.item.name;
+            wrap: word-wrap;
+            overflow: elide;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: root.width < Theme.catalog-narrow-tile ? Theme.font-s : Theme.font-m;
+            font-weight: 700;
+            color: root.item.enabled ? Theme.on-surface : Theme.disabled;
+        }
+        // Empty without suggestions; keeps all tiles equally high.
+        Text {
+            height: Theme.catalog-count-height;
+            text: root.item.count;
+            overflow: elide;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: Theme.font-s;
+            color: Theme.on-surface-muted;
+        }
+    }
+}

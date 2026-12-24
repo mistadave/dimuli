@@ -1,10 +1,11 @@
 import { Theme } from "theme.slint";
 import { SuggestionView } from "types.slint";
+import { CardFrame } from "card-frame.slint";
 
 // One gallery suggestion: square mini preview, title and photo count, texts centred. While `loading` the
 // preview and the texts are plain placeholders of the same size. The caller sets the width
 // (`Theme.suggestion-card-width`); the height follows.
-export component SuggestionCard inherits Rectangle {
+export component SuggestionCard inherits CardFrame {
     in property <SuggestionView> item;
     // A placeholder while the gallery is analysed: no texts, no tap.
     in property <bool> loading: false;
@@ -13,11 +14,7 @@ export component SuggestionCard inherits Rectangle {
 
     // Fixed height, so a card looks the same with one or many suggestions and as placeholder.
     height: self.width + Theme.suggestion-text-height;
-    border-radius: Theme.radius-m;
-    border-width: Theme.border-thin;
-    border-color: area.pressed ? Theme.primary : Theme.divider;
-    background: area.pressed ? Theme.surface-raised : Theme.surface;
-    clip: true;
+    pressed: area.pressed;
 
     VerticalLayout {
         padding: Theme.suggestion-card-padding;

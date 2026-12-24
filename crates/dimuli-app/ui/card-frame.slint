@@ -1,0 +1,12 @@
+import { Theme } from "theme.slint";
+
+// The look shared by the tappable cards: border and surface, both highlighted while `pressed`.
+export component CardFrame inherits Rectangle {
+    in property <bool> pressed: false;
+
+    border-radius: Theme.radius-m;
+    border-width: Theme.border-thin;
+    border-color: root.pressed ? Theme.primary : Theme.divider;
+    background: root.pressed ? Theme.surface-raised : Theme.surface;
+    clip: true;
+}

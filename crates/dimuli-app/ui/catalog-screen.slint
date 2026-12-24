@@ -1,13 +1,23 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Texts } from "texts.slint";
 import { Backend } from "backend.slint";
 import { AppButton } from "app-button.slint";
 import { BackBar } from "back-bar.slint";
 import { ScanStatus } from "scan-status.slint";
+import { CriterionTile } from "criterion-tile.slint";
+import { ScrollView } from "std-widgets.slint";
 
-// All criteria: those with suggestions first, the empty ones greyed with the reason.
+// All criteria as a grid of tiles: those with suggestions first, the empty ones greyed with the reason.
 export component CatalogScreen inherits Rectangle {
+    property <length> gap: Theme.spacing-s;
+    // As many tiles per row as fit; the last row is left aligned.
+    property <length> tile-width: Theme.catalog-tile-width(self.width);
+    property <int> columns: max(Theme.catalog-columns, floor((self.width - 2 * Theme.spacing-m + gap) / (tile-width + gap)));
+    // Width of the tile block; the side margins around it are equal.
+    property <length> block-width: columns * tile-width + (columns - 1) * gap;
+    property <length> side: max(Theme.spacing-m, (self.width - block-width) / 2);
+    property <int> rows: ceil(Backend.catalog.length / columns);
+
     VerticalLayout {
         BackBar {
             title: Texts.catalog-title;
@@ -22,8 +32,13 @@ export component CatalogScreen inherits Rectangle {
 
         ScrollView {
             VerticalLayout {
-                padding: Theme.spacing-m;
-                spacing: Theme.spacing-s;
+                // Rows keep the tile height instead of sharing the spare height.
+                alignment: start;
+                padding-top: Theme.spacing-m;
+                padding-bottom: Theme.spacing-m;
+                padding-left: root.side;
+                padding-right: root.side;
+                spacing: root.gap;
 
                 if !Backend.catalog-access: AppButton {
                     primary: true;
@@ -32,59 +47,16 @@ export component CatalogScreen inherits Rectangle {
                         Backend.gallery-allow();
                     }
                 }
-                for item in Backend.catalog: Rectangle {
-                    background: Theme.surface;
-                    border-radius: Theme.radius-s;
-                    min-height: Theme.touch-target + 2 * Theme.spacing-s;
-
-                    // First, so the row's own button stays on top and keeps its tap.
-                    TouchArea {
-                        enabled: item.enabled;
-                        clicked => {
-                            Backend.open-criterion(item.criterion);
-                        }
-                    }
-                    HorizontalLayout {
-                        padding: Theme.spacing-s;
-                        spacing: Theme.spacing-m;
-
-                        // Symbol: the first suggestion's preview, or a neutral circle.
-                        Rectangle {
-                            width: Theme.touch-target;
-                            height: Theme.touch-target;
-                            border-radius: self.width / 2;
-                            clip: true;
-                            background: Theme.surface-raised;
-                            if item.has-symbol && item.enabled: Image {
-                                width: parent.width;
-                                height: parent.height;
-                                source: item.symbol;
-                                image-fit: cover;
-                            }
-                        }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            Text {
-                                text: item.name;
-                                wrap: word-wrap;
-                                font-size: Theme.font-m;
-                                font-weight: 700;
-                                color: item.enabled ? Theme.on-surface : Theme.disabled;
-                            }
-                            Text {
-                                text: item.enabled ? item.count : item.reason;
-                                wrap: word-wrap;
-                                font-size: Theme.font-s;
-                                color: Theme.on-surface-muted;
-                            }
-                        }
-                        if item.location-button: AppButton {
-                            compact: true;
-                            y: (parent.height - self.height) / 2;
-                            text: Texts.gallery-allow;
-                            clicked => {
-                                Backend.allow-location();
+                for row in root.rows: HorizontalLayout {
+                    alignment: start;
+                    spacing: root.gap;
+                    for column in root.columns: HorizontalLayout {
+                        // Cells past the last criterion stay empty.
+                        if row * root.columns + column < Backend.catalog.length: CriterionTile {
+                            width: root.tile-width;
+                            item: Backend.catalog[row * root.columns + column];
+                            tapped(criterion) => {
+                                Backend.open-criterion(criterion);
                             }
                         }
                     }

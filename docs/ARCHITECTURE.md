@@ -291,7 +291,8 @@ bewusst hingenommen, D-07): dort funktionieren Pinch-Zoom und das Ablegen beim T
      Analyse, bei Teilzugriff „Auswahl ändern“, ohne Erlaubnis die Einwilligungskarte. Alle Karten sind gleich groß (`Theme.suggestion-card-width`).
      Während eines Scans bleiben gezeigte Karten stehen (siehe `fill_start`).
    - **Erklärbildschirm (`Screen::Explain`):** für Fotozugriff (normal, mit Begründung, dauerhaft abgelehnt) und für Ortsdaten; Zurück = „Nicht jetzt“.
-   - **Katalog (`Screen::Catalog`)** mit allen Kriterien, leere ausgegraut mit Grund, und **Kriterien-Raster (`Screen::CatalogCriterion`)**, neueste zuerst.
+   - **Katalog (`Screen::Catalog`)** mit allen Kriterien als Kachelraster (`criterion-tile.slint`: quadratische Vorschau, Name, Anzahl; 2 Spalten auf dem Telefon
+     im Hochformat, `Theme.catalog-tile-width`), leere am Schluss, ausgegraut mit Grund und ggf. „Erlauben“ in der Kachel, und **Kriterien-Raster (`Screen::CatalogCriterion`)**, neueste zuerst.
    - **Große Vorschau (`Screen::Preview`, D-30):** Antippen einer Karte (Start oder Kriterien-Raster) zeigt den Vorschlag so groß wie möglich, mit Titel, Anzahl,
      „2 von 7“ und „Als Collage bearbeiten“; im Querformat stehen die Angaben daneben. Blättern per seitlichem Wischen (das Bild folgt dem Finger, die Nachbarn daneben,
      an den Enden gedämpft; ob weit (35 % der Breite) oder schnell genug, entscheidet Rust beim Loslassen, das Gleiten ist reine Darstellung), Pfeilknöpfen oder
@@ -398,10 +399,10 @@ Bildgröße + erzeugt Vorschaubild → Controller erstellt `Collage` mit erster 
    - Die Summenzeile `scan: stage2` nennt u. a. `analysed`, `known`, `unknown`, `nature_known`, `large_runs` (Läufe des grossen
      Modells) und `front`.
    - **Fortschritt:** Während Stufe 2 meldet die Plattform `GalleryProgress` (Android etwa jede Sekunde; `total` ist das
-     Analysefenster). Solange gescannt wird, zeigen Startbildschirm, Katalog und die Liste eines Kriteriums (`scan-status.slint`)
+     Analysefenster). Solange gescannt wird, zeigen Startbildschirm, Katalog und das Raster eines Kriteriums (`scan-status.slint`)
      eine Zeile „Fotos werden analysiert … n von m“ (ohne Zahlen, solange `total` fehlt) mit Fortschrittsbalken; ihre Höhe bleibt
      reserviert, damit nichts springt. Eine leere Kriterienliste zeigt solange „Wird analysiert …“. Kartentitel haben bis zu drei
-     Zeilen; Selfie-Zeiträume nutzen kurze Monatsnamen, und in der Liste eines Kriteriums entfällt dessen wiederholter Name
+     Zeilen; Selfie-Zeiträume nutzen kurze Monatsnamen, und im Raster eines Kriteriums entfällt dessen wiederholter Name
      (`criterion_card_title`).
    - **Ende:** Nach einem vollständigen Scan fallen Fotos, die nicht mehr gemeldet wurden, samt Ergebnissen und Orten heraus, auch
      bei Teilzugriff, und die Dateien werden neu geschrieben. Ein abgebrochener Scan entfernt nichts. Entzug der Erlaubnis oder
