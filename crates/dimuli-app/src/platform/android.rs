@@ -19,10 +19,9 @@ use slint::android::AndroidApp;
 
 use super::large_event::{large_image_event, large_size_is_valid};
 use super::native_events::{
-    MAX_BATCH_ROWS, MAX_BATCH_STRINGS, STRIDE, access_facts, analyse_input_is_valid,
-    analysis_words, color_words, front_camera_code, gallery_batch_event, gallery_progress_event,
-    images_picked_event, pick_failed_event, read_limited, recognise_words, saved_event,
-    shared_event,
+    access_facts, analyse_input_is_valid, analysis_words, batch_shape_is_valid, color_words,
+    front_camera_code, gallery_batch_event, gallery_progress_event, images_picked_event,
+    pick_failed_event, read_limited, recognise_words, saved_event, shared_event,
 };
 use super::{
     AccessFacts, KnownPhoto, MAX_THUMBNAIL_REQUEST, Platform, PlatformEvent, ScanWindow, post_event,
@@ -361,7 +360,6 @@ impl Platform for AndroidPlatform {
     ) {
         let (ids, stamps): (Vec<_>, Vec<_>) = known
             .iter()
-            .take(10_000)
             .filter_map(|photo| i64::try_from(photo.id).ok().map(|id| (id, photo.stamp)))
             .unzip();
         let max = i32::try_from(window.max_photos).unwrap_or(i32::MAX);
@@ -806,11 +804,10 @@ fn native_gallery_batch<'local>(
 ) -> jni::errors::Result<()> {
     let values = data.len(env)?;
     let count = strings.len(env)?;
-    if values > MAX_BATCH_ROWS * STRIDE
-        || !values.is_multiple_of(STRIDE)
-        || count > MAX_BATCH_STRINGS
-    {
-        log::warn!("discarding malformed gallery batch: {values} values, {count} strings");
+    if !batch_shape_is_valid(kind, values, count) {
+        log::warn!(
+            "discarding malformed gallery batch: kind {kind}, {values} values, {count} strings"
+        );
         return Ok(());
     }
     let mut words = vec![0; values];

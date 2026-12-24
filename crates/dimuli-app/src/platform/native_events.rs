@@ -125,8 +125,8 @@ const MILLIONTHS: i64 = 1_000_000;
 /// Marks an unknown count, area or scene score.
 const UNKNOWN: i64 = -1;
 /// Limits input copied from the Java arrays.
-pub(super) const MAX_BATCH_ROWS: usize = 1000;
-pub(super) const MAX_BATCH_STRINGS: usize = 512;
+const MAX_BATCH_ROWS: usize = 1000;
+const MAX_BATCH_STRINGS: usize = 512;
 const KIND_BASE: i32 = 0;
 const KIND_EXTRA: i32 = 1;
 const KIND_LOCATIONS: i32 = 2;
@@ -140,6 +140,27 @@ const UNREADABLE: i64 = 32;
 const COLORS_DEFERRED: i64 = 64;
 const MIN_EDGE: u32 = 200;
 
+/// The kind of a batch and the longs per row it has; `None` for an unknown kind.
+fn batch_layout(kind: i32) -> Option<(BatchKind, usize)> {
+    match kind {
+        KIND_BASE => Some((BatchKind::Base, STRIDE)),
+        KIND_EXTRA => Some((BatchKind::Extra, STRIDE)),
+        KIND_LOCATIONS => Some((BatchKind::Locations, STRIDE)),
+        KIND_BACKLOG => Some((BatchKind::Backlog, BACKLOG_STRIDE)),
+        _ => None,
+    }
+}
+
+/// Whether a batch of `kind` may hold `values` longs and `strings` dictionary entries. Needs only the
+/// lengths, so it can be checked before anything is copied across JNI.
+pub(super) fn batch_shape_is_valid(kind: i32, values: usize, strings: usize) -> bool {
+    batch_layout(kind).is_some_and(|(_, stride)| {
+        values.is_multiple_of(stride)
+            && values / stride <= MAX_BATCH_ROWS
+            && strings <= MAX_BATCH_STRINGS
+    })
+}
+
 /// Decodes the fixed-width batches described in GalleryScanner.kt's KDoc.
 /// Malformed batch shapes are rejected. Malformed rows are skipped independently.
 pub(super) fn gallery_batch_event(
@@ -148,24 +169,10 @@ pub(super) fn gallery_batch_event(
     strings: &[String],
     dir: &str,
 ) -> Option<PlatformEvent> {
-    let kind = match kind {
-        KIND_BASE => BatchKind::Base,
-        KIND_EXTRA => BatchKind::Extra,
-        KIND_LOCATIONS => BatchKind::Locations,
-        KIND_BACKLOG => BatchKind::Backlog,
-        _ => return None,
-    };
-    let stride = if kind == BatchKind::Backlog {
-        BACKLOG_STRIDE
-    } else {
-        STRIDE
-    };
-    if !data.len().is_multiple_of(stride)
-        || data.len() / stride > MAX_BATCH_ROWS
-        || strings.len() > MAX_BATCH_STRINGS
-    {
+    if !batch_shape_is_valid(kind, data.len(), strings.len()) {
         return None;
     }
+    let (kind, stride) = batch_layout(kind)?;
     let dictionary: Vec<Arc<str>> = strings
         .iter()
         .map(|value| Arc::from(value.as_str()))
@@ -330,10 +337,12 @@ fn color_stats_of(words: &[i64]) -> Option<ColorStats> {
 }
 
 /// The numbers `native_colors` returns for an RGBA preview, in millionths; all -1 if the buffer does
-/// not match the size. Measured like the colours of a stored thumbnail.
+/// not match the size or there are no pixels. Measured like the colours of a stored thumbnail.
 pub(super) fn color_words(rgba: &[u8], width: u32, height: u32) -> [i64; COLOR_WORDS] {
     let mut words = [UNKNOWN; COLOR_WORDS];
-    if u64::from(width) * u64::from(height) * 4 != rgba.len() as u64 {
+    // An empty image would measure as zeros, which reads as a picture without any colour.
+    let bytes = (u64::from(width) * u64::from(height)).checked_mul(4);
+    if rgba.is_empty() || bytes != Some(rgba.len() as u64) {
         return words;
     }
     let rgb: Vec<u8> = rgba
@@ -491,7 +500,19 @@ mod tests {
         assert!((stats.mean_saturation - 1.0).abs() < 1e-5);
         assert!((stats.hue_share[0] - 1.0).abs() < 1e-5);
         assert!(gallery_batch_event(KIND_BACKLOG, &rows[..STRIDE], &[], "").is_none());
-        assert_eq!(color_words(&[0; 3], 1, 1), [-1; COLOR_WORDS]);
+    }
+
+    #[test]
+    fn colors_of_an_invalid_preview_are_unknown() {
+        for (rgba, width, height) in [
+            (&[][..], 0, 0),
+            (&[][..], 0, 1),
+            (&[][..], 1, 0),
+            (&[0; 3][..], 1, 1),
+            (&[0; 4][..], u32::MAX, u32::MAX),
+        ] {
+            assert_eq!(color_words(rgba, width, height), [-1; COLOR_WORDS]);
+        }
     }
 
     #[test]
@@ -598,6 +619,42 @@ mod tests {
                     .map(|p| (p.taken_utc_ms, p.date_exact, p.utc_offset_min)),
                 date.map(|value| (Some(value), exact, None))
             );
+        }
+    }
+
+    #[test]
+    fn a_full_backlog_batch_is_accepted() {
+        let mut rows = vec![-1; 64 * BACKLOG_STRIDE];
+        for (id, row) in (1..).zip(rows.as_chunks_mut::<BACKLOG_STRIDE>().0) {
+            row[field::ID] = id;
+        }
+        assert_eq!(rows.len(), 2560);
+        assert!(batch_shape_is_valid(KIND_BACKLOG, rows.len(), 0));
+        assert_eq!(records(KIND_BACKLOG, &rows, &[], "").len(), 64);
+    }
+
+    #[test]
+    fn batch_shape_is_checked_against_the_stride_of_its_kind() {
+        for (kind, stride) in [
+            (KIND_BASE, STRIDE),
+            (KIND_EXTRA, STRIDE),
+            (KIND_LOCATIONS, STRIDE),
+            (KIND_BACKLOG, BACKLOG_STRIDE),
+        ] {
+            let most = MAX_BATCH_ROWS * stride;
+            for values in [0, stride, most] {
+                assert!(batch_shape_is_valid(kind, values, MAX_BATCH_STRINGS));
+            }
+            for values in [1, stride - 1, stride + 1, most + stride, usize::MAX] {
+                assert!(!batch_shape_is_valid(kind, values, 0), "{kind}: {values}");
+            }
+            assert!(!batch_shape_is_valid(kind, stride, MAX_BATCH_STRINGS + 1));
+        }
+        // One row of one layout is no batch of the other.
+        assert!(!batch_shape_is_valid(KIND_BACKLOG, STRIDE, 0));
+        assert!(!batch_shape_is_valid(KIND_EXTRA, BACKLOG_STRIDE, 0));
+        for kind in [-1, 4, i32::MAX] {
+            assert!(!batch_shape_is_valid(kind, 0, 0));
         }
     }
 
