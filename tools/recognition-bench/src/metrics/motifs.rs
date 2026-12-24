@@ -646,6 +646,7 @@ pub(crate) fn motif_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_models::TestModels;
 
     const APP: MotifPolicy = MotifPolicy::APP;
     const PORTRAIT: Option<FaceInfo> = Some(FaceInfo {
@@ -797,7 +798,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("dimuli-private-{}", std::process::id()));
         let root = base.join("set");
         std::fs::create_dir_all(root.join("SECRETFOLDER")).unwrap();
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("models");
+        let models = TestModels::new();
         let picture = |name: &str, blue| {
             image::RgbImage::from_pixel(32, 24, image::Rgb([20, 90, blue]))
                 .save(root.join(name))
@@ -813,7 +814,7 @@ mod tests {
         write(
             "SECRETFOLDER/SECRETONE.png\tSECRETGROUP\tselection\twater\nSECRETTWO.png\tg2\tholdout\t\nSECRETBROKEN.png\tg3\tholdout\t\n",
         );
-        let run = |output: &Path| motif_report(&models, &root, &labels, output, false);
+        let run = |output: &Path| motif_report(models.path(), &root, &labels, output, false);
         let out = base.join("out");
         run(&out).unwrap();
         let report = std::fs::read_to_string(out.join(MOTIF_REPORT)).unwrap();

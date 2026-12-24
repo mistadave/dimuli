@@ -6,6 +6,8 @@ mod metrics;
 #[path = "../../../crates/dimuli-app/src/recognition/mod.rs"]
 mod recognition;
 mod scenes;
+#[cfg(test)]
+mod test_models;
 mod timing;
 
 use std::{env, path::Path};

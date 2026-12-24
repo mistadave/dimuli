@@ -278,6 +278,7 @@ pub(crate) fn sizes(models: &Path) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_models::TestModels;
 
     #[test]
     fn first_and_last_windows_measure_worker_times() {
@@ -293,10 +294,10 @@ mod tests {
 
     #[test]
     fn motif_timing_reports_nine_scores() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("models");
+        let models = TestModels::new();
         let image = test_image(0);
         let load = |policy, share| {
-            Arc::new(Pipeline::load(&models, 320, Load::Motifs(policy, share)).unwrap())
+            Arc::new(Pipeline::load(models.path(), 320, Load::Motifs(policy, share)).unwrap())
         };
         let mut reference = None;
         for (policy, share, expected_large) in [
