@@ -1,7 +1,8 @@
 # Plan: Auto-Collage (Vorschläge aus der Galerie)
 
-Stand: 22.12.2026. Umgesetzt in Phase 10.1 und vom Besitzer abgenommen (Meilenstein 14 in [`PLAN.md`](PLAN.md)). Phase 10.2
-(Meilenstein 15) hat die Bilderkennung, die gespeicherten Ergebnisse und die große Vorschau ergänzt; ihre Abnahme steht aus.
+Stand: 24.12.2026. Umgesetzt in Phase 10.1 und vom Besitzer abgenommen (Meilenstein 14 in [`PLAN.md`](PLAN.md)). Phase 10.2
+(Meilenstein 15) hat die Bilderkennung, die gespeicherten Ergebnisse und die große Vorschau ergänzt, Phase 10.3
+(Meilenstein 16) die Motive am Bildinhalt; beide sind abgenommen.
 Reihenfolge: nach Meilenstein 13, **vor** dem Play Store (Meilenstein 10). Das Signieren für den Store ist der
 allerletzte Schritt.
 
@@ -140,8 +141,8 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
    `ORIENTATION`, `IS_FAVORITE`, `BUCKET_DISPLAY_NAME` und `RELATIVE_PATH`. Ausgeschlossen werden `Pictures/dimuli`
    (eigene Exporte), Screenshots (`RELATIVE_PATH` bzw. Bucket „Screenshots“) und Bilder unter 200 px Kante.
    Diese Abfrage erfasst die ganze Galerie (für K4 „An diesem Tag“) und ist billig.
-2. **Analysefenster** für die teuren Schritte: die letzten 24 Monate, höchstens 3000 Bilder, neueste zuerst. Fotos mit
-   gespeicherten, unveränderten Ergebnissen werden übersprungen.
+2. **Analysefenster** für die teuren Schritte: zuerst die letzten 24 Monate, höchstens 3000 Bilder, neueste zuerst; alle
+   übrigen Fotos folgen im Hintergrund (D-25). Fotos mit gespeicherten, unveränderten Ergebnissen werden übersprungen.
 3. EXIF über die eingebaute Klasse `android.media.ExifInterface` (keine neue Abhängigkeit): `OffsetTimeOriginal`. Den
    Objektivnamen `LensModel` kennt die Klasse nicht (sie liefert immer null); ihn liest `collage_core::exif` aus den
    ersten 128 KB der Datei. Ohne Objektivnamen ist die Kamera unbekannt. GPS-Breite/-Länge und `GPSAltitude` nur mit Ortsdaten-Zustimmung (siehe oben), dann über
@@ -150,8 +151,8 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
    Analyse aller übrigen Fotos (D-25).
 4. Vorschaubild mit `ContentResolver.loadThumbnail(uri, 512×512)` einmal dekodiert, daraus das 256er-Vorschaubild → `cacheDir/suggest/t-<id>.jpg`. Das Verzeichnis
    wird beim Start geleert, so wie `picked/`.
-5. Gesichter und Naturwert erkennt Rust auf dem 512er-Bild (`native_analyse`, Modelle aus den APK-Assets): YuNet liefert
-   Gesichtszahl und Fläche des größten Gesichts, die Szenenmodelle den Naturwert (keine Personenerkennung).
+5. Gesichter, Naturwert und acht Motivwerte erkennt Rust auf dem 512er-Bild (`native_analyse`, Modelle aus den APK-Assets): YuNet liefert
+   Gesichtszahl und Fläche des größten Gesichts, die Szenenmodelle Natur- und Motivwerte (keine Personenerkennung).
 6. Ergebnisse gehen **in Paketen** (höchstens 200 Bilder, mindestens etwa jede Sekunde) per JNI an Rust: zuerst alle
    MediaStore-Daten, dann EXIF und Erkennung. So erscheinen zeitbasierte Vorschläge sofort und die übrigen laufend danach.
 
@@ -179,8 +180,8 @@ Alles ist rein und auf dem Host testbar; Schwellen stehen in `SuggestParams::def
 | K7 | **Wochenende** | Sa+So eines Wochenendes (Fr ab 17 Uhr zählt dazu), Bilder an ≥ 2 Tagen, ≥ 6 Bilder | Zeit | „Wochenende 5.–6. Dezember“ |
 | K8 | **Monat / Jahreszeit / Jahresrückblick** | Letzter abgeschlossener Monat (≥ 10 Bilder); letzte meteorologische Jahreszeit (Südhalbkugel bei negativer Breite gespiegelt); Jahresrückblick nur vom 1.12. bis 31.1.; Auswahl gleichmäßig über den Zeitraum verteilt | Zeit | „November 2026“, „Sommer 2026“, „Jahresrückblick 2026“ |
 | K9 | **Feiertage** | Feiertage aus O4 im Datumsfenster (Silvester 31.12. ab 18 Uhr bis 1.1. 6 Uhr), ≥ 4 Bilder | Zeit | „Weihnachten 2025“ |
-| K10 | **In den Bergen** | Motivwert „Berg“ ab 0,90 (vorläufig, noch nicht kalibriert) und bekannte Gesichtsdaten mit 0 Gesichtern oder grösstem Gesicht von höchstens 2 % des Bildes. GPS, Höhe und Zuhause spielen für den Treffer keine Rolle (Phase 10.3, D-01 bis D-04; löst die Höhenregel aus D-32 ab). Gruppiert zuerst je Reise (K5), dann je Ereignis (Zeitblock wie K2), der Rest je Kalendermonat; jede Gruppe ≥ 3 Bilder, kein Bild zweimal innerhalb von K10 | Motiv- und Gesichtsdaten (Höhe nur für den Titel) | „In den Bergen · 2350 m“ (höchste Höhe der Gruppe ab 1000 m), sonst „In den Bergen · 3.–5. Juli 2026“ bzw. „In den Bergen · Juli 2026“ |
-| K11 | **Abendstimmung** | Motivwert „Sonnenuntergang“ ab 0,90 (vorläufig) **oder** Sonnenhöhe zwischen −4° und +6° (goldene/blaue Stunde, braucht GPS); jedes Bild einmal, keine Gesichtsregel. Gruppiert wie die Motive: je Reise, dann je Ereignis, der Rest je Kalendermonat, ≥ 3 Bilder (Phase 10.3, D-08 bis D-12) | Motivdaten oder GPS + Zeit | „Abendstimmung · 3.–5. Juli 2026“ bzw. „Abendstimmung · Juli 2026“ |
+| K10 | **In den Bergen** | Motivwert „Berg“ ab 0,90 (nach Sichtprüfung des Besitzers) und bekannte Gesichtsdaten mit 0 Gesichtern oder grösstem Gesicht von höchstens 2 % des Bildes. GPS, Höhe und Zuhause spielen für den Treffer keine Rolle (Phase 10.3, D-01 bis D-04; löst die Höhenregel aus D-32 ab). Gruppiert zuerst je Reise (K5), dann je Ereignis (Zeitblock wie K2), der Rest je Kalendermonat; jede Gruppe ≥ 3 Bilder, kein Bild zweimal innerhalb von K10 | Motiv- und Gesichtsdaten (Höhe nur für den Titel) | „In den Bergen · 2350 m“ (höchste Höhe der Gruppe ab 1000 m), sonst „In den Bergen · 3.–5. Juli 2026“ bzw. „In den Bergen · Juli 2026“ |
+| K11 | **Abendstimmung** | Motivwert „Sonnenuntergang“ ab 0,90 (nach Sichtprüfung des Besitzers) **oder** Sonnenhöhe zwischen −4° und +6° (goldene/blaue Stunde, braucht GPS); jedes Bild einmal, keine Gesichtsregel. Gruppiert wie die Motive: je Reise, dann je Ereignis, der Rest je Kalendermonat, ≥ 3 Bilder (Phase 10.3, D-08 bis D-12) | Motivdaten oder GPS + Zeit | „Abendstimmung · 3.–5. Juli 2026“ bzw. „Abendstimmung · Juli 2026“ |
 | K12 | **Favoriten** | `IS_FAVORITE`, die neuesten zuerst, ≥ 4 Bilder | MediaStore | „Deine Favoriten“ |
 | K13 | **Album/Ordner** | Je Bucket außer Kamera/DCIM und Screenshots, die neuesten Bilder, ≥ 4 Bilder | MediaStore | „WhatsApp Images“ (Bucket-Name) |
 | K14 | **Selfies** | Frontkamera laut `LensModel` (selbst gelesen, siehe EXIF oben) **oder**, nur wenn die Kamera unbekannt ist, genau 1 Gesicht mit > 12 % der Bildfläche (eine bekannte andere Kamera ist nie ein Selfie); ≥ 4 Selfies insgesamt. Die Selfies werden nach Zeit sortiert, vom ältesten Bild an in aufeinanderfolgende, überschneidungsfreie Gruppen zu 3–9 Bildern geteilt (Grösse stabil variiert wie bei der Auswahl); ein Rest unter 3 wird durch eine kleinere vorletzte Gruppe aufgefangen. Jede Gruppe wird ganz gezeigt (keine Kürzung, keine Ausrichtungsvorgabe); mehrere Vorschläge je Kriterium, auf dem Start nur einer; Doppelte nur innerhalb von K14 (siehe unten) | EXIF / Gesichter | „Selfies · Juli 2026“, „Selfies · Mai – Juli 2026“, „Selfies · Apr. 2025 – Dez. 2026“ (in der Kriterienliste ohne „Selfies · “) |
@@ -188,14 +189,16 @@ Alles ist rein und auf dem Host testbar; Schwellen stehen in `SuggestParams::def
 | K16 | **Gleiche Ausrichtung** | (a) Regel bei der Auswahl: Innerhalb jeder Gruppe wird eine einheitliche Ausrichtung bevorzugt. (b) Eigener Vorschlag: Hat eine K1/K2-Gruppe mit ≥ 8 Bildern ≥ 4 Hoch- bzw. Querformate, gibt es eine Variante nur damit (Seitenverhältnis-Toleranz ±10 % für quadratisch) | Größe | „Hochformat · 12. Juli“ |
 | K17 | **Gruppenfotos** | Mindestens 3 erkannte Gesichter, je mindestens 4 Bilder pro Monat. Gruppen-Selfies zählen auch für K14. Doppelte nur innerhalb von K17 | Gesichter | „Gruppenfotos · Juli 2026“ |
 | K18 | **Landschaften** | Naturwert ab 0,60, bekannte Gesichtsdaten mit 0 Gesichtern oder größter Gesichtsfläche von höchstens 2 % des Bildes. Auch Hochformat und kleine Personen. Je mindestens 4 Bilder pro Monat. Vom Besitzer am 22.12.2026 übernommen, ohne Messung mit sortiertem Fotoordner. Doppelte nur innerhalb von K18 | Motiv- und Gesichtsdaten | „Landschaften · Juli 2026“ |
-| K19 | **Am Strand** | Motivwert „Strand“ ab 0,90 (vorläufig, noch nicht kalibriert), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „Am Strand · 3.–5. Juli 2026“ bzw. „Am Strand · Juli 2026“ |
-| K20 | **In der Stadt** | Motivwert „Stadt/Architektur“ ab 0,90 (vorläufig, noch nicht kalibriert), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „In der Stadt · 3.–5. Juli 2026“ bzw. „In der Stadt · Juli 2026“ |
-| K21 | **Seen & Flüsse** | Motivwert „Gewässer“ ab 0,90 (vorläufig, noch nicht kalibriert), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „Seen & Flüsse · 3.–5. Juli 2026“ bzw. „Seen & Flüsse · Juli 2026“ |
-| K22 | **Wald & Natur** | Motivwert „Wald“ ab 0,90 (vorläufig, noch nicht kalibriert), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „Wald & Natur · 3.–5. Juli 2026“ bzw. „Wald & Natur · Juli 2026“ |
-| K23 | **Tiere** | Motivwert „Tiere“ ab 0,90 (vorläufig, noch nicht kalibriert), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „Tiere · 3.–5. Juli 2026“ bzw. „Tiere · Juli 2026“ |
-| K24 | **Essen & Getränke** | Motivwert „Essen“ ab 0,90 (vorläufig, noch nicht kalibriert), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „Essen & Getränke · 3.–5. Juli 2026“ bzw. „Essen & Getränke · Juli 2026“ |
+| K19 | **Am Strand** | Motivwert „Strand“ ab 0,90 (nach Sichtprüfung des Besitzers), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „Am Strand · 3.–5. Juli 2026“ bzw. „Am Strand · Juli 2026“ |
+| K20 | **In der Stadt** | Motivwert „Stadt/Architektur“ ab 0,90 (nach Sichtprüfung des Besitzers), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „In der Stadt · 3.–5. Juli 2026“ bzw. „In der Stadt · Juli 2026“ |
+| K21 | **Seen & Flüsse** | Motivwert „Gewässer“ ab 0,90 (nach Sichtprüfung des Besitzers), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „Seen & Flüsse · 3.–5. Juli 2026“ bzw. „Seen & Flüsse · Juli 2026“ |
+| K22 | **Wald & Natur** | Motivwert „Wald“ ab 0,90 (nach Sichtprüfung des Besitzers), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „Wald & Natur · 3.–5. Juli 2026“ bzw. „Wald & Natur · Juli 2026“ |
+| K23 | **Tiere** | Motivwert „Tiere“ ab 0,80 (nach Rückmeldung des Besitzers), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „Tiere · 3.–5. Juli 2026“ bzw. „Tiere · Juli 2026“ |
+| K24 | **Essen & Getränke** | Motivwert „Essen“ ab 0,80 (nach Rückmeldung des Besitzers), ohne Gesichtsregel. Gruppiert wie K10 (Reise, Ereignis, Kalendermonat), ≥ 3 Bilder, kein Bild zweimal innerhalb des Kriteriums (Phase 10.3, D-05 bis D-12) | Motivdaten | „Essen & Getränke · 3.–5. Juli 2026“ bzw. „Essen & Getränke · Juli 2026“ |
 
-**„Zuhause“** wird im Analysefenster bestimmt. K3-Orte im Umkreis von 5 km (Wohnung, Arbeit) zählen als ein Gebiet.
+Präzision und Trefferquote der Motive sind nicht gemessen.
+
+**„Zuhause“** wird aus den Fotos mit Ort der letzten 24 Monate bestimmt. K3-Orte im Umkreis von 5 km (Wohnung, Arbeit) zählen als ein Gebiet.
 Ein Gebiet kommt in Frage, wenn es an ≥ 5 Tagen Bilder hat, ≥ 20 % der Tage **mit GPS-Bildern** ausmacht (Tage ohne
 GPS zählen nicht mit) und bewohnt wirkt: Erster und letzter Tag umspannen mehr als 60 Tage, oder mindestens 28 Tage
 mit mindestens 3 getrennten Besuchen (getrennt durch einen Tag mit GPS-Bild anderswo oder mehr als 3 Tage Pause). So
@@ -332,13 +335,14 @@ in [`PLAN.md`](PLAN.md) (Meilenstein 15).
 ## Risiken
 
 - **Play-Store-Ablehnung** (O1). Am größten; betrifft nur die Store-Verteilung.
-- **Laufzeit/Akku** bei großen Galerien: Analysefenster begrenzen, Ergebnisse in Paketen, Abbruch beim Wechsel in
-  den Hintergrund.
+- **Laufzeit/Akku** bei großen Galerien: Die ganze Bibliothek wird analysiert (einmalig, auf dem OnePlus 9 Pro rund
+  9,5 min für 8397 ältere Fotos). Zuerst kommt das Analysefenster, Ergebnisse in Paketen, Abbruch beim Wechsel in den
+  Hintergrund.
 - **Unzuverlässige Daten:** Selfie-Erkennung per `LensModel` unterscheidet sich je nach Hersteller; die Regel „genau ein
   großes Gesicht“ trifft auch Zeichnungen oder ein Rad. Präzision und Trefferquote der Erkennung sind nicht gemessen (D-20).
   Kriterien, die im Test schlecht abschneiden, werden im Katalog versteckt statt gelöscht.
 - **Größe und Speicher:** Modelle und Laufzeit vergrößern das Release-APK um rund 36 MB; der Spitzenspeicher mit großer
-  Vorschau während des ersten Scans ist nicht gemessen.
+  Vorschau während des ersten Scans ist nicht gemessen. Einmal wurden 462 MB gemessen (Grenze 400 MB, Ursache offen).
 - **Datenschutz:** GPS nur nach eigener Zustimmung; Analyse-Ergebnisse und GPS werden nur nach Zustimmung und nur im
   App-Speicher abgelegt, sind jederzeit löschbar und werden nie versendet. Der Text der
   Erlaubnis-Karte sagt das.

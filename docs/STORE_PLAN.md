@@ -1,6 +1,6 @@
 # Plan: dimuli im Google Play Store veröffentlichen
 
-Stand: 22.12.2026. Entwurf; umgesetzt sind bisher nur die mit „Erledigt“ markierten Punkte. Die Play-Regeln ändern sich laufend; vor jedem Schritt
+Stand: 24.12.2026. Entwurf; umgesetzt sind bisher nur die mit „Erledigt“ markierten Punkte. Die Play-Regeln ändern sich laufend; vor jedem Schritt
 die offizielle Play-Console-Hilfe prüfen.
 
 ## Ausgangslage
@@ -12,7 +12,7 @@ die offizielle Play-Console-Hilfe prüfen.
 | Berechtigungen | genau drei, nur auf Wunsch: `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION` (Menge von `check-apk.sh` geprüft); keine `INTERNET`-Berechtigung | Erklärung zur Foto-Berechtigung in der Play Console nötig; Datensicherheit weiterhin „keine Daten erhoben“, siehe S4 und Risiken |
 | 16-KB-Seiten | erfüllt (`check-apk.sh`) | Pflicht für native Bibliotheken |
 | Build | nur Debug-APK, Debug-Schlüssel | Release-**AAB**, eigener Upload-Schlüssel |
-| Version | `versionCode 5`, `versionName 0.3.1` | jede Store-Version braucht einen höheren `versionCode` |
+| Version | `versionCode 6`, `versionName 0.4.0` | jede Store-Version braucht einen höheren `versionCode` |
 | Icon | Platzhalter (Phase 5, D-03) | endgültiges Icon + 512×512-PNG |
 | Slint-Lizenz | Royalty-free 2.0, `AboutSlint` auf dem Info-Bildschirm (Zahnrad auf dem Start → Einstellungen → Info) | Attribution vorhanden; bleibt Pflicht |
 | Lizenz eigener Code | Apache-2.0 (`LICENSE`, `Cargo.toml`), festgelegt am 16.11.2026 | erledigt |
@@ -71,8 +71,10 @@ die offizielle Play-Console-Hilfe prüfen.
 - `bundleRelease` erzeugt ein **AAB** mit `arm64-v8a` (Gerät) und `x86_64`; Play liefert pro Gerät nur die passende ABI.
 - **Erledigt:** Rust-Release-Profil (`lto = "fat"`, `codegen-units = 1`, `opt-level = "s"` für die Laufzeit-Crates der
   Bilderkennung). Die Startzeit vorher/nachher ist nicht gemessen.
+- **Offen aus Phase 10.3** (Besitzer, 24.12.2026: in die Phase Signierung/Play Store, Phase 11, verschoben): die
+  signierte Release-APK dieses Stands bauen und prüfen (`check-apk.sh` mit Größengrenze, Installation und Start).
 - Größengrenze: das Release-APK darf höchstens 77 271 799 Byte groß sein (`check-apk.sh`, Zuwachs höchstens 40 MB durch die
-  Erkennung; gemessen 73 410 258 Byte mit beiden ABIs).
+  Erkennung; zuletzt gemessen 74 402 450 Byte am 22.12.2026, vor Phase 10.3).
 - Native Debug-Symbole für Play bereitstellen, damit Abstürze in Android vitals lesbar sind.
 - `check-apk.sh` erweitern oder `bundletool` nutzen, damit Alignment, Berechtigungen und SDK-Stufen auch für das
   AAB geprüft werden.
@@ -96,8 +98,10 @@ die offizielle Play-Console-Hilfe prüfen.
   - Alles wird auf dem Gerät verarbeitet; ohne `INTERNET`-Berechtigung kann die App nichts senden.
   - Zugriff nur auf Wunsch, nach einem eigenen Erklärbildschirm; die App funktioniert auch ohne.
   - Gelesen werden Aufnahmezeit, Größe, Favoriten-Markierung, Albumname, Objektivname und kleine Vorschaubilder für Farben,
-    Motive (Naturwert) und Gesichter (Anzahl und Größe, keine Personenerkennung). GPS wird nur nach einer zweiten, getrennten Zustimmung gelesen.
-  - Nach Zustimmung speichert `analysis.bin` je Foto ID, Änderungsstempel, Größe, Gesichtszahl und -fläche, Motivwert,
+    Motive und Gesichter (Anzahl und Größe, keine Personenerkennung), von der ganzen Bibliothek. Natur- und Motivwerte
+    (z. B. Berg, Strand, Tiere, Essen) berechnen Modelle in der App. GPS wird nur nach einer zweiten, getrennten
+    Zustimmung gelesen; Motive funktionieren auch ohne.
+  - Nach Zustimmung speichert `analysis.bin` je Foto ID, Änderungsstempel, Größe, Gesichtszahl und -fläche, neun Motivwerte,
     Farbwerte, Kameraangabe und Zeitzonen-Abstand; `locations.bin` nur mit Ortszustimmung Aufnahmeort und Höhe. Beides nur
     im App-Speicher, ohne Backup und Geräteübertragung, jederzeit löschbar.
   - Gelöscht wird: beides beim Ausschalten der Vorschläge und beim Entzug des Fotozugriffs (spätestens beim nächsten Start),
@@ -149,7 +153,7 @@ die offizielle Play-Console-Hilfe prüfen.
   Besitzer hat sich am 15.12.2026 trotzdem für eine einzige Variante mit Auto-Collage entschieden. Bei einer Ablehnung bleibt als Ausweg eine Store-Variante
   ohne Auto-Collage.
 - **APK-Größe und Speicher:** Die Bilderkennung bringt rund 36 MB und mehr Speicherbedarf (gemessen 365 MB Spitze beim
-  Scan auf dem OnePlus 9 Pro); auf schwachen Geräten ist sie nicht gemessen.
+  Scan auf dem OnePlus 9 Pro in Phase 10.2, in 10.3 361–369 MB und einmal 462 MB); auf schwachen Geräten ist sie nicht gemessen.
 - **Upload-Schlüssel verlieren** → Updates blockiert, bis der Support ihn zurücksetzt.
 - **Speicher auf schwachen Geräten:** Play verteilt an viele Geräte; Absturzrate in Android vitals beobachten
   (Dekodiergrenzen 64 MP / 256 MiB gelten bereits).

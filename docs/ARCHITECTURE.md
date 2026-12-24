@@ -76,7 +76,7 @@ Gesichter `FaceInfo { count, largest_area }`, Motiv `SceneInfo { nature, mountai
 - **Doppelte:** verglichen wird die volle Auswahl (9), nicht die gekürzte. K5, die Motive (K10, K11, K19–K24), K14, Gruppenfotos und Landschaften nur innerhalb
   des eigenen Kriteriums, der Katalog kann also dieselben Fotos unter mehreren Kriterien führen (gleiche Fotos teilen
   Kartenschlüssel und Vorschau). `pick_for_start` und `fill_start` verhindern überlappende Startkarten selbst.
-- **Motivgruppen (K10, K11, K19–K24):** Treffer ist der Motivwert ab `motif_thresholds` (0,90, Tiere und Essen & Getränke 0,80; endlich und in 0–1,
+- **Motivgruppen (K10, K11, K19–K24):** Treffer ist der Motivwert ab `motif_thresholds` (0,90, Tiere und Essen & Getränke 0,80, nach Sichtprüfung gewählt, nicht gemessen; endlich und in 0–1,
   fehlende Werte zählen nicht). Nur Berge (K10) verlangen zusätzlich, dass kein grosses Gesicht zu sehen ist; Abendstimmung
   (K11) zählt auch Fotos mit Sonne um den Horizont (`is_golden_light`, braucht GPS). `motif_groups`
   gruppiert je Kriterium erst je Reise, dann je Ereignis, den Rest je Kalendermonat, jeweils ab `motif_min` (3) Fotos und ohne
@@ -365,7 +365,7 @@ Die Signatur kommt aus `android/keystore.properties` (git-ignoriert, Vorlage `ke
 
 Rust-Release-Profil (Workspace-`Cargo.toml`): `lto = "fat"`, `codegen-units = 1`, `opt-level = "s"` für die Laufzeit-Crates der
 Erkennung (`tract-*`, `ndarray`, `rustfft`, `prost`). Das Release-APK darf höchstens 77 271 799 Byte gross sein (`check-apk.sh`,
-Basis 37 271 799 Byte plus 40 MB); gemessen wurden 73 410 258 Byte mit allen Modellen im Paket (Plan 10.2-06). CI baut kein Release-APK, die Grenze wird also nur lokal
+Basis 37 271 799 Byte plus 40 MB); gemessen wurden 74 402 450 Byte am 22.12.2026; der Stand von Phase 10.3 ist noch nicht gemessen (Phase 11). CI baut kein Release-APK, die Grenze wird also nur lokal
 geprüft.
 
 ## Abläufe
@@ -661,11 +661,20 @@ Gemessen (Phase 10.2):
 
 | Messung | Wert |
 |---|---|
-| OnePlus 9 Pro, echte Galerie, 962 Fotos, erster Scan | 21,2 s (Limit für den Erstscan 180 s, D-15), Spitzenspeicher 365 MB (Grenze 400 MB) |
+| OnePlus 9 Pro, echte Galerie, 962 Fotos, erster Scan | 21,2 s (das damalige Limit von 180 s gilt seit Phase 10.3 nicht mehr), Spitzenspeicher 365 MB (Grenze 400 MB) |
 | OnePlus 9 Pro, erste Vorschläge | 0,8 s |
 | OnePlus 9 Pro, künstliche Bilder, hochgerechnet auf 3000 Fotos | 97–121 s |
 | Emulator, 3000 Fotos, Neustart mit gespeicherten Ergebnissen | 0 neu analysiert, Scan 1,3 s, erste Vorschläge etwa 1,7 s; `analysis.bin` 279 kB, `locations.bin` 135 kB |
 | Laden von 10 000 gespeicherten Sätzen | 15–30 ms |
+
+Gemessen (Phase 10.3, 24.12.2026, Debug-Builds):
+
+| Messung | Wert |
+|---|---|
+| OnePlus 9 Pro, 9349 Fotos, erster Scan (952 Fotos) / erste Vorschläge | 50,8 s / 0,5 s |
+| OnePlus 9 Pro, Orte der übrigen Fotos / Analyse der 8397 älteren Fotos | 15,3 s / 569 s, einmalig |
+| OnePlus 9 Pro, Spitzenspeicher | 361–369 MB, einmal 462 MB (Grenze 400 MB, Ursache offen) |
+| Emulator API 36, 3000 Testfotos | 275,8 s, Spitze 315 MB, kein ANR; nach Neustart 0 neu analysiert, erste Vorschläge 2,5 s (Ziel 2 s) |
 
 Nicht gemessen: Trefferquote und Präzision der Erkennung (D-20) und der Spitzenspeicher, wenn die große Vorschau während des
 ersten Scans offen ist.

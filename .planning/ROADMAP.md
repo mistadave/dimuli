@@ -27,7 +27,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 10.1: Auto-Collage** (completed 2026-12-18)
 - [x] **Phase 10.1.1: GitHub Actions CI and APK Builds** (completed 2026-12-18)
 - [x] **Phase 10.2: On-Device Image Recognition** - modern on-device model replaces the framework FaceDetector; reliable group photos, selfies and landscapes
-- [ ] **Phase 10.3: Trip and Scene Suggestions** - trips, mountains, beach and further scenes yield suggestions on real galleries instead of staying empty
+- [x] **Phase 10.3: Trip and Scene Suggestions** - trips, mountains, beach and further scenes yield suggestions on real galleries instead of staying empty
 - [ ] **Phase 10.4: Place Names from OpenStreetMap** - for later: place names such as "Grindelwald" in the titles of location suggestions, based on OpenStreetMap data
 - [ ] **Phase 11: Owner Upload Key**
 
@@ -173,8 +173,8 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 10. Review Follow-ups and Release Prep | 12/12 | Complete    | 2026-12-18 |
 | 10.1. Auto-Collage | 24/24 | Complete    | 2026-12-18 |
 | 10.1.1. GitHub Actions CI and APK Builds | 1/1 | Complete    | 2026-12-18 |
-| 10.2. On-Device Image Recognition | 16/16 | In Progress | - |
-| 10.3. Trip and Scene Suggestions | 6/7 | In Progress | - |
+| 10.2. On-Device Image Recognition | 16/16 | Complete | 2026-12-22 |
+| 10.3. Trip and Scene Suggestions | 7/7 | Complete | 2026-12-24 |
 | 10.4. Place Names from OpenStreetMap | 0/0 | Not started | - |
 
 ### Phase 9: Filters and Adjustments
@@ -404,7 +404,7 @@ Plans:
 **Goal:** Location and scene criteria yield suggestions on real galleries instead of staying empty (owner request, 2026-12-18): improve "Reisen" and "In den Bergen", add "Am Strand" and evaluate further scenes, recognising scenes from image content and not only from GPS and altitude. First find out why they are empty (missing GPS, home detection, thresholds such as 1500 m or 50 km, the 24-month analysis window). Without matching photos a criterion stays empty; false hits are no solution. The constraints of Phase 10.2 apply. Corresponds to milestone 16 in `docs/PLAN.md`.
 **Requirements**: TBD
 **Depends on:** Phase 10.2
-**Plans:** 6/7 plans executed
+**Plans:** 7/7 plans executed
 
 Plans:
 **Wave 1**
@@ -424,7 +424,7 @@ Plans:
 - [x] 10.3-06-PLAN.md — Measured thresholds and owner decision
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 10.3-07-PLAN.md — Device acceptance, release checks and documentation
+- [x] 10.3-07-PLAN.md — Device acceptance, release checks and documentation
 
 ### Phase 10.4: Place Names from OpenStreetMap (INSERTED)
 

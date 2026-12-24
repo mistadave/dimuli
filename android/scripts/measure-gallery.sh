@@ -18,8 +18,8 @@ SERIAL=""
 RUNS=3
 # D-19 targets.
 MAX_FIRST_MS=2000
-# First scan limit, raised by the owner from 30 s (scan_limit_s: 180 in the phase 10.2 decision, 10.2-DECISION.md).
-MAX_SCAN_MS=180000
+# The first scan time is printed but has no limit: since phase 10.3 every photo runs through the large scene
+# model, and the owner accepted a longer first scan (2026-12-23); the former 180 s no longer apply.
 MAX_VMHWM_KB=409600
 WAIT_SECONDS=600
 
@@ -151,7 +151,6 @@ for run in $(seq 1 "$RUNS"); do
     echo "RUN first_suggestions_ms=$first first_preview_ms=$preview scan_ms=$scan analysed=$analysed vmhwm_kb=$vmhwm anr=$anr"
 
     ((first < MAX_FIRST_MS)) || failures+=("run $run first suggestions $first ms >= $MAX_FIRST_MS")
-    ((scan < MAX_SCAN_MS)) || failures+=("run $run scan $scan ms >= $MAX_SCAN_MS")
     # A run without working recognition would be fast and small, so it must not pass.
     grep -q 'recognition: ready' <<<"$logs" || failures+=("run $run no 'recognition: ready' line")
     unknown="$(sed -n 's/.*scan: stage2 .* unknown=\([0-9]*\).*/\1/p' <<<"$stage2_line")"
