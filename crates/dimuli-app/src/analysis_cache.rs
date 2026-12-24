@@ -17,6 +17,8 @@ pub(crate) struct AnalysisEntry {
     pub(crate) front_camera: Option<bool>,
     pub(crate) exif_offset_min: Option<i16>,
     pub(crate) analysed: bool,
+    /// The picture could not be decoded at this stamp; it counts as finished.
+    pub(crate) unreadable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,11 +34,23 @@ pub(crate) struct AnalysisCache {
     pub(crate) entries: BTreeMap<u64, AnalysisEntry>,
     pub(crate) locations: BTreeMap<u64, LocationEntry>,
     pub(crate) gallery_version: Option<String>,
-    /// Something changed since the results were last handed to the storage.
-    pub(crate) changed: bool,
+    /// The analyses changed since they were last handed to the storage.
+    pub(crate) analysis_changed: bool,
+    /// The same for the places; each has its own file.
+    pub(crate) locations_changed: bool,
 }
 
 impl AnalysisCache {
+    pub(crate) fn changed(&self) -> bool {
+        self.analysis_changed || self.locations_changed
+    }
+
+    /// Both files have to be written again, e.g. after a new storage consent.
+    pub(crate) fn mark_changed(&mut self) {
+        self.analysis_changed = true;
+        self.locations_changed = true;
+    }
+
     /// Takes over stored results; what this run already measured wins.
     pub(crate) fn install(
         &mut self,
@@ -54,20 +68,24 @@ impl AnalysisCache {
         }
     }
 
-    /// The results worth storing: analyses only with both faces and scene, and every location that no
-    /// analysis contradicts. A location must not depend on a complete analysis: a model or format change
-    /// drops all analyses, and places outside the analysis window would not be read again.
-    pub(crate) fn complete_results(
-        &self,
-    ) -> (BTreeMap<u64, AnalysisEntry>, BTreeMap<u64, LocationEntry>) {
-        let entries: BTreeMap<_, _> = self
-            .entries
+    /// The analyses worth storing: those with both faces and scene, and unreadable photos. A copy made
+    /// in the UI thread, so only for a file that changed.
+    pub(crate) fn complete_analyses(&self) -> BTreeMap<u64, AnalysisEntry> {
+        self.entries
             .iter()
-            .filter(|(_, entry)| entry.analysed && entry.faces.is_some() && entry.scene.is_some())
+            .filter(|(_, entry)| {
+                entry.unreadable
+                    || (entry.analysed && entry.faces.is_some() && entry.scene.is_some())
+            })
             .map(|(&id, entry)| (id, entry.clone()))
-            .collect();
-        let locations = self
-            .locations
+            .collect()
+    }
+
+    /// The places worth storing: every location that no analysis contradicts. A location must not depend
+    /// on a complete analysis: a model or format change drops all analyses, and places outside the
+    /// analysis window would not be read again.
+    pub(crate) fn complete_locations(&self) -> BTreeMap<u64, LocationEntry> {
+        self.locations
             .iter()
             .filter(|(id, location)| {
                 self.entries.get(id).is_none_or(|entry| {
@@ -75,8 +93,14 @@ impl AnalysisCache {
                 })
             })
             .map(|(&id, location)| (id, location.clone()))
-            .collect();
-        (entries, locations)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete_results(
+        &self,
+    ) -> (BTreeMap<u64, AnalysisEntry>, BTreeMap<u64, LocationEntry>) {
+        (self.complete_analyses(), self.complete_locations())
     }
 
     pub(crate) fn apply_to(
@@ -122,6 +146,7 @@ impl AnalysisCache {
             front_camera: None,
             exif_offset_min: None,
             analysed: false,
+            unreadable: false,
         });
         entry.size = photo.size;
         entry.faces = photo.faces;
@@ -131,28 +156,33 @@ impl AnalysisCache {
             entry.exif_offset_min = record.utc_offset_min;
         }
         entry.analysed |= record.analysed;
-        self.changed |= previous.as_ref() != Some(entry);
+        if record.colors.is_some() {
+            entry.colors = record.colors;
+            entry.colors_failed = false;
+        }
+        entry.unreadable = !entry.analysed && (entry.unreadable || record.unreadable);
+        self.analysis_changed |= previous.as_ref() != Some(entry);
     }
 
     pub(crate) fn store_colors(&mut self, id: u64, colors: Option<ColorStats>) {
         if let Some(entry) = self.entries.get_mut(&id) {
             entry.colors = colors;
             entry.colors_failed = colors.is_none();
-            self.changed = true;
+            self.analysis_changed = true;
         }
     }
 
     pub(crate) fn store_location(&mut self, photo: &PhotoInfo, stamp: i64) {
-        self.locations.insert(
-            photo.id,
-            LocationEntry {
-                stamp,
-                size: photo.size,
-                gps: photo.gps,
-                altitude_m: photo.altitude_m,
-            },
-        );
-        self.changed = true;
+        let entry = LocationEntry {
+            stamp,
+            size: photo.size,
+            gps: photo.gps,
+            altitude_m: photo.altitude_m,
+        };
+        if self.locations.get(&photo.id) != Some(&entry) {
+            self.locations.insert(photo.id, entry);
+            self.locations_changed = true;
+        }
     }
 
     pub(crate) fn known(&self, with_location: bool, limit: usize) -> Vec<KnownPhoto> {
@@ -160,12 +190,13 @@ impl AnalysisCache {
             .entries
             .iter()
             .filter(|(id, entry)| {
-                entry.analysed
-                    && (entry.colors.is_some() || entry.colors_failed)
-                    && (!with_location
-                        || self.locations.get(id).is_some_and(|location| {
-                            location.stamp == entry.stamp && location.size == entry.size
-                        }))
+                entry.unreadable
+                    || (entry.analysed
+                        && (entry.colors.is_some() || entry.colors_failed)
+                        && (!with_location
+                            || self.locations.get(id).is_some_and(|location| {
+                                location.stamp == entry.stamp && location.size == entry.size
+                            })))
             })
             .map(|(&id, entry)| KnownPhoto {
                 id,
@@ -193,14 +224,16 @@ impl AnalysisCache {
     pub(crate) fn remove(&mut self, id: u64) {
         let entry = self.entries.remove(&id);
         let location = self.locations.remove(&id);
-        self.changed |= entry.is_some() || location.is_some();
+        self.analysis_changed |= entry.is_some();
+        self.locations_changed |= location.is_some();
     }
 
     pub(crate) fn retain(&mut self, seen: &BTreeSet<u64>) {
         let before = (self.entries.len(), self.locations.len());
         self.entries.retain(|id, _| seen.contains(id));
         self.locations.retain(|id, _| seen.contains(id));
-        self.changed |= before != (self.entries.len(), self.locations.len());
+        self.analysis_changed |= before.0 != self.entries.len();
+        self.locations_changed |= before.1 != self.locations.len();
     }
 
     pub(crate) fn clear_locations(&mut self) {
@@ -339,17 +372,43 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_photo_is_stored_and_known_until_it_is_analysed() {
+        let mut cache = AnalysisCache::default();
+        let mut photo = photo();
+        let unreadable = PhotoRecord {
+            unreadable: true,
+            ..PhotoRecord::default()
+        };
+        cache.store_extra(&photo, 100, &unreadable);
+        assert_eq!(cache.known(true, 10), [KnownPhoto { id: 7, stamp: 100 }]);
+        assert!(cache.complete_results().0.contains_key(&7));
+
+        photo.faces = Some(FaceInfo {
+            count: 0,
+            largest_area: 0.0,
+        });
+        photo.scene = SceneInfo::from_scores([0.1; SceneInfo::COUNT]);
+        let analysed = PhotoRecord {
+            analysed: true,
+            ..PhotoRecord::default()
+        };
+        cache.store_extra(&photo, 100, &analysed);
+        assert!(!cache.entries[&7].unreadable);
+    }
+
+    #[test]
     fn storing_the_same_results_again_is_no_change() {
         let mut cache = complete_cache();
         let mut photo = photo();
         cache.apply_to(&mut photo, 100, true);
-        cache.changed = false;
+        cache.analysis_changed = false;
+        cache.locations_changed = false;
         let record = PhotoRecord::default();
         cache.store_extra(&photo, 100, &record);
-        assert!(!cache.changed);
+        assert!(!cache.changed());
         photo.scene = SceneInfo::from_scores([0.1; SceneInfo::COUNT]);
         cache.store_extra(&photo, 100, &record);
-        assert!(cache.changed);
+        assert!(cache.analysis_changed && !cache.locations_changed);
     }
 
     #[test]

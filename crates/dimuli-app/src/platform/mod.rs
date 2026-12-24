@@ -14,7 +14,7 @@ mod native_events;
 
 use std::{path::PathBuf, sync::Arc};
 
-use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo};
+use collage_core::suggest::{ColorStats, FaceInfo, GeoPoint, SceneInfo};
 
 pub use desktop::{DesktopArgs, DesktopPlatform, parse_cli};
 
@@ -49,6 +49,9 @@ pub enum BatchKind {
     Extra,
     /// Location metadata only.
     Locations,
+    /// Analysis results of the background pass over the photos outside the window: with colours,
+    /// without thumbnails.
+    Backlog,
 }
 
 /// Most photos one [`Platform::prepare_thumbnails`] request may name.
@@ -98,6 +101,12 @@ pub struct PhotoRecord {
     pub altitude_m: Option<f32>,
     /// App-owned thumbnail path.
     pub thumbnail: Option<PathBuf>,
+    /// Colour measurements, only supplied by the background pass.
+    pub colors: Option<ColorStats>,
+    /// The picture cannot be decoded; it is not read again until the file changes.
+    pub unreadable: bool,
+    /// No memory for the colours right now: they are open, not failed for good.
+    pub colors_deferred: bool,
 }
 
 /// A batch of gallery records delivered to the UI thread.
@@ -172,6 +181,17 @@ pub trait Platform {
     /// [`PlatformEvent::GalleryScanDone`] carrying `token`. A photo that cannot be read is not reported as
     /// read.
     fn read_locations(&self, token: u64, window: Option<ScanWindow>, known: &[KnownPhoto]);
+    /// Analyses the photos outside `window`, newest first, skipping those in `known` with an unchanged
+    /// stamp. Answers with [`BatchKind::Backlog`] batches, [`PlatformEvent::GalleryProgress`] over the
+    /// photos outside the window and one [`PlatformEvent::GalleryScanDone`] carrying `token`. A new scan,
+    /// a location read and a cancel end it early.
+    fn analyse_older(
+        &self,
+        token: u64,
+        with_location: bool,
+        window: ScanWindow,
+        known: &[KnownPhoto],
+    );
     /// Requests priority analysis. Answers with an extra gallery batch when available and never with
     /// [`PlatformEvent::GalleryScanDone`]: that event ends the running scan pass, not this request.
     fn prepare_thumbnails(&self, ids: &[u64], with_location: bool);

@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use collage_core::front_camera;
-use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo};
+use collage_core::suggest::{ColorStats, FaceInfo, GeoPoint, HUE_BINS, SceneInfo, color_stats};
+use image::RgbImage;
 
 use super::{AccessFacts, BatchKind, GalleryBatch, PhotoRecord, PlatformEvent};
 use crate::recognition::{Analysis, MAX_ANALYSIS_EDGE, Recognizer};
@@ -88,6 +89,11 @@ pub(super) fn gallery_progress_event(token: i64, done: i32, total: i32) -> Optio
 /// Number of longs per row in GalleryScanner.kt's layout table.
 pub(super) const STRIDE: usize = 26;
 
+/// Words of a backlog row: a row of [`STRIDE`] followed by the words of [`color_words`].
+pub(super) const BACKLOG_STRIDE: usize = STRIDE + COLOR_WORDS;
+/// Words `native_colors` returns: mean saturation, saturated share and the hue shares.
+pub(super) const COLOR_WORDS: usize = 2 + HUE_BINS;
+
 /// Row offsets of GalleryScanner.kt's layout table.
 mod field {
     pub(super) const ID: usize = 0;
@@ -124,11 +130,14 @@ pub(super) const MAX_BATCH_STRINGS: usize = 512;
 const KIND_BASE: i32 = 0;
 const KIND_EXTRA: i32 = 1;
 const KIND_LOCATIONS: i32 = 2;
+const KIND_BACKLOG: i32 = 3;
 const FAVORITE: i64 = 1;
 const THUMBNAIL: i64 = 2;
 const EXIF_OFFSET: i64 = 4;
 const ANALYSED: i64 = 8;
 const LOCATION_READ: i64 = 16;
+const UNREADABLE: i64 = 32;
+const COLORS_DEFERRED: i64 = 64;
 const MIN_EDGE: u32 = 200;
 
 /// Decodes the fixed-width batches described in GalleryScanner.kt's KDoc.
@@ -143,10 +152,18 @@ pub(super) fn gallery_batch_event(
         KIND_BASE => BatchKind::Base,
         KIND_EXTRA => BatchKind::Extra,
         KIND_LOCATIONS => BatchKind::Locations,
+        KIND_BACKLOG => BatchKind::Backlog,
         _ => return None,
     };
-    let (rows, trailing) = data.as_chunks::<STRIDE>();
-    if !trailing.is_empty() || rows.len() > MAX_BATCH_ROWS || strings.len() > MAX_BATCH_STRINGS {
+    let stride = if kind == BatchKind::Backlog {
+        BACKLOG_STRIDE
+    } else {
+        STRIDE
+    };
+    if !data.len().is_multiple_of(stride)
+        || data.len() / stride > MAX_BATCH_ROWS
+        || strings.len() > MAX_BATCH_STRINGS
+    {
         return None;
     }
     let dictionary: Vec<Arc<str>> = strings
@@ -154,9 +171,16 @@ pub(super) fn gallery_batch_event(
         .map(|value| Arc::from(value.as_str()))
         .collect();
     let dir = Path::new(dir);
-    let photos = rows
-        .iter()
-        .filter_map(|row| gallery_record(kind, row, &dictionary, dir))
+    let photos = data
+        .chunks_exact(stride)
+        .filter_map(|row| {
+            let (row, colors) = row.split_first_chunk::<STRIDE>()?;
+            let mut record = gallery_record(kind, row, &dictionary, dir)?;
+            if kind == BatchKind::Backlog {
+                record.colors = color_stats_of(colors);
+            }
+            Some(record)
+        })
         .collect();
     Some(PlatformEvent::GalleryBatch(GalleryBatch { kind, photos }))
 }
@@ -229,7 +253,9 @@ fn gallery_record(
             .filter(|value| (-5000..=90_000).contains(value))
             .map(|value| scaled_f32(f64::from(value) / 10.0));
     }
-    if kind == BatchKind::Extra {
+    if matches!(kind, BatchKind::Extra | BatchKind::Backlog) {
+        photo.unreadable = flags & UNREADABLE != 0;
+        photo.colors_deferred = flags & COLORS_DEFERRED != 0;
         if flags & EXIF_OFFSET != 0 {
             photo.utc_offset_min = offset;
         }
@@ -286,6 +312,47 @@ fn scene_info(words: &[i64]) -> Option<SceneInfo> {
         return None;
     }
     SceneInfo::from_scores(words.map(|word| scaled_f32(word as f64 / MILLIONTHS as f64)))
+}
+
+/// Reads the colour words of a backlog row; unless all of them are shares, the colours stay unknown.
+fn color_stats_of(words: &[i64]) -> Option<ColorStats> {
+    let words: &[i64; COLOR_WORDS] = words.try_into().ok()?;
+    if !words.iter().all(|word| (0..=MILLIONTHS).contains(word)) {
+        return None;
+    }
+    let [mean_saturation, saturated_share, hues @ ..] =
+        words.map(|word| scaled_f32(word as f64 / MILLIONTHS as f64));
+    Some(ColorStats {
+        mean_saturation,
+        saturated_share,
+        hue_share: hues,
+    })
+}
+
+/// The numbers `native_colors` returns for an RGBA preview, in millionths; all -1 if the buffer does
+/// not match the size. Measured like the colours of a stored thumbnail.
+pub(super) fn color_words(rgba: &[u8], width: u32, height: u32) -> [i64; COLOR_WORDS] {
+    let mut words = [UNKNOWN; COLOR_WORDS];
+    if u64::from(width) * u64::from(height) * 4 != rgba.len() as u64 {
+        return words;
+    }
+    let rgb: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[red, green, blue, _]| [red, green, blue])
+        .collect();
+    let Some(image) = RgbImage::from_raw(width, height, rgb) else {
+        return words;
+    };
+    let stats = color_stats(&image);
+    let shares = [stats.mean_saturation, stats.saturated_share]
+        .into_iter()
+        .chain(stats.hue_share);
+    for (word, share) in words.iter_mut().zip(shares) {
+        *word = millionths(share);
+    }
+    words
 }
 
 fn millionths(share: f32) -> i64 {
@@ -398,6 +465,33 @@ mod tests {
             unreachable!()
         };
         batch.photos
+    }
+
+    #[test]
+    fn backlog_rows_carry_colors_and_the_unreadable_flag() {
+        let mut row = vec![-1; BACKLOG_STRIDE];
+        row[field::ID] = 7;
+        row[field::FLAGS] = UNREADABLE;
+        let mut second = row.clone();
+        second[field::ID] = 8;
+        second[field::FLAGS] = COLORS_DEFERRED;
+        // A plain red preview.
+        let colors = color_words(&[255, 0, 0, 255].repeat(16), 4, 4);
+        second[STRIDE..].copy_from_slice(&colors);
+        let rows = [row, second].concat();
+        let Some(PlatformEvent::GalleryBatch(batch)) =
+            gallery_batch_event(KIND_BACKLOG, &rows, &[], "")
+        else {
+            panic!("no batch");
+        };
+        assert_eq!(batch.kind, BatchKind::Backlog);
+        assert!(batch.photos[0].unreadable && batch.photos[0].colors.is_none());
+        assert!(!batch.photos[0].colors_deferred && batch.photos[1].colors_deferred);
+        let stats = batch.photos[1].colors.unwrap();
+        assert!((stats.mean_saturation - 1.0).abs() < 1e-5);
+        assert!((stats.hue_share[0] - 1.0).abs() < 1e-5);
+        assert!(gallery_batch_event(KIND_BACKLOG, &rows[..STRIDE], &[], "").is_none());
+        assert_eq!(color_words(&[0; 3], 1, 1), [-1; COLOR_WORDS]);
     }
 
     #[test]

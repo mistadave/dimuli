@@ -508,6 +508,15 @@ pub(crate) struct CatalogEntry {
     pub(crate) first: Option<usize>,
 }
 
+/// Whether a criterion is built from recognition or colour results.
+fn needs_analysis(criterion: Criterion) -> bool {
+    criterion.is_motif()
+        || matches!(
+            criterion,
+            Criterion::Selfies | Criterion::Colors | Criterion::GroupPhotos | Criterion::Landscapes
+        )
+}
+
 /// Whether the gallery is still scanned or analysed, so a missing suggestion may yet appear.
 fn gallery_working(gallery: &GalleryState) -> bool {
     gallery.scanning || gallery.suggest_in_flight || gallery.analyze_in_flight || gallery.dirty
@@ -526,6 +535,7 @@ fn empty_reason(
         (texts::LOCATION_NOT_ALLOWED, true)
     } else if gallery_working(gallery)
         || (criterion.needs_location() && gallery.reading_older_places())
+        || (needs_analysis(criterion) && gallery.analysing_older())
     {
         (texts::STILL_ANALYSING, false)
     } else if criterion.needs_location() && !any(|p| p.gps.is_some()) {
@@ -769,6 +779,11 @@ impl Models {
                 && gallery.access.readable());
         let scan_status = if shows_scan_status && gallery.scanning {
             crate::texts::scan_progress(gallery.progress)
+        } else if shows_scan_status
+            && gallery.analysing_older()
+            && let Some((done, total)) = gallery.progress
+        {
+            crate::texts::older_progress(done, total)
         } else {
             String::new()
         };
@@ -1891,6 +1906,24 @@ mod tests {
         state.screen = crate::state::Screen::Start;
         state.settings.gallery.suggestions = false;
         assert_eq!(models.snapshot(&state).scan_status, "");
+    }
+
+    #[test]
+    fn view_scan_status_counts_the_older_photos_without_locking_reanalyse() {
+        let mut state = gallery_with_start_picks(GalleryAccess::Granted);
+        state.gallery.pending = Some(crate::gallery::ScanKind::Backlog {
+            with_location: false,
+        });
+        let models = Models::new();
+        assert_eq!(models.snapshot(&state).scan_status, "");
+        state.gallery.progress = Some((1200, 8397));
+        let snapshot = models.snapshot(&state);
+        assert_eq!(
+            snapshot.scan_status,
+            "Ältere Fotos werden geprüft: 1200 von 8397"
+        );
+        assert!((snapshot.scan_progress - 1200.0 / 8397.0).abs() < 1e-6);
+        assert!(snapshot.reanalyse_enabled);
     }
 
     #[test]

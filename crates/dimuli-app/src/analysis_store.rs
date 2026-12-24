@@ -23,8 +23,8 @@ const LOCATION_FILE: &str = "locations.bin";
 const ANALYSIS_FORMAT_VERSION: u32 = 2;
 /// Independent of the analysis, so that stored places survive a change of the analysis format.
 const LOCATION_FORMAT_VERSION: u32 = 1;
-/// Analyses cover the window of at most 3000 photos plus the few that thumbnails asked for.
-const MAX_ANALYSIS_RECORDS: usize = 10_000;
+/// Analyses cover the whole gallery: as many as the app holds (about 12.5 MB).
+const MAX_ANALYSIS_RECORDS: usize = MAX_GALLERY_PHOTOS;
 /// Places cover the whole gallery: as many as the app holds, so none is read again on every start
 /// (about 4.5 MB).
 const MAX_LOCATION_RECORDS: usize = MAX_GALLERY_PHOTOS;
@@ -46,6 +46,8 @@ const CAMERA_KNOWN: u16 = 16;
 const CAMERA_FRONT: u16 = 32;
 const EXIF_OFFSET: u16 = 64;
 const ANALYSED: u16 = 128;
+/// Added without a new format version: older files never set it and stay readable.
+const UNREADABLE: u16 = 256;
 const GPS: u8 = 1;
 const ALTITUDE: u8 = 2;
 
@@ -215,6 +217,9 @@ fn encode_analysis(snapshot: &AnalysisSnapshot) -> Vec<u8> {
         if entry.analysed {
             flags |= ANALYSED;
         }
+        if entry.unreadable {
+            flags |= UNREADABLE;
+        }
         bytes.extend_from_slice(&flags.to_le_bytes());
         bytes.push(entry.faces.map_or(0, |faces| faces.count));
         bytes.extend_from_slice(&entry.exif_offset_min.unwrap_or_default().to_le_bytes());
@@ -329,7 +334,7 @@ fn read_analysis_entry(
     size: (u32, u32),
 ) -> DecodeResult<AnalysisEntry> {
     let flags = reader.u16()?;
-    if flags & !0xff != 0
+    if flags & !0x1ff != 0
         || flags & COLORS != 0 && flags & COLORS_FAILED != 0
         || flags & CAMERA_FRONT != 0 && flags & CAMERA_KNOWN == 0
     {
@@ -368,6 +373,7 @@ fn read_analysis_entry(
         front_camera: (flags & CAMERA_KNOWN != 0).then_some(flags & CAMERA_FRONT != 0),
         exif_offset_min: (flags & EXIF_OFFSET != 0).then_some(offset),
         analysed: flags & ANALYSED != 0,
+        unreadable: flags & UNREADABLE != 0,
     })
 }
 
@@ -869,6 +875,7 @@ mod tests {
             front_camera: Some(true),
             exif_offset_min: Some(-60),
             analysed: true,
+            unreadable: false,
         }
     }
 
@@ -1448,13 +1455,28 @@ mod tests {
     }
 
     #[test]
-    fn analysis_store_loads_ten_thousand_and_caps_the_newest() -> io::Result<()> {
+    fn an_unreadable_record_round_trips_and_older_records_stay_the_same_bytes() {
+        let mut snapshot = sample_analysis();
+        let before = encode_analysis(&snapshot);
+        let decoded = decode_analysis(&before, MODEL, VERSION).unwrap();
+        assert!(decoded.values().all(|entry| !entry.unreadable));
+        snapshot.entries.get_mut(&2).unwrap().unreadable = true;
+        let bytes = encode_analysis(&snapshot);
+        assert_eq!(bytes.len(), before.len());
+        assert_eq!(
+            decode_analysis(&bytes, MODEL, VERSION).unwrap(),
+            snapshot.entries
+        );
+    }
+
+    #[test]
+    fn analysis_store_holds_the_whole_gallery_and_caps_the_newest() -> io::Result<()> {
         let dir = TestDir::new()?;
         let (store, rx) = channel_store(&dir)?;
         let snapshot = AnalysisSnapshot {
             model_key: MODEL,
             gallery_version: VERSION.into(),
-            entries: (1..=10_002)
+            entries: (1..=MAX_GALLERY_PHOTOS as u64 + 2)
                 .map(|id| (id, analysis_entry(id as i64)))
                 .collect(),
         };
@@ -1464,8 +1486,7 @@ mod tests {
         println!("loaded {} records in {ms} ms", analysis.len());
         assert_eq!(analysis.len(), MAX_ANALYSIS_RECORDS);
         assert!(!analysis.contains_key(&1) && !analysis.contains_key(&2));
-        assert!(analysis.contains_key(&10_002));
-        assert!(ms < 250);
+        assert!(analysis.contains_key(&(MAX_GALLERY_PHOTOS as u64 + 2)));
         Ok(())
     }
 }

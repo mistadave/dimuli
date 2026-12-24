@@ -80,8 +80,16 @@ pub(crate) enum GalleryCommand {
         ids: Vec<u64>,
     },
     CancelScan,
-    /// Store the current results, as far as [`StoredRights`] allow it when the command runs.
-    SaveStored,
+    /// Analyses the photos outside the window in the background, after everything else.
+    AnalyseOlder {
+        token: u64,
+        with_location: bool,
+    },
+    /// Store the changed results, as far as [`StoredRights`] allow it when the command runs.
+    SaveStored {
+        analysis: bool,
+        locations: bool,
+    },
     /// Remove the stored results that are not allowed to exist; at least one flag is set.
     DeleteStored {
         analysis: bool,
@@ -122,6 +130,10 @@ pub(crate) enum ScanKind {
     Locations,
     /// The background pass over the places outside the window: no progress line and no held cards.
     OlderLocations,
+    /// The background analysis of the photos outside the window.
+    Backlog {
+        with_location: bool,
+    },
 }
 
 pub(crate) struct SuggestJob {
@@ -377,6 +389,10 @@ pub(crate) struct GalleryState {
     pub(crate) older_read: bool,
     /// The running background pass brought coordinates the suggestions have not seen yet.
     pub(crate) older_found: bool,
+    /// The photos outside the window were analysed since the last full scan started.
+    pub(crate) backlog_read: bool,
+    /// The background analysis brought results the suggestions have not seen yet.
+    pub(crate) backlog_found: bool,
     pub(crate) pending: Option<ScanKind>,
     /// Token of the scan pass the app waits for; a done event with another token is stale.
     pub(crate) scan_token: u64,
@@ -415,8 +431,14 @@ impl GalleryState {
         self.pending == Some(ScanKind::OlderLocations)
     }
 
+    pub(crate) fn analysing_older(&self) -> bool {
+        matches!(self.pending, Some(ScanKind::Backlog { .. }))
+    }
+
     pub(crate) fn hold_start(&self) -> bool {
         self.scanning
+            // Only after the free pick that follows the window scan; before, the rule below applies.
+            || (!self.holding_start && self.analysing_older())
             || (self.holding_start
                 && (self.analyze_in_flight
                     || self.dirty
@@ -502,7 +524,8 @@ impl GalleryState {
                     self.cache.store_location(photo, *stamp);
                 }
             }
-            if batch.kind == BatchKind::Extra {
+            let analysis = matches!(batch.kind, BatchKind::Extra | BatchKind::Backlog);
+            if analysis {
                 if let Some(offset) = record.utc_offset_min {
                     photo.utc_offset_min = offset;
                 }
@@ -518,8 +541,21 @@ impl GalleryState {
                 if let Some(scene) = record.scene {
                     photo.scene = Some(scene);
                 }
+                if let Some(colors) = record.colors {
+                    photo.colors = Some(colors);
+                }
                 if let Some(stamp) = self.stamps.get(&id) {
                     self.cache.store_extra(photo, *stamp, &record);
+                    // The background pass writes no thumbnail to measure colours from later.
+                    // Deferred colours stay open, so that a later start reads the photo again.
+                    if batch.kind == BatchKind::Backlog
+                        && record.analysed
+                        && !record.colors_deferred
+                        && photo.colors.is_none()
+                    {
+                        self.colors_failed.insert(id);
+                        self.cache.store_colors(id, None);
+                    }
                 }
                 if let Some(thumbnail) = record.thumbnail {
                     self.thumbnails.insert(id, thumbnail);
@@ -586,6 +622,9 @@ impl GalleryState {
                 Some(
                     ScanKind::Locations
                         | ScanKind::OlderLocations
+                        | ScanKind::Backlog {
+                            with_location: true
+                        }
                         | ScanKind::Scan {
                             with_location: true
                         }

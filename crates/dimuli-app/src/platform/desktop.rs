@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use collage_core::suggest::color_stats;
 use collage_core::{EXIF_HEAD_BYTES, front_camera};
 use image::{ImageDecoder, codecs::jpeg::JpegEncoder, metadata::Orientation};
 
@@ -86,6 +87,8 @@ struct GalleryState {
     cache_owned: bool,
     next_id: u64,
     files: BTreeMap<u64, PathBuf>,
+    /// The analysis window of the last scan; `None` takes every photo.
+    window: Option<ScanWindow>,
     recognizer: Arc<OnceLock<Option<Recognizer>>>,
 }
 
@@ -201,6 +204,7 @@ fn base_record(id: u64, path: &Path) -> Option<PhotoRecord> {
 }
 
 const GALLERY_BATCH_SIZE: usize = 200;
+const LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 /// A slow scan still shows results and progress this often.
 const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -278,19 +282,14 @@ fn thumbnail_record(
     if state_lock(state).generation != generation {
         return None;
     }
-    let image = collage_core::decode_image(path).ok()?;
-    let recognizer = Arc::clone(&state_lock(state).recognizer);
-    let model = recognizer.get_or_init(|| load_desktop_recognizer(&desktop_models_dir()));
-    let analysis = model.as_ref().map_or_else(Analysis::default, |model| {
-        let preview = image
-            .resize(512, 512, image::imageops::FilterType::Triangle)
-            .to_rgba8();
-        let analysis = model.analyse(preview.as_raw(), preview.width(), preview.height());
-        if let Some(failure) = model.take_failure() {
-            log::error!("recognition: analysis failed: {failure}");
-        }
-        analysis
-    });
+    let Ok(image) = collage_core::decode_image(path) else {
+        return Some(PhotoRecord {
+            id,
+            unreadable: true,
+            ..PhotoRecord::default()
+        });
+    };
+    let analysis = analyse_image(&image, state);
     let mut bytes = Vec::new();
     let size = Some((image.width(), image.height()));
     JpegEncoder::new_with_quality(&mut bytes, 85)
@@ -326,6 +325,137 @@ fn thumbnail_record(
         thumbnail: Some(thumbnail),
         ..PhotoRecord::default()
     })
+}
+
+fn analyse_image(image: &image::DynamicImage, state: &Mutex<GalleryState>) -> Analysis {
+    let recognizer = Arc::clone(&state_lock(state).recognizer);
+    let model = recognizer.get_or_init(|| load_desktop_recognizer(&desktop_models_dir()));
+    model.as_ref().map_or_else(Analysis::default, |model| {
+        let preview = image
+            .resize(512, 512, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        let analysis = model.analyse(preview.as_raw(), preview.width(), preview.height());
+        if let Some(failure) = model.take_failure() {
+            log::error!("recognition: analysis failed: {failure}");
+        }
+        analysis
+    })
+}
+
+/// One photo of the background pass: analysis and colours, no thumbnail.
+fn older_record(id: u64, path: &Path, state: &Mutex<GalleryState>) -> PhotoRecord {
+    let Ok(image) = collage_core::decode_image(path) else {
+        return PhotoRecord {
+            id,
+            unreadable: true,
+            ..PhotoRecord::default()
+        };
+    };
+    let analysis = analyse_image(&image, state);
+    PhotoRecord {
+        id,
+        size: Some((image.width(), image.height())),
+        analysed: analysis.is_complete(),
+        faces: analysis.faces,
+        scene: analysis.scene,
+        front_camera: front_camera_of(path),
+        colors: Some(color_stats(&image.thumbnail(256, 256).to_rgb8())),
+        ..PhotoRecord::default()
+    }
+}
+
+/// Splits `records` (newest first) into the analysis window and the older rest.
+fn split_window(
+    records: Vec<PhotoRecord>,
+    window: Option<ScanWindow>,
+) -> (Vec<PhotoRecord>, Vec<PhotoRecord>) {
+    let Some(window) = window else {
+        return (records, Vec::new());
+    };
+    let max = usize::try_from(window.max_photos).unwrap_or(usize::MAX);
+    let mut inside = Vec::new();
+    let mut older = Vec::new();
+    for record in records {
+        let recent = record
+            .taken_utc_ms
+            .is_some_and(|taken| taken >= window.since_utc_ms);
+        if recent && inside.len() < max {
+            inside.push(record);
+        } else {
+            older.push(record);
+        }
+    }
+    (inside, older)
+}
+
+fn sort_newest_first(records: &mut [PhotoRecord]) {
+    records.sort_unstable_by_key(|record| std::cmp::Reverse((record.taken_utc_ms, record.id)));
+}
+
+/// The background pass: the photos outside the window of the last scan, newest first.
+fn run_older(
+    state: &Mutex<GalleryState>,
+    generation: u64,
+    token: u64,
+    post: &mut dyn FnMut(PlatformEvent),
+    window: ScanWindow,
+    known: &[KnownPhoto],
+) {
+    let current = || state_lock(state).generation == generation;
+    let started = std::time::Instant::now();
+    let files = state_lock(state).files.clone();
+    let mut records: Vec<_> = files
+        .iter()
+        .filter_map(|(id, path)| base_record(*id, path))
+        .collect();
+    sort_newest_first(&mut records);
+    let (_, older) = split_window(records, Some(window));
+    let known: BTreeMap<_, _> = known.iter().map(|photo| (photo.id, photo.stamp)).collect();
+    let remaining: Vec<_> = older
+        .iter()
+        .filter(|record| {
+            record.change_stamp.is_none() || record.change_stamp != known.get(&record.id).copied()
+        })
+        .collect();
+    let total = u32::try_from(older.len()).unwrap_or(u32::MAX);
+    let mut done = total.saturating_sub(u32::try_from(remaining.len()).unwrap_or(u32::MAX));
+    log::info!("scan: backlog start total={total} known={done}");
+    let mut photos = Vec::new();
+    let mut failed = 0;
+    let mut flushed = std::time::Instant::now();
+    let mut logged = std::time::Instant::now();
+    for (index, record) in remaining.iter().enumerate() {
+        if !current() {
+            break;
+        }
+        done = done.saturating_add(1);
+        if let Some(path) = files.get(&record.id) {
+            let photo = older_record(record.id, path, state);
+            failed += usize::from(!photo.analysed);
+            photos.push(photo);
+        }
+        let last = index + 1 == remaining.len();
+        if photos.len() == GALLERY_BATCH_SIZE || flushed.elapsed() >= PROGRESS_INTERVAL || last {
+            if current() {
+                post(PlatformEvent::GalleryBatch(GalleryBatch {
+                    kind: BatchKind::Backlog,
+                    photos: std::mem::take(&mut photos),
+                }));
+                post(PlatformEvent::GalleryProgress { token, done, total });
+            }
+            flushed = std::time::Instant::now();
+        }
+        if logged.elapsed() >= LOG_INTERVAL {
+            log::info!("scan: backlog done={done} of {total} failed={failed}");
+            logged = std::time::Instant::now();
+        }
+    }
+    let complete = current();
+    log::info!(
+        "scan: backlog end complete={complete} done={done} of {total} failed={failed} ms={}",
+        started.elapsed().as_millis()
+    );
+    post(PlatformEvent::GalleryScanDone { token, complete });
 }
 
 fn open_photos_event(files: &BTreeMap<u64, PathBuf>, ids: &[u64]) -> PlatformEvent {
@@ -384,7 +514,9 @@ fn run_scan(
     let known: BTreeMap<_, _> = known.iter().map(|photo| (photo.id, photo.stamp)).collect();
     let started = std::time::Instant::now();
     let large_runs_before = large_runs(state);
-    records.sort_unstable_by_key(|record| std::cmp::Reverse((record.taken_utc_ms, record.id)));
+    sort_newest_first(&mut records);
+    let window = state_lock(state).window;
+    let (records, _) = split_window(records, window);
     let is_known = |record: &PhotoRecord| {
         record.change_stamp.is_some() && record.change_stamp == known.get(&record.id).copied()
     };
@@ -528,7 +660,7 @@ impl Platform for DesktopPlatform {
         &self,
         token: u64,
         _with_location: bool,
-        _window: ScanWindow,
+        window: ScanWindow,
         known: &[KnownPhoto],
     ) {
         let known = known.to_vec();
@@ -546,6 +678,7 @@ impl Platform for DesktopPlatform {
             current.generation += 1;
             current.scanning = true;
             current.token = token;
+            current.window = Some(window);
             current.generation
         };
         let spawn = std::thread::Builder::new()
@@ -573,6 +706,45 @@ impl Platform for DesktopPlatform {
         if let Err(error) = spawn {
             state_lock(&self.gallery_state).scanning = false;
             log::error!("cannot start the desktop gallery scan: {error}");
+            post_event(PlatformEvent::GalleryScanDone {
+                token,
+                complete: false,
+            });
+        }
+    }
+
+    fn analyse_older(
+        &self,
+        token: u64,
+        _with_location: bool,
+        window: ScanWindow,
+        known: &[KnownPhoto],
+    ) {
+        let known = known.to_vec();
+        let state = self.gallery_state.clone();
+        let generation = {
+            let mut current = state_lock(&state);
+            current.scanning = true;
+            current.token = token;
+            current.generation
+        };
+        let spawn = std::thread::Builder::new()
+            .name("gallery-older".into())
+            .spawn(move || {
+                let mut post = |event| {
+                    let mut current = state_lock(&state);
+                    if current.generation == generation {
+                        if matches!(event, PlatformEvent::GalleryScanDone { .. }) {
+                            current.scanning = false;
+                        }
+                        post_event(event);
+                    }
+                };
+                run_older(&state, generation, token, &mut post, window, &known);
+            });
+        if let Err(error) = spawn {
+            state_lock(&self.gallery_state).scanning = false;
+            log::error!("cannot start analysing older photos: {error}");
             post_event(PlatformEvent::GalleryScanDone {
                 token,
                 complete: false,
@@ -980,6 +1152,67 @@ mod tests {
             )));
         }
         fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn desktop_scan_takes_the_window_and_the_background_pass_the_rest()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_dir("gallery-older");
+        let gallery = root.join("gallery");
+        fs::create_dir(&gallery)?;
+        for (name, time) in [("a.png", 10), ("b.png", 30), ("c.png", 20)] {
+            let path = gallery.join(name);
+            image::RgbImage::new(48, 32).save(&path)?;
+            fs::File::open(path)?
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(time))?;
+        }
+        fs::write(gallery.join("broken.png"), b"not an image")?;
+        let window = ScanWindow {
+            since_utc_ms: 25_000,
+            max_photos: 3000,
+        };
+        let state = state_without_recognition();
+        state_lock(&state).window = Some(window);
+        let mut events = Vec::new();
+        run_scan(
+            &gallery,
+            &root.join("cache"),
+            &state,
+            0,
+            1,
+            &mut |e| events.push(e),
+            &[],
+        )?;
+        assert_eq!(progress_of(&events).last(), Some(&(1, 1)));
+        events.clear();
+        run_older(&state, 0, 2, &mut |e| events.push(e), window, &[]);
+        let photos: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                PlatformEvent::GalleryBatch(batch) if batch.kind == BatchKind::Backlog => {
+                    Some(&batch.photos)
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        // broken.png has no readable header, so it is no gallery photo at all.
+        // Newest first: c.png (id 4) before a.png (id 1).
+        assert_eq!(photos.iter().map(|p| p.id).collect::<Vec<_>>(), [4, 1]);
+        assert!(
+            photos
+                .iter()
+                .all(|p| p.colors.is_some() && p.thumbnail.is_none())
+        );
+        assert_eq!(progress_of(&events).last(), Some(&(2, 2)));
+        assert_eq!(
+            events.last(),
+            Some(&PlatformEvent::GalleryScanDone {
+                token: 2,
+                complete: true
+            })
+        );
+        Ok(fs::remove_dir_all(root)?)
     }
 
     #[test]

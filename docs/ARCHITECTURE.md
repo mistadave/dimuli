@@ -208,6 +208,8 @@ pub trait Platform {
     fn open_app_settings(&self);
     fn scan_gallery(&self, token: u64, with_location: bool, window: ScanWindow,
                     known: &[KnownPhoto]);             // → GalleryBatch …, GalleryProgress, GalleryScanDone
+    fn analyse_older(&self, token: u64, with_location: bool, window: ScanWindow,
+                     known: &[KnownPhoto]);            // alles ausserhalb des Fensters; Antworten wie scan_gallery
     fn gallery_version(&self) -> Option<String>;       // Namensraum der Foto-IDs; Wechsel verwirft Ergebnisse
     fn read_locations(&self, token: u64, window: Option<ScanWindow>, known: &[KnownPhoto]); // nur GPS; None = alle → GalleryBatch …, GalleryScanDone
     fn prepare_thumbnails(&self, ids: &[u64], with_location: bool); // einzelne Fotos vorziehen → GalleryBatch
@@ -226,7 +228,7 @@ pub enum PlatformEvent {
     Shared(Result<(), String>),
     BackPressed,
     GalleryAccessChanged(AccessFacts),
-    GalleryBatch(GalleryBatch),                        // Grunddaten, Analyse oder Orte
+    GalleryBatch(GalleryBatch),                        // Grunddaten, Analyse, Orte oder Hintergrundanalyse
     GalleryProgress { token: u64, done: u32, total: u32 }, // Fortschritt der Analyse; bekannte Fotos zählen als erledigt
     LargeImage { token: u64, id: u64, image: Option<LargePixels> }, // RGBA eines Fotos; None = nicht lesbar
     GalleryScanDone { token: u64, complete: bool },    // genau eines je Lauf, auch bei Abbruch
@@ -379,7 +381,7 @@ Bildgröße + erzeugt Vorschaubild → Controller erstellt `Collage` mit erster 
    einzige Frage. Kotlin liest GPS (`setRequireOriginal`) nur mit Zustimmung **und** Systemrecht; Rust verwirft GPS beim Übernehmen zusätzlich ohne Zustimmung.
 2. **Scan:**
    - **Laden:** Vor dem ersten Scan nach dem Start lädt der Controller die gespeicherten Ergebnisse (siehe „Speicher der Analyse“) und
-     übergibt `scan_gallery` die bekannten Fotos (ID und Änderungsstempel, höchstens 10 000). Jeder Lauf trägt ein Token; ein
+     übergibt `scan_gallery` die bekannten Fotos (ID und Änderungsstempel, höchstens 100 000). Jeder Lauf trägt ein Token; ein
      `GalleryScanDone` mit altem Token wird ignoriert.
    - **Stufe 1** liefert alle MediaStore-Zeilen in Paketen (200).
    - **Stufe 2** nimmt das Analysefenster, neueste zuerst, und **überspringt** bekannte, unveränderte Fotos
@@ -413,9 +415,34 @@ Bildgröße + erzeugt Vorschaubild → Controller erstellt `Collage` mit erster 
      „scan done“ kommt schon nach dem Fenster: Fortschrittszeile, ruhige Startkarten und das Entfernen verschwundener
      Fotos (`retain`) hängen am Fenster und sollen nicht auf tausende alte Fotos warten. Der zweite Lauf zeigt keinen
      Fortschritt, zeichnet nicht je Paket neu und markiert die Vorschläge erst am Ende einmal (nur wenn er
-     Koordinaten brachte; Log `gallery: places done` und `scan: locations read=… known=… gps=… failed=… ms=…`). Widerruf,
+     Koordinaten brachte; Log `gallery: places done` und `scan: locations read=… known=… gps=… failed=… ms=…`). Endet ein
+     Ortslauf unvollständig, folgt trotzdem die Hintergrundanalyse. Widerruf,
      entzogenes Recht, Vorschläge aus, neuer Scan und `onStop` brechen ihn ab; nach einem Abbruch setzt ihn die nächste
-     Zugriffsmeldung fort. Der Desktop hat weder Fenster noch GPS und beendet den Lauf sofort.
+     Zugriffsmeldung fort. Der Desktop hat kein GPS und beendet diesen Lauf sofort; das Analysefenster (Dateidatum) und die
+     Hintergrundanalyse hat er wie Android.
+   - **Ganze Bibliothek (D-25):** Nach dem Fenster und dem Ortslauf (ohne Ortsrecht direkt nach dem Fenster)
+     analysiert `AnalyseOlder` (`analyse_older`, Kotlin `analyseOlder`) alle übrigen Fotos, neueste zuerst, mit denselben
+     Workern. Er schreibt **keine Vorschaubilder**; die Farbwerte misst Rust im Worker (`native_colors`, 256-px-Bild,
+     dieselbe `color_stats`), die Zeile hat 40 statt 26 Zahlen (`KIND_BACKLOG`). Pakete bis 64 Fotos bzw. alle 5 s; kein
+     Neuzeichnen je Paket. Vorschaubild-Anfragen, die grosse Vorschau und das Öffnen eines Vorschlags halten ihn an
+     (keine neuen Fotos, bis sie fertig sind). Gespeichert wird höchstens alle 30 s (wie im Ortslauf), beim Abbruch und am
+     Ende, nur die geänderte Datei.
+     Die Vorschläge nehmen die Ergebnisse höchstens jede Minute und am Ende auf (`publish_backlog`); während des Laufs
+     behalten die Startkarten ihren Platz (`hold_start`, erst nach der freien Wahl nach dem Fensterscan), am Ende wird einmal
+     frei gewählt. Die offene grosse Vorschau hat ihre eigene Liste und ändert sich nicht.
+     Fortschritt: „Ältere Fotos werden geprüft: n von m“ (m = Fotos ausserhalb des Fensters, bekannte zählen als erledigt).
+     „Fotos neu analysieren“ bleibt dabei möglich. Logs: `scan: backlog start / done=n of m failed=f (je Minute) / end`
+     und `gallery: older photos done`.
+     Abbruch: Entzug des Zugriffs, Vorschläge aus, „neu analysieren“, neuer Scan und `onStop` wie beim Scan; ein
+     nachträglich erlaubter Ort beendet ihn über `readLocations` (Orte zuerst, dann neu gestartet), ein entzogener über
+     einen neuen Scan. Nach einem abgebrochenen Lauf setzt ihn die nächste Zugriffsmeldung fort; bekannte, unveränderte
+     Fotos werden nicht gelesen. Laden 20 Bilder in Folge nicht, gibt der Lauf auf, speichert für diese nichts und startet
+     in dieser Sitzung nicht mehr (erst wieder nach `cancelAndClear` oder einem Prozessneustart). Fehlt beim Farbwert der
+     Speicher, bleibt die Farbe offen (`colors_deferred`) und ein späterer Lauf liest das Foto erneut.
+   - **Unlesbare Fotos:** Meldet das Dekodieren des Vorschaubilds defekte Bilddaten
+     (`ImageDecoder.DecodeException`, `SOURCE_MALFORMED_DATA`), wird das
+     Foto als unlesbar gespeichert und gilt als bekannt, bis sich sein Änderungsstempel ändert, das Modell wechselt oder
+     „Fotos neu analysieren“ läuft. Alle anderen Fehler (auch: nur die Erkennung liefert „unbekannt“) werden bei jedem Start erneut versucht.
    - **Stoppen:** `onStop` ruft `GalleryScanner.pause()`: Alle Arbeit wird abgebrochen, und bis `onStart` (`resume()`) antworten
      `scan` und `readLocations` sofort mit `done(token, false)`. So startet ein abgebrochener Scan nicht im Hintergrund neu; das
      nächste `onResume` setzt ihn fort, bereits gemeldete Fotos bleiben im Cache. Die Liste der bekannten Fotos übersteht die Pause,
@@ -539,14 +566,15 @@ Zwei Dateien im App-Verzeichnis (`Platform::data_dir`), feste Satzlängen, alle 
 | Kopf | 28 Byte: Kennung `DMLA`, Formatversion, `model_key`, Hash der Galerie-Version, Anzahl | 20 Byte: Kennung `DMLL`, Formatversion, Hash der Galerie-Version, Anzahl |
 | Satz | 125 Byte: Foto-ID, Änderungsstempel, Größe; Merker; Gesichtszahl; EXIF-Zeitzonen-Abstand; grösste Gesichtsfläche; neun Motivwerte (Natur zuerst); mittlere Sättigung, gesättigter Anteil, 12 Farbton-Anteile | 45 Byte: Foto-ID, Änderungsstempel, Größe; Merker; Breite, Länge; Höhe |
 | Prüfsumme | 8 Byte FNV-1a am Ende | ebenso |
-| Höchstzahl | 10 000 Sätze (die mit den neuesten Stempeln), 1 250 036 Byte | 100 000 Sätze (wie `MAX_GALLERY_PHOTOS`), 4 500 028 Byte |
+| Höchstzahl | 100 000 Sätze (die mit den neuesten Stempeln), 12 500 036 Byte | 100 000 Sätze (wie `MAX_GALLERY_PHOTOS`), 4 500 028 Byte |
 
 - Die Formatversionen sind getrennt: `analysis.bin` hat Version 2 (neun Motivwerte), `locations.bin` Version 1. Eine
-  Analyse im alten Format wird verworfen und neu berechnet, gespeicherte Orte bleiben lesbar.
+  Analyse im alten Format wird verworfen und neu berechnet, gespeicherte Orte bleiben lesbar. Der Merker „unlesbar“
+  kam ohne neue Formatversion dazu: Dateien ohne ihn bleiben lesbar (eine ältere App verwirft eine Datei, die ihn setzt).
   Orte hängen nicht an einer vollständigen Analyse: `locations.bin` behält auch die Orte noch nicht neu analysierter Fotos.
   Nur ein Ort, dessen Analyseeintrag einen anderen Stempel oder eine andere Grösse hat, wird nicht gespeichert.
 - Die Merker sagen, was vorhanden ist: Gesichter, Motiv, Farben (oder fehlgeschlagen), Kamera bekannt / Frontkamera,
-  EXIF-Zeitzone, fertig analysiert bzw. GPS und Höhe.
+  EXIF-Zeitzone, fertig analysiert, unlesbar bzw. GPS und Höhe.
 - Beim Lesen werden Kennung, Versionen, exakte Länge, Merker, eindeutige Foto-IDs, Wertebereiche und Prüfsumme geprüft; eine
   beschädigte oder unpassende Datei wird verworfen und gelöscht.
 - Geschrieben wird atomar (`atomic_file.rs`). Jede Datei hat eine eigene Generation: Ein Löschen entwertet ältere Schreib- und
@@ -579,9 +607,10 @@ Galerie-Version. Mit `DIMULI_MODELS_DIR` (nur Desktop) zählt weiterhin das Mani
 
 Beim Laden werden liegengebliebene `*.tmp`-Dateien entfernt.
 
-*Schreiben:* `GalleryCommand::SaveStored`, nur bei Änderungen (`AnalysisCache::changed`): während des Scans höchstens alle 5 s,
+*Schreiben:* `GalleryCommand::SaveStored`, nur die geänderte Datei (`AnalysisCache::analysis_changed` /
+`locations_changed`): während des Scans höchstens alle 5 s, in den Hintergrundläufen höchstens alle 30 s,
 nach der Farbanalyse, nach einem vollständigen Scan (sobald er Ergebnisse entfernt hat) und nach einer neuen Zustimmung. `run_store_command` prüft die Rechte im
-Moment des Schreibens. Analysen werden nur für Fotos mit Gesichtern und Motiv gespeichert; Orte nur in `locations.bin`.
+Moment des Schreibens. Analysen werden nur für Fotos mit Gesichtern und Motiv (oder als unlesbar) gespeichert; Orte nur in `locations.bin`.
 
 *Zustimmung (D-22, D-25, D-28):* `ExplainPurpose::Storage` zeigt installierten Versionen die neuen Texte einmal, ohne
 Systemdialog (Fotos, danach bei erlaubtem Ort die Ortsdaten); bis zur Antwort kommt die Erklärung bei jedem Start wieder.
@@ -609,7 +638,7 @@ Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`
 | `MIN_CELL_SIZE` | 0.05 | Feld wird beim Ziehen nicht schmaler als 5 % der Collage-Breite; in 16:9 mit vielen Bildern und maximalem Stil können Felder schon darunter starten, ihre Trennlinien bleiben dann stehen |
 | `MAX_SPACING` / `MAX_PADDING` / `MAX_CORNER_RADIUS` | 0.05 / 0.1 / 0.1 | Grenzen des gespeicherten Stils (Schieberegler); wirksam wird der Stil über `effective_style` |
 | `MAX_ZOOM` | 5.0 | Sinnvolle Obergrenze für Pinch-Zoom |
-| `ANALYSIS_DAYS` / `ANALYSIS_MAX_PHOTOS` | 730 Tage / 3000 | Fenster der teuren Analyse (EXIF, GPS, Gesichter, Farben; D-25); ältere Fotos haben MediaStore-Daten und, mit Ortsfreigabe, Ort und Höhe |
+| `ANALYSIS_DAYS` / `ANALYSIS_MAX_PHOTOS` | 730 Tage / 3000 | Fenster, das zuerst analysiert wird (D-25); alle übrigen Fotos folgen im Hintergrund |
 | `MAX_GALLERY_PHOTOS` | 100 000 | Obergrenze der Fotos im Zustand |
 | `SUGGEST_DEBOUNCE_MS` | 300 ms | Vorschläge höchstens so oft neu berechnen |
 | `PREVIEW_LONG_EDGE` / `MAX_PREVIEWS` | 360 px / 60 | Mini-Vorschauen im Speicher; sichtbare werden nie verdrängt |
@@ -618,8 +647,9 @@ Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`
 | `SCENE_PREFILTER` | 0,200 | Ab diesem Wert des kleinen Modells läuft das grosse |
 | `MAX_ANALYSIS_EDGE` | 512 px | Längste Kante eines Vorschaubilds für die Erkennung |
 | `MAX_THUMBNAIL_REQUEST` | 64 | Fotos je Vorschaubild-Anfrage |
-| `SAVE_INTERVAL` | 5 s | Höchstens so oft wird während des Scans gespeichert |
-| `MAX_ANALYSIS_RECORDS` | 10 000 | Sätze in `analysis.bin` |
+| `SAVE_INTERVAL` / `BACKGROUND_SAVE_INTERVAL` | 5 s / 30 s | Höchstens so oft wird während des Scans bzw. der Hintergrundläufe gespeichert |
+| `BACKLOG_PUBLISH_INTERVAL` | 60 s | So oft nehmen die Vorschläge die Ergebnisse der Hintergrundanalyse auf |
+| `MAX_ANALYSIS_RECORDS` | 100 000 | Sätze in `analysis.bin`, wie `MAX_GALLERY_PHOTOS` |
 | `MAX_LOCATION_RECORDS` | 100 000 | Sätze in `locations.bin`: ein Ort je Foto im Zustand, damit keiner bei jedem Start neu gelesen wird |
 | `LARGE_LONG_EDGE` / `MAX_SOURCE_EDGE` | 1280 px / 1024 px | Große Vorschau und ihre Fotos |
 | `MAX_BATCH_ROWS` | 1000 | Größte Zeilenzahl eines JNI-Pakets |

@@ -285,6 +285,11 @@ pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
 }
 
 /// "1 Bild" / "n Bilder".
+/// The line shown while the photos outside the window are analysed in the background.
+pub(crate) fn older_progress(done: u32, total: u32) -> String {
+    format!("Ältere Fotos werden geprüft: {done} von {total}")
+}
+
 /// The line shown while the gallery is scanned; without numbers until the total is known.
 pub(crate) fn scan_progress(progress: Option<(u32, u32)>) -> String {
     match progress {

@@ -20,7 +20,7 @@ use slint::android::AndroidApp;
 use super::large_event::{large_image_event, large_size_is_valid};
 use super::native_events::{
     MAX_BATCH_ROWS, MAX_BATCH_STRINGS, STRIDE, access_facts, analyse_input_is_valid,
-    analysis_words, front_camera_code, gallery_batch_event, gallery_progress_event,
+    analysis_words, color_words, front_camera_code, gallery_batch_event, gallery_progress_event,
     images_picked_event, pick_failed_event, read_limited, recognise_words, saved_event,
     shared_event,
 };
@@ -427,6 +427,50 @@ impl Platform for AndroidPlatform {
         }
     }
 
+    /// Starts the background Kotlin `analyseOlder` operation.
+    fn analyse_older(
+        &self,
+        token: u64,
+        with_location: bool,
+        window: ScanWindow,
+        known: &[KnownPhoto],
+    ) {
+        let max = i32::try_from(window.max_photos).unwrap_or(i32::MAX);
+        let (ids, stamps): (Vec<_>, Vec<_>) = known
+            .iter()
+            .filter_map(|photo| i64::try_from(photo.id).ok().map(|id| (id, photo.stamp)))
+            .unzip();
+        let result = i64::try_from(token).ok().map(|jni_token| {
+            self.with_activity(|env, activity| {
+                let id_array = env.new_long_array(ids.len())?;
+                id_array.set_region(env, 0, &ids)?;
+                let stamp_array = env.new_long_array(stamps.len())?;
+                stamp_array.set_region(env, 0, &stamps)?;
+                env.call_method(
+                    activity,
+                    jni_str!("analyseOlder"),
+                    jni_sig!((token: jlong, location: jboolean, since: jlong, max: jint, ids: jlong[], stamps: jlong[]) -> void),
+                    &[
+                        JValue::Long(jni_token),
+                        JValue::Bool(with_location),
+                        JValue::Long(window.since_utc_ms),
+                        JValue::Int(max),
+                        JValue::Object(&id_array),
+                        JValue::Object(&stamp_array),
+                    ],
+                )?;
+                Ok(())
+            })
+        });
+        if !matches!(result, Some(Ok(()))) {
+            log::error!("cannot start analysing older photos");
+            post_event(PlatformEvent::GalleryScanDone {
+                token,
+                complete: false,
+            });
+        }
+    }
+
     /// Starts the background Kotlin `readLocations` operation.
     fn read_locations(&self, token: u64, window: Option<ScanWindow>, known: &[KnownPhoto]) {
         let all_photos = window.is_none();
@@ -593,7 +637,7 @@ impl Platform for AndroidPlatform {
 
 // jni 0.22.4's macro expansion calls AtomicBool::fetch_update (deprecated since Rust 1.99).
 #[allow(deprecated)]
-const NATIVES: [jni::NativeMethod<'static>; 14] = [
+const NATIVES: [jni::NativeMethod<'static>; 15] = [
     native_method! {
         fn native_large_image(token: jlong, id: jlong, width: jint, height: jint, pixels: jbyte[]),
         fn = native_large_image,
@@ -662,6 +706,11 @@ const NATIVES: [jni::NativeMethod<'static>; 14] = [
     native_method! {
         fn native_large_runs() -> jlong,
         fn = native_large_runs,
+        error_policy = LogErrorAndDefault
+    },
+    native_method! {
+        fn native_colors(pixels: jbyte[], width: jint, height: jint) -> jlong[],
+        fn = native_colors,
         error_policy = LogErrorAndDefault
     },
 ];
@@ -854,6 +903,27 @@ fn native_analyse<'local>(
         if let Some(failure) = recognizer.and_then(Recognizer::take_failure) {
             log::error!("recognition: analysis failed: {failure}");
         }
+    }
+    let words = env.new_long_array(result.len())?;
+    words.set_region(env, 0, &result)?;
+    Ok(words)
+}
+
+/// Measures the colours of one RGBA preview on the calling Kotlin worker (see [`color_words`]); for the
+/// background pass, which writes no thumbnail to measure them from. Returns data only.
+fn native_colors<'local>(
+    env: &mut Env<'local>,
+    _this: JObject<'local>,
+    pixels: JByteArray<'local>,
+    width: i32,
+    height: i32,
+) -> jni::errors::Result<JLongArray<'local>> {
+    let mut result = color_words(&[], 0, 1);
+    // Check the sizes before copying the buffer out of the JVM.
+    if analyse_input_is_valid(width, height, pixels.len(env)?)
+        && let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height))
+    {
+        result = color_words(&env.convert_byte_array(&pixels)?, width, height);
     }
     let words = env.new_long_array(result.len())?;
     words.set_region(env, 0, &result)?;

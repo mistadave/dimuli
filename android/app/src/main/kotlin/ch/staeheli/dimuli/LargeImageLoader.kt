@@ -20,7 +20,12 @@ import kotlin.math.roundToInt
  * Decodes the photos of the large suggestion preview, one at a time on its own thread, and hands their
  * pixels to Rust. Nothing is written to disk and nothing about the photos is logged.
  */
-internal class LargeImageLoader(private val resolver: ContentResolver, private val sink: Sink) {
+internal class LargeImageLoader(
+    private val resolver: ContentResolver,
+    /** Called with true when a load starts and with false when it ends, on the loader thread. */
+    private val busy: (Boolean) -> Unit,
+    private val sink: Sink,
+) {
     /** [rgba] is null if the photo cannot be read; then [width] and [height] are 0. */
     fun interface Sink {
         fun image(token: Long, id: Long, width: Int, height: Int, rgba: ByteArray?)
@@ -41,7 +46,14 @@ internal class LargeImageLoader(private val resolver: ContentResolver, private v
         }
         if (edge !in 1..MAX_EDGE) return
         try {
-            executor.execute { run(mine, token, ids, edge) }
+            executor.execute {
+                busy(true)
+                try {
+                    run(mine, token, ids, edge)
+                } finally {
+                    busy(false)
+                }
+            }
         } catch (_: RejectedExecutionException) {
             // Shutting down.
         }

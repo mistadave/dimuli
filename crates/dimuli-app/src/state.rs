@@ -1128,11 +1128,14 @@ impl AppState {
 
     /// The command storing the results, if they may be stored and something changed since the last one.
     pub(crate) fn save_command(&mut self) -> Option<GalleryCommand> {
-        if !self.stored_rights().analysis || !self.gallery.cache.changed {
+        if !self.stored_rights().analysis || !self.gallery.cache.changed() {
             return None;
         }
-        self.gallery.cache.changed = false;
-        Some(GalleryCommand::SaveStored)
+        let cache = &mut self.gallery.cache;
+        Some(GalleryCommand::SaveStored {
+            analysis: std::mem::take(&mut cache.analysis_changed),
+            locations: std::mem::take(&mut cache.locations_changed),
+        })
     }
 
     /// Takes over the loaded results, unless the rights or the gallery changed meanwhile.
@@ -1156,6 +1159,14 @@ impl AppState {
 
     /// Reports a failed deletion of stored results; other store events need no reaction here.
     pub(crate) fn store_event(&mut self, event: &StoreEvent) {
+        // The file is still outdated: the next regular save writes it. Nothing is retried from here.
+        if let StoreEvent::SaveFailed { locations } = *event {
+            if locations {
+                self.gallery.cache.locations_changed = true;
+            } else {
+                self.gallery.cache.analysis_changed = true;
+            }
+        }
         if matches!(event, StoreEvent::DeleteFailed { .. }) {
             self.show_error(texts::STORE_DELETE_FAILED);
         }
@@ -1314,7 +1325,13 @@ impl AppState {
                 return self.start_gallery_scan();
             }
             return Vec::new();
-        } else if !allowed && self.gallery.reading_older_places() {
+        } else if !allowed
+            && (self.gallery.reading_older_places()
+                || self.gallery.pending
+                    == Some(ScanKind::Backlog {
+                        with_location: true,
+                    }))
+        {
             // Replacing the pass stops it at the platform.
             return self.start_gallery_scan();
         }
@@ -1336,7 +1353,21 @@ impl AppState {
                 return self.start_older_read();
             }
         }
+        if !self.gallery.backlog_read {
+            if self.gallery.analysing_older() {
+                // Like above.
+                self.gallery.resume_seen = true;
+            } else if !self.gallery.reading_older_places() {
+                return self.start_backlog();
+            }
+        }
         Vec::new()
+    }
+
+    /// Makes the results of the running background analysis visible to the suggestions.
+    pub(crate) fn publish_backlog(&mut self) {
+        self.gallery.dirty |=
+            std::mem::take(&mut self.gallery.backlog_found) && !self.gallery.photos.is_empty();
     }
 
     pub(crate) fn gallery_batch(&mut self, batch: GalleryBatch) {
@@ -1345,9 +1376,17 @@ impl AppState {
             // The background pass marks the suggestions once, when it ends.
             let older = batch.kind == BatchKind::Locations && self.gallery.reading_older_places();
             let found = older && allowed && batch.photos.iter().any(|photo| photo.gps.is_some());
+            // While the background analysis runs, its results are published at intervals.
+            let backlog = batch.kind == BatchKind::Backlog || self.gallery.analysing_older();
+            let analysed = batch
+                .photos
+                .iter()
+                .any(|photo| photo.faces.is_some() || photo.scene.is_some());
             self.gallery.merge(batch, allowed);
             if older {
                 self.gallery.older_found |= found;
+            } else if backlog {
+                self.gallery.backlog_found |= analysed;
             } else {
                 self.gallery.dirty = true;
             }
@@ -1471,7 +1510,12 @@ impl AppState {
                 gallery.cache.store_colors(id, Some(stats));
             }
         }
-        gallery.dirty = true;
+        // Colours of older photos wait for the next publication, those of the window do not.
+        if gallery.analysing_older() && !gallery.holding_start {
+            gallery.backlog_found = true;
+        } else {
+            gallery.dirty = true;
+        }
     }
 
     pub(crate) fn analyze_spawn_failed(&mut self) {
@@ -1647,8 +1691,10 @@ impl AppState {
     }
 
     fn finish_scan(&mut self, kind: ScanKind, complete: bool) -> Vec<GalleryCommand> {
-        if kind == ScanKind::OlderLocations {
-            return self.finish_older_read(complete);
+        match kind {
+            ScanKind::OlderLocations => return self.finish_older_read(complete),
+            ScanKind::Backlog { .. } => return self.finish_backlog(complete),
+            ScanKind::Scan { .. } | ScanKind::Locations => {}
         }
         self.gallery.scanning = false;
         self.gallery.progress = None;
@@ -1673,13 +1719,13 @@ impl AppState {
                 self.gallery.complete_scan();
                 // Dropped results must leave the files now; no later batch may follow.
                 let mut commands: Vec<_> = self.save_command().into_iter().collect();
-                if allowed {
-                    if with_location {
-                        self.gallery.locations_read = true;
-                        commands.extend(self.start_older_read());
-                    } else if !self.gallery.locations_read {
-                        commands.extend(self.start_location_read());
-                    }
+                if !allowed {
+                    commands.extend(self.start_backlog());
+                } else if with_location {
+                    self.gallery.locations_read = true;
+                    commands.extend(self.start_older_read());
+                } else if !self.gallery.locations_read {
+                    commands.extend(self.start_location_read());
                 }
                 return commands;
             }
@@ -1691,9 +1737,13 @@ impl AppState {
                 if complete && allowed {
                     return self.start_older_read();
                 }
+                // The older photos must not depend on the places.
+                if can_scan {
+                    return self.start_backlog();
+                }
             }
-            // Handled above: it must not touch the state of the scan.
-            ScanKind::OlderLocations => {}
+            // Handled above: they must not touch the state of the scan.
+            ScanKind::OlderLocations | ScanKind::Backlog { .. } => {}
         }
         Vec::new()
     }
@@ -1708,7 +1758,47 @@ impl AppState {
         }
         self.gallery.dirty |=
             std::mem::take(&mut self.gallery.older_found) && !self.gallery.photos.is_empty();
+        // Also after a failed read: the older photos must not depend on the places. A stopped platform
+        // refuses the pass, and the next access report asks again.
+        if can_scan {
+            self.start_backlog()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn finish_backlog(&mut self, complete: bool) -> Vec<GalleryCommand> {
+        let can_scan = self.settings.gallery.suggestions && self.gallery.access.readable();
+        let resumed = std::mem::take(&mut self.gallery.resume_seen);
+        self.gallery.progress = None;
+        self.gallery.backlog_read = complete;
+        if !complete && resumed && can_scan {
+            return self.start_backlog();
+        }
+        // A stopped pass publishes nothing: nobody looks, and the next one does. A complete one always
+        // picks freely over the whole gallery, also if the last publication already had every result.
+        if complete {
+            self.gallery.backlog_found = false;
+            self.gallery.dirty |= !self.gallery.photos.is_empty();
+        }
         Vec::new()
+    }
+
+    /// Starts the background analysis of the photos outside the window, behind everything else. Like
+    /// [`AppState::start_older_read`] it keeps open thumbnail requests.
+    fn start_backlog(&mut self) -> Vec<GalleryCommand> {
+        if self.gallery.backlog_read {
+            return Vec::new();
+        }
+        let with_location = self.location_allowed();
+        self.gallery.scan_token = self.gallery.scan_token.wrapping_add(1);
+        self.gallery.resume_seen = false;
+        self.gallery.progress = None;
+        self.gallery.pending = Some(ScanKind::Backlog { with_location });
+        vec![GalleryCommand::AnalyseOlder {
+            token: self.gallery.scan_token,
+            with_location,
+        }]
     }
 
     /// Starts the pass over all places. It runs behind the finished scan: unlike `next_scan_token` it keeps
@@ -1733,7 +1823,9 @@ impl AppState {
     }
 
     pub(crate) fn known_photos(&self, with_location: bool) -> Vec<crate::platform::KnownPhoto> {
-        self.gallery.cache.known(with_location, 10_000)
+        self.gallery
+            .cache
+            .known(with_location, crate::gallery::MAX_GALLERY_PHOTOS)
     }
 
     pub(crate) fn known_locations(&self) -> Vec<crate::platform::KnownPhoto> {
@@ -1761,6 +1853,7 @@ impl AppState {
         self.gallery.holding_start = true;
         self.gallery.scan_complete = false;
         self.gallery.older_read = false;
+        self.gallery.backlog_read = false;
         self.gallery.seen.clear();
         self.gallery.pending = Some(ScanKind::Scan { with_location });
         vec![GalleryCommand::Scan {
@@ -1829,7 +1922,7 @@ impl AppState {
             Permission::Photos => {
                 if stores {
                     self.answer_storage(StorageConsent::Allowed);
-                    self.gallery.cache.changed = true;
+                    self.gallery.cache.mark_changed();
                 }
                 if purpose == ExplainPurpose::Storage {
                     self.offer_renewal();
@@ -1852,7 +1945,7 @@ impl AppState {
                 if stores {
                     self.settings.gallery.location_consent_version = CONSENT_TEXT_VERSION;
                     self.settings_unsaved = true;
-                    self.gallery.cache.changed = true;
+                    self.gallery.cache.mark_changed();
                 }
                 if purpose == ExplainPurpose::Request {
                     commands.push(GalleryCommand::RequestLocation);
@@ -3524,12 +3617,271 @@ mod tests {
 
         let mut s = reading_older_places();
         places_batch(&mut s);
-        s.gallery_scan_done(2, false);
+        assert!(s.gallery_scan_done(2, false).contains(&older(3, true)));
         assert!(s.gallery.dirty, "what was read counts");
         assert_eq!(
             s.gallery_access_changed(readable_gallery(true)),
-            [GalleryCommand::ReadOlderLocations { token: 3 }]
+            [GalleryCommand::ReadOlderLocations { token: 4 }]
         );
+    }
+
+    // --- background analysis of the photos outside the window ---
+
+    /// A consented app whose window scan just finished; the background analysis runs with token 2. The
+    /// gallery holds twelve photos of three old days, none analysed.
+    fn analysing_older(location: bool) -> AppState {
+        let mut s = answered_state();
+        if location {
+            s.settings.gallery.location = LocationConsent::Granted;
+        }
+        s.start_gallery(readable_gallery(location));
+        s.gallery_batch(GalleryBatch {
+            kind: BatchKind::Base,
+            photos: (0..12)
+                .map(|n| {
+                    let mut photo = old_photo(n + 1, i64::try_from(n / 4).unwrap_or(0) * 40);
+                    // Hours apart, so that they do not count as one series.
+                    if let Some(taken) = &mut photo.taken_utc_ms {
+                        *taken += i64::try_from(n % 4).unwrap_or(0) * 3_600_000;
+                    }
+                    photo
+                })
+                .collect(),
+        });
+        let mut commands = s.gallery_scan_done(1, true);
+        if location {
+            assert!(commands.contains(&GalleryCommand::ReadOlderLocations { token: 2 }));
+            commands = s.gallery_scan_done(2, true);
+        }
+        let token = if location { 3 } else { 2 };
+        assert!(commands.contains(&older(token, location)), "{commands:?}");
+        assert!(s.gallery.analysing_older() && !s.gallery.scanning && s.gallery.scan_complete);
+        s
+    }
+
+    /// Analysis results of the background pass: animals on every photo.
+    fn animals(ids: std::ops::RangeInclusive<u64>) -> GalleryBatch {
+        let mut scores = [0.0; collage_core::suggest::SceneInfo::COUNT];
+        if let Some(animal) = scores.get_mut(6) {
+            *animal = 0.99;
+        }
+        GalleryBatch {
+            kind: BatchKind::Backlog,
+            photos: ids
+                .map(|id| PhotoRecord {
+                    id,
+                    analysed: true,
+                    faces: Some(collage_core::suggest::FaceInfo {
+                        count: 0,
+                        largest_area: 0.0,
+                    }),
+                    scene: collage_core::suggest::SceneInfo::from_scores(scores),
+                    colors: Some(some_colors()),
+                    ..PhotoRecord::default()
+                })
+                .collect(),
+        }
+    }
+
+    fn recompute(s: &mut AppState) -> bool {
+        let Some(job) = s.begin_suggest(Date::from_days(16_290)) else {
+            return false;
+        };
+        s.finish_suggest(crate::gallery::run_suggest(job));
+        true
+    }
+
+    fn has_animals(s: &AppState) -> bool {
+        s.gallery
+            .suggestions
+            .iter()
+            .any(|item| item.criterion == Criterion::Animals)
+    }
+
+    #[test]
+    fn old_photos_become_motif_cards_at_intervals_and_at_the_end() {
+        let mut s = analysing_older(false);
+        assert!(recompute(&mut s));
+        assert!(!has_animals(&s));
+        s.gallery_batch(animals(1..=3));
+        assert!(!recompute(&mut s), "a batch does not recompute");
+        s.publish_backlog();
+        assert!(recompute(&mut s));
+        assert!(has_animals(&s));
+        s.publish_backlog();
+        assert!(!recompute(&mut s), "nothing new since");
+
+        s.gallery_batch(animals(4..=12));
+        s.gallery_scan_done(2, true);
+        assert!(s.gallery.backlog_read && !s.gallery.analysing_older());
+        assert!(recompute(&mut s), "once at the end");
+        assert!(!recompute(&mut s));
+        assert_eq!(s.known_photos(false).len(), 12, "never read again");
+        assert!(s.gallery_access_changed(readable_gallery(false)).is_empty());
+    }
+
+    #[test]
+    fn start_cards_and_an_open_preview_stay_while_older_photos_are_analysed() {
+        let mut s = analysing_older(false);
+        assert!(recompute(&mut s), "the free pick after the window scan");
+        let start = s.gallery.start_cards.clone();
+        assert!(!start.is_empty());
+        let key = s.gallery.card_keys.key(&start[0].photos).unwrap();
+        assert!(s.view_suggestion(key));
+        let viewed: Vec<_> = s.viewer.as_ref().unwrap().items.clone();
+
+        s.gallery_batch(animals(1..=12));
+        s.publish_backlog();
+        assert!(recompute(&mut s));
+        assert!(has_animals(&s));
+        assert_eq!(s.gallery.start_cards.get(..start.len()), Some(&start[..]));
+        assert_eq!(s.viewer.as_ref().unwrap().items, viewed);
+    }
+
+    #[test]
+    fn a_complete_background_analysis_picks_again_after_the_last_publication() {
+        let mut s = analysing_older(false);
+        recompute(&mut s);
+        s.gallery_batch(animals(1..=12));
+        s.publish_backlog();
+        assert!(recompute(&mut s));
+        s.gallery_scan_done(2, true);
+        assert!(!s.gallery.hold_start());
+        assert!(recompute(&mut s), "the free pick at the end");
+    }
+
+    #[test]
+    fn a_failed_location_pass_does_not_hold_back_the_older_photos() {
+        let mut s = reading_older_places();
+        assert!(s.gallery_scan_done(2, false).contains(&older(3, true)));
+        // Refused by a stopped platform: no loop, and the next access report asks for the places again.
+        assert!(s.gallery_scan_done(3, false).is_empty());
+        assert_eq!(
+            s.gallery_access_changed(readable_gallery(true)),
+            [GalleryCommand::ReadOlderLocations { token: 4 }]
+        );
+
+        // The same for the places of the window.
+        let mut s = analysing_older(false);
+        s.settings.gallery.location = LocationConsent::Granted;
+        s.gallery_access_changed(readable_gallery(true));
+        assert!(s.gallery_scan_done(3, false).contains(&older(4, true)));
+    }
+
+    #[test]
+    fn a_failed_save_is_due_again_with_the_next_regular_save() {
+        for locations in [false, true] {
+            let mut s = analysing_older(false);
+            s.settings.gallery.storage = StorageConsent::Allowed;
+            s.gallery.cache.analysis_changed = false;
+            s.gallery.cache.locations_changed = false;
+            s.store_event(&StoreEvent::SaveFailed { locations });
+            assert_eq!(s.gallery.cache.analysis_changed, !locations);
+            assert_eq!(s.gallery.cache.locations_changed, locations);
+        }
+    }
+
+    #[test]
+    fn deferred_colours_are_not_stored_as_failed() {
+        let mut s = analysing_older(false);
+        let mut batch = animals(1..=2);
+        for (record, deferred) in batch.photos.iter_mut().zip([true, false]) {
+            record.colors = None;
+            record.colors_deferred = deferred;
+        }
+        s.gallery_batch(batch);
+        assert!(!s.gallery.cache.entries[&1].colors_failed);
+        assert!(s.gallery.cache.entries[&2].colors_failed);
+        let known: Vec<_> = s.known_photos(false).iter().map(|p| p.id).collect();
+        assert_eq!(known, [2]);
+    }
+
+    #[test]
+    fn a_stopped_background_analysis_saves_and_continues_after_the_resume() {
+        let mut s = analysing_older(false);
+        s.settings.gallery.storage = StorageConsent::Allowed;
+        s.gallery_batch(animals(1..=3));
+        let commands = s.gallery_scan_done(2, false);
+        assert!(
+            matches!(commands.as_slice(), [GalleryCommand::SaveStored { .. }]),
+            "{commands:?}"
+        );
+        assert!(s.gallery.pending.is_none());
+        assert_eq!(
+            s.gallery_access_changed(readable_gallery(false)),
+            [older(3, false)]
+        );
+        assert_eq!(s.known_photos(false).len(), 3);
+
+        // The access report may also come before the end of the cancelled pass.
+        assert!(s.gallery_access_changed(readable_gallery(false)).is_empty());
+        assert!(s.gallery_scan_done(3, false).contains(&older(4, false)));
+        // Without a resume a failed pass does not loop.
+        assert!(s.gallery_scan_done(4, false).is_empty());
+    }
+
+    #[test]
+    fn granting_location_during_the_background_analysis_reads_places_first() {
+        let mut s = analysing_older(false);
+        s.settings.gallery.location = LocationConsent::Granted;
+        assert_eq!(
+            s.gallery_access_changed(readable_gallery(true)),
+            [GalleryCommand::ReadLocations { token: 3 }]
+        );
+        assert!(s.gallery_scan_done(2, false).is_empty());
+        assert!(
+            s.gallery_scan_done(3, true)
+                .contains(&GalleryCommand::ReadOlderLocations { token: 4 })
+        );
+        assert!(s.gallery_scan_done(4, true).contains(&older(5, true)));
+    }
+
+    #[test]
+    fn taking_the_location_back_restarts_without_places() {
+        for by_switch in [true, false] {
+            let mut s = analysing_older(true);
+            let commands = if by_switch {
+                s.set_location_enabled(false)
+            } else {
+                s.gallery_access_changed(readable_gallery(false))
+            };
+            assert!(commands.contains(&GalleryCommand::Scan {
+                token: 4,
+                with_location: false
+            }));
+            // A late batch of the replaced pass brings no place back.
+            let mut late = animals(1..=1);
+            late.photos[0].location_read = true;
+            late.photos[0].gps = Some(collage_core::suggest::GeoPoint {
+                lat: 46.0,
+                lon: 8.0,
+            });
+            s.gallery_batch(late);
+            assert!(s.gallery.photos.values().all(|p| p.gps.is_none()));
+            assert!(s.known_locations().is_empty());
+            assert!(s.gallery_scan_done(4, true).contains(&older(5, false)));
+        }
+    }
+
+    #[test]
+    fn revoke_switch_off_and_reanalyse_drop_the_background_analysis() {
+        let stops: [fn(&mut AppState) -> Vec<GalleryCommand>; 3] = [
+            |s| s.gallery_access_changed(AccessFacts::default()),
+            |s| s.set_suggestions_enabled(false),
+            |s| {
+                s.screen = Screen::Settings;
+                s.reanalyse_photos()
+            },
+        ];
+        for stop in stops {
+            let mut s = analysing_older(false);
+            let commands = stop(&mut s);
+            assert!(commands.contains(&GalleryCommand::CancelScan));
+            assert!(!s.gallery.analysing_older());
+            s.gallery_batch(animals(1..=12));
+            assert!(s.gallery.cache.entries.is_empty());
+            assert!(s.gallery_scan_done(2, false).is_empty());
+        }
     }
 
     #[test]
@@ -3555,6 +3907,13 @@ mod tests {
         }
     }
 
+    fn older(token: u64, with_location: bool) -> GalleryCommand {
+        GalleryCommand::AnalyseOlder {
+            token,
+            with_location,
+        }
+    }
+
     fn scan_command(token: u64, with_location: bool) -> Vec<GalleryCommand> {
         vec![GalleryCommand::Scan {
             token,
@@ -3577,7 +3936,7 @@ mod tests {
         );
         assert!(s.gallery_scan_done(1, false).is_empty());
         assert!(s.gallery.scanning && !s.gallery.scan_complete);
-        assert!(s.gallery_scan_done(2, true).is_empty());
+        assert_eq!(s.gallery_scan_done(2, true), [older(3, false)]);
         assert!(!s.gallery.scanning && s.gallery.scan_complete);
     }
 
@@ -3588,22 +3947,22 @@ mod tests {
         s.start_gallery(readable_gallery(false));
         assert_eq!(
             s.gallery_scan_done(1, true),
-            [] as [GalleryCommand; 0],
-            "no location yet, nothing follows"
+            [older(2, false)],
+            "no location yet: the older photos follow"
         );
-        // The location grant arrives later and starts a location-only run (token 2).
+        // The location grant arrives later and starts a location-only run (token 3).
         assert_eq!(
             s.gallery_access_changed(readable_gallery(true)),
-            [GalleryCommand::ReadLocations { token: 2 }]
+            [GalleryCommand::ReadLocations { token: 3 }]
         );
-        // The user turns location off: a new scan (token 3) supersedes the read.
+        // The user turns location off: a new scan (token 4) supersedes the read.
         assert_eq!(
             s.set_location_enabled(false),
-            with_deletion(scan_command(3, false))
+            with_deletion(scan_command(4, false))
         );
-        assert!(s.gallery_scan_done(2, false).is_empty());
+        assert!(s.gallery_scan_done(3, false).is_empty());
         assert!(s.gallery.scanning && s.gallery.pending.is_some());
-        assert!(s.gallery_scan_done(3, true).is_empty());
+        assert_eq!(s.gallery_scan_done(4, true), [older(5, false)]);
         assert!(s.gallery.scan_complete && !s.gallery.scanning);
     }
 
@@ -3709,7 +4068,7 @@ mod tests {
         s.start_gallery(readable_gallery(false));
         // E.g. a permission dialog closes while the scan runs.
         assert!(s.gallery_access_changed(readable_gallery(false)).is_empty());
-        assert!(s.gallery_scan_done(1, true).is_empty());
+        assert_eq!(s.gallery_scan_done(1, true), [older(2, false)]);
         assert!(s.gallery.scan_complete && !s.gallery.scanning && !s.gallery.resume_seen);
     }
 
@@ -3784,11 +4143,11 @@ mod tests {
             ]
         );
         assert!(s.gallery_access_changed(partial).is_empty());
-        assert!(s.gallery_scan_done(1, true).is_empty());
+        assert_eq!(s.gallery_scan_done(1, true), [older(2, false)]);
         assert_eq!(
             s.gallery_access_changed(partial),
             [GalleryCommand::Scan {
-                token: 2,
+                token: 3,
                 with_location: false
             }]
         );
@@ -4448,7 +4807,7 @@ mod tests {
                 DELETE_ALL
             ]
         );
-        assert!(s.gallery_scan_done(1, true).is_empty());
+        assert_eq!(s.gallery_scan_done(1, true), [older(2, false)]);
     }
 
     #[test]
@@ -7875,7 +8234,9 @@ mod tests {
     }
 
     fn saves(commands: &[GalleryCommand]) -> bool {
-        commands.contains(&GalleryCommand::SaveStored)
+        commands
+            .iter()
+            .any(|command| matches!(command, GalleryCommand::SaveStored { .. }))
     }
 
     /// Starts the app and reports one fully analysed photo, like a scan would.
@@ -7939,7 +8300,10 @@ mod tests {
         let mut state = old_installation(LocationConsent::Unasked);
         scan_one(&mut state, false);
         let commands = state.explainer_continue();
-        assert_eq!(commands, [GalleryCommand::SaveStored]);
+        assert!(matches!(
+            commands.as_slice(),
+            [GalleryCommand::SaveStored { .. }]
+        ));
         assert_eq!(state.settings.gallery.storage, StorageConsent::Allowed);
         assert!(state.take_unsaved_settings());
     }

@@ -47,6 +47,10 @@ thread_local! {
 
 /// How often a running scan writes its results to the storage.
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
+/// The same during the background passes, whose files hold the whole gallery.
+const BACKGROUND_SAVE_INTERVAL: Duration = Duration::from_secs(30);
+/// How often the suggestions take in the results of the background analysis.
+const BACKLOG_PUBLISH_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Stored results are read once, before the first gallery scan of the process.
 #[derive(Debug, Default)]
@@ -185,6 +189,8 @@ pub(crate) struct Controller {
     load: RefCell<StoredLoad>,
     /// Limits the writes of a running scan to one per [`SAVE_INTERVAL`].
     save_timer: slint::Timer,
+    /// Recomputes the suggestions once per [`BACKLOG_PUBLISH_INTERVAL`] of the background analysis.
+    publish_timer: slint::Timer,
     /// Photos and locations in the files written last, for the log.
     saved_counts: Cell<(usize, usize)>,
     state: RefCell<AppState>,
@@ -213,6 +219,7 @@ impl Controller {
             store,
             load: RefCell::default(),
             save_timer: slint::Timer::default(),
+            publish_timer: slint::Timer::default(),
             saved_counts: Cell::new((0, 0)),
             state: RefCell::new(AppState::new()),
             models: Models::new(),
@@ -660,19 +667,22 @@ impl Controller {
             PlatformEvent::GalleryAccessChanged(facts) => {
                 self.update_gallery(|state| state.gallery_access_changed(facts));
             }
-            // Background places change nothing visible until their pass ends; no redraw per batch.
+            // Background results change nothing visible at once; no redraw per batch.
             PlatformEvent::GalleryBatch(batch)
-                if batch.kind == BatchKind::Locations
-                    && self.state.borrow().gallery.reading_older_places() =>
+                if batch.kind == BatchKind::Backlog
+                    || (batch.kind == BatchKind::Locations
+                        && self.state.borrow().gallery.reading_older_places()) =>
             {
                 self.state.borrow_mut().gallery_batch(batch);
                 self.schedule_save();
+                self.schedule_publish();
             }
             PlatformEvent::GalleryBatch(batch) => {
                 self.update(|state| state.gallery_batch(batch));
                 self.schedule_analyze();
                 self.schedule_suggest();
                 self.schedule_save();
+                self.schedule_publish();
             }
             PlatformEvent::GalleryProgress { token, done, total } => {
                 self.update(|state| state.gallery_progress(token, done, total));
@@ -700,18 +710,27 @@ impl Controller {
                     )
                 };
                 // A different label for the background pass: scripts time the scan by its line.
-                let pass = if self.state.borrow().gallery.reading_older_places() {
-                    "places"
-                } else {
-                    "scan"
+                let pass = {
+                    let gallery = &self.state.borrow().gallery;
+                    if gallery.reading_older_places() {
+                        "places"
+                    } else if gallery.analysing_older() {
+                        "older photos"
+                    } else {
+                        "scan"
+                    }
                 };
                 log::info!(
                     "gallery: {pass} done complete={complete} photos={photos} gps={gps} after {elapsed} ms"
                 );
                 self.update_gallery(|state| state.gallery_scan_done(token, complete));
                 // A location read may follow the scan; report once everything is in, or as soon
-                // as a pass fails.
-                if !complete || self.state.borrow().gallery.pending.is_none() {
+                // as a pass fails. The background analysis reads no new places.
+                let places_in = {
+                    let gallery = &self.state.borrow().gallery;
+                    gallery.pending.is_none() || gallery.analysing_older()
+                };
+                if pass != "older photos" && (!complete || places_in) {
                     self.log_places();
                 }
             }
@@ -797,6 +816,20 @@ impl Controller {
                     let known = self.state.borrow().known_locations();
                     self.platform.read_locations(token, None, &known);
                 }
+                GalleryCommand::AnalyseOlder {
+                    token,
+                    with_location,
+                } => {
+                    self.gallery_started.set(Some(Instant::now()));
+                    // Places are the business of the location passes: an analysis is enough here.
+                    let known = self.state.borrow().known_photos(false);
+                    self.platform.analyse_older(
+                        token,
+                        with_location,
+                        analysis_window(now_ms()),
+                        &known,
+                    );
+                }
                 GalleryCommand::PrepareThumbnails { ids } => {
                     let with_location = self.state.borrow().location_allowed();
                     self.platform.prepare_thumbnails(&ids, with_location);
@@ -818,10 +851,10 @@ impl Controller {
                         None => log::error!("no gallery store: cannot delete stored results"),
                     }
                 }
-                command @ GalleryCommand::SaveStored => {
+                command @ GalleryCommand::SaveStored { .. } => {
                     if self.load.borrow().running() {
                         // Writing now would replace the files with less than they hold.
-                        self.state.borrow_mut().gallery.cache.changed = true;
+                        self.state.borrow_mut().gallery.cache.mark_changed();
                     } else if let Some(store) = &self.store {
                         run_store_command(store, &command, &self.state.borrow());
                     }
@@ -836,15 +869,41 @@ impl Controller {
             .scan_gallery(token, with_location, analysis_window(now_ms()), &known);
     }
 
+    /// Takes the results of the background analysis into the suggestions after
+    /// [`BACKLOG_PUBLISH_INTERVAL`], unless that is already due.
+    fn schedule_publish(&self) {
+        if self.state.borrow().gallery.backlog_found && !self.publish_timer.running() {
+            self.publish_timer.start(
+                slint::TimerMode::SingleShot,
+                BACKLOG_PUBLISH_INTERVAL,
+                || {
+                    if let Some(controller) = CURRENT.with(|current| current.borrow().upgrade()) {
+                        controller.state.borrow_mut().publish_backlog();
+                        controller.schedule_suggest();
+                    }
+                },
+            );
+        }
+    }
+
     /// Writes changed results after [`SAVE_INTERVAL`], unless a write is already due.
     fn schedule_save(&self) {
-        let due = {
+        let (due, background) = {
             let state = self.state.borrow();
-            state.gallery.cache.changed && state.stored_rights().analysis
+            let gallery = &state.gallery;
+            (
+                gallery.cache.changed() && state.stored_rights().analysis,
+                gallery.reading_older_places() || gallery.analysing_older(),
+            )
+        };
+        let interval = if background {
+            BACKGROUND_SAVE_INTERVAL
+        } else {
+            SAVE_INTERVAL
         };
         if due && !self.save_timer.running() {
             self.save_timer
-                .start(slint::TimerMode::SingleShot, SAVE_INTERVAL, || {
+                .start(slint::TimerMode::SingleShot, interval, || {
                     if let Some(controller) = CURRENT.with(|current| current.borrow().upgrade()) {
                         controller.save_now();
                     }
@@ -990,9 +1049,10 @@ impl Controller {
         self.state.borrow_mut().finish_analyze(result);
         self.schedule_analyze();
         self.schedule_suggest();
+        self.schedule_publish();
         let idle = {
             let gallery = &self.state.borrow().gallery;
-            !gallery.scanning && !gallery.analyze_in_flight
+            !gallery.scanning && !gallery.analyze_in_flight && !gallery.analysing_older()
         };
         if idle {
             self.save_now();
@@ -1199,7 +1259,10 @@ fn run_store_command(store: &StoreHandle, command: &GalleryCommand, state: &AppS
                 store.delete_locations();
             }
         }
-        GalleryCommand::SaveStored => {
+        GalleryCommand::SaveStored {
+            analysis,
+            locations: places,
+        } => {
             let rights = state.stored_rights();
             let Some(gallery_version) = state.gallery.cache.gallery_version.clone() else {
                 return;
@@ -1207,16 +1270,18 @@ fn run_store_command(store: &StoreHandle, command: &GalleryCommand, state: &AppS
             if !rights.analysis {
                 return;
             }
-            let (entries, locations) = state.gallery.cache.complete_results();
-            store.save_analysis(AnalysisSnapshot {
-                model_key: analysis_store::model_key(),
-                gallery_version: gallery_version.clone(),
-                entries,
-            });
-            if rights.locations {
+            let cache = &state.gallery.cache;
+            if analysis {
+                store.save_analysis(AnalysisSnapshot {
+                    model_key: analysis_store::model_key(),
+                    gallery_version: gallery_version.clone(),
+                    entries: cache.complete_analyses(),
+                });
+            }
+            if places && rights.locations {
                 store.save_locations(LocationSnapshot {
                     gallery_version,
-                    entries: locations,
+                    entries: cache.complete_locations(),
                 });
             }
         }
@@ -1276,6 +1341,17 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn Error>>;
 
+    const SAVE_ALL: GalleryCommand = GalleryCommand::SaveStored {
+        analysis: true,
+        locations: true,
+    };
+
+    fn saves(commands: &[GalleryCommand]) -> bool {
+        commands
+            .iter()
+            .any(|command| matches!(command, GalleryCommand::SaveStored { .. }))
+    }
+
     const WAIT: Duration = Duration::from_secs(10);
     const MODEL: u64 = 7;
     const VERSION: &str = "gallery-1";
@@ -1329,6 +1405,7 @@ mod tests {
             front_camera: None,
             exif_offset_min: None,
             analysed: true,
+            unreadable: false,
         };
         AnalysisSnapshot {
             model_key: MODEL,
@@ -1920,6 +1997,51 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_continues_the_background_analysis_with_the_rest() -> TestResult {
+        let dir = TestDir::new()?;
+        let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+        let mut state = consented();
+        let commands = state.start_gallery(facts(true, false));
+        run_with(&store, &state, &commands);
+        state.sync_gallery_version(Some(VERSION.to_owned()));
+        let base = || GalleryBatch {
+            kind: BatchKind::Base,
+            photos: (1..=3).map(|id| photo(id, 1, false)).collect(),
+        };
+        state.gallery_batch(base());
+        let commands = state.gallery_scan_done(1, true);
+        run_with(&store, &state, &commands);
+        // Photo 1 is analysed, photo 2 cannot be decoded, photo 3 is not reached.
+        let mut analysed = photo(1, 1, false);
+        analysed.analysed = true;
+        analysed.faces = Some(FaceInfo {
+            count: 0,
+            largest_area: 0.0,
+        });
+        analysed.scene = SceneInfo::from_scores([0.5; SceneInfo::COUNT]);
+        let unreadable = PhotoRecord {
+            id: 2,
+            unreadable: true,
+            ..PhotoRecord::default()
+        };
+        state.gallery_batch(GalleryBatch {
+            kind: BatchKind::Backlog,
+            photos: vec![analysed, unreadable],
+        });
+        let commands = state.gallery_scan_done(2, false);
+        run_with(&store, &state, &commands);
+        drop(store);
+
+        let mut state = second_run(&dir, consented().settings)?;
+        let mut known: Vec<_> = state.known_photos(false).iter().map(|p| p.id).collect();
+        known.sort_unstable();
+        assert_eq!(known, [1, 2]);
+        state.gallery_batch(base());
+        assert!(state.gallery.photos[&1].scene.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn stored_restart_makes_every_unchanged_photo_known() -> TestResult {
         let dir = TestDir::new()?;
         first_run(&dir, consented().settings)?;
@@ -2037,7 +2159,7 @@ mod tests {
 
                 // The first save, before any photo is analysed again, keeps every place.
                 let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
-                run_with(&store, &state, &[GalleryCommand::SaveStored]);
+                run_with(&store, &state, &[SAVE_ALL]);
                 drop(store);
                 assert_eq!(places_on_disk(&dir)?, [1, 2, 3]);
 
@@ -2047,7 +2169,7 @@ mod tests {
                     kind: BatchKind::Extra,
                     photos: vec![photo(1, 1, true)],
                 });
-                run_with(&store, &state, &[GalleryCommand::SaveStored]);
+                run_with(&store, &state, &[SAVE_ALL]);
                 drop(store);
                 assert_eq!(places_on_disk(&dir)?, [1, 2, 3]);
 
@@ -2065,7 +2187,7 @@ mod tests {
                     kind: BatchKind::Extra,
                     photos: vec![photo(2, 1, true), photo(3, 1, true)],
                 });
-                run_with(&store, &state, &[GalleryCommand::SaveStored]);
+                run_with(&store, &state, &[SAVE_ALL]);
                 drop(store);
                 assert_eq!(places_on_disk(&dir)?, [1, 2, 3]);
 
@@ -2206,7 +2328,7 @@ mod tests {
         run_with(&store, &state, &commands);
         report_photos(&mut state);
         let commands = state.gallery_scan_done(token, true);
-        assert!(!commands.contains(&GalleryCommand::SaveStored));
+        assert!(!saves(&commands));
         run_with(&store, &state, &commands);
         drop(store);
         assert!(dir.is_empty_of_store_files());

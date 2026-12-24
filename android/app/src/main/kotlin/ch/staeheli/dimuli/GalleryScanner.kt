@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.CancellationSignal
@@ -28,6 +29,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -40,6 +42,12 @@ internal interface Recognizer {
      * values are -1; the scene scores are either all known or all unknown.
      */
     fun analyse(pixels: ByteArray, width: Int, height: Int): LongArray?
+
+    /**
+     * Measures the colours of tightly packed RGBA [pixels]: mean saturation, saturated share and 12 hue
+     * shares in millionths, -1 if unknown; null if the native side is not available.
+     */
+    fun colors(pixels: ByteArray, width: Int, height: Int): LongArray?
 
     /** How often the large scene model has run so far in this process; only for the log. */
     fun largeRuns(): Long
@@ -66,7 +74,7 @@ internal interface Recognizer {
  * | 4 | UTC offset in minutes (device zone for base rows, EXIF for extra rows) |
  * | 5, 6 | Raw width, height in pixels |
  * | 7 | Orientation in degrees |
- * | 8 | Flags: bit 0 favourite, bit 1 thumbnail written, bit 2 offset from EXIF, bit 3 analysed, bit 4 GPS read |
+ * | 8 | Flags: bit 0 favourite, bit 1 thumbnail written, bit 2 offset from EXIF, bit 3 analysed, bit 4 GPS read, bit 5 unreadable, bit 6 colours deferred |
  * | 9 | Bucket dictionary index (-1 if absent) |
  * | 10 | Front camera by the EXIF lens name: 1 front, 0 back, -1 unknown (also without a direction) |
  * | 11, 12 | Latitude, longitude in degrees times 10⁷ |
@@ -77,13 +85,14 @@ internal interface Recognizer {
  * | 17–25 | Scene scores in millionths: nature, mountain, beach, city, water, forest, animal, food, sunset (all -1 if unknown) |
  *
  * [KIND_BASE] supplies fields 0–9 and 16, [KIND_EXTRA] supplies 0, 4, 8, 10–15 and 17–25, and
- * [KIND_LOCATIONS] supplies 0 and 11–13.
+ * [KIND_LOCATIONS] supplies 0 and 11–13. [KIND_BACKLOG] rows are [BACKLOG_STRIDE] long: the fields of
+ * [KIND_EXTRA] without a thumbnail, then 26–39 the colours of [Recognizer.colors] (all -1 if unknown).
  */
 internal class GalleryScanner(context: Context, workers: Int, private val recognizer: Recognizer) {
     /** Receives batches and a terminal result (tagged with the token of its scan) on the scan executor. */
     interface Sink {
         fun batch(kind: Int, data: LongArray, strings: Array<String>, dir: String)
-        /** [done] of the [total] photos in the analysis window of the scan [token] are finished. */
+        /** [done] of the [total] photos of the pass [token] (window or older photos) are finished. */
         fun progress(token: Long, done: Int, total: Int)
         fun done(token: Long, complete: Boolean)
     }
@@ -101,11 +110,19 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
     /** The activity is stopped: scans are refused. Starts false, the first scan can precede `onStart`. */
     private var paused = false
     private val signals = mutableSetOf<CancellationSignal>()
+    /** Raised by a pass that must not wait behind the background analysis; guarded by [lock]. */
+    private var backlogEpoch = 0L
+    /** Work the user waits for; the background analysis starts no photo meanwhile. */
+    private val urgent = AtomicInteger()
     private var latestRows: List<PhotoRow>? = null
     private val analysed = mutableSetOf<Long>()
     private val knownMatches = mutableSetOf<Long>()
     /** Pixel buffer of each analysing thread; replaced only when the preview size changes. */
     private val pixelBuffer = ThreadLocal<ByteArray>()
+    /** The same for the colours, whose preview is smaller than the detection size. */
+    private val colorBuffer = ThreadLocal<ByteArray>()
+    /** The background analysis stopped after repeated failures; guarded by [lock]. */
+    private var backlogGaveUp = false
 
     /** Start of the file of each analysing thread, for the lens name. */
     private val headBuffer = ThreadLocal<ByteArray>()
@@ -137,6 +154,9 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         var exifNs = 0L
         var thumbNs = 0L
         var facesNs = 0L
+        var loadFailed = false
+        /** Only measured by the background analysis. */
+        var colors: LongArray? = null
     }
 
     /**
@@ -145,7 +165,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
      */
     fun scan(token: Long, sinceMs: Long, maxPhotos: Int, withLocation: Boolean,
              knownIds: LongArray, knownStamps: LongArray, sink: Sink) {
-        val known = if (knownIds.size == knownStamps.size && knownIds.size <= 10_000)
+        val known = if (knownIds.size == knownStamps.size && knownIds.size <= MAX_PLACES)
             knownIds.indices.associate { knownIds[it] to knownStamps[it] } else emptyMap()
         val next = synchronized(lock) {
             if (closed || paused) {
@@ -174,6 +194,47 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
     }
 
     /**
+     * Analyses every photo outside the window of [sinceMs] and [maxPhotos], newest first, without storing
+     * thumbnails. Photos in [knownIds] with an unchanged stamp are finished. Reports progress over all
+     * photos outside the window and exactly one `sink.done(token, ...)`. A new scan, [readLocations], [pause]
+     * and [cancelAndClear] end it.
+     */
+    fun analyseOlder(token: Long, sinceMs: Long, maxPhotos: Int, withLocation: Boolean,
+                     knownIds: LongArray, knownStamps: LongArray, sink: Sink) {
+        val known = if (knownIds.size == knownStamps.size && knownIds.size <= MAX_PLACES)
+            knownIds.indices.associate { knownIds[it] to knownStamps[it] } else emptyMap()
+        val next = synchronized(lock) {
+            if (closed || paused || backlogGaveUp) null else generation to backlogEpoch
+        }
+        if (next == null) {
+            sink.done(token, false)
+            return
+        }
+        val (scanGeneration, epoch) = next
+        run(coordinator, scanGeneration, token, sink) {
+            cleanupDone.await()
+            val rows = synchronized(lock) { latestRows } ?: queryRows(scanGeneration, null)
+            val photos = rows.asSequence().filter { it.eligible }.take(MAX_PLACES).toList()
+            // The window of all rows, as [scan] takes it; otherwise photos fall between the two.
+            val inWindow = window(rows, sinceMs, maxPhotos).mapTo(HashSet()) { it.id }
+            val older = photos.filterNot { it.id in inWindow }.sortedWith(NEWEST_FIRST)
+            val unknown = older.filterNot { it.stamp != ABSENT && known[it.id] == it.stamp }
+            analyseBacklog(
+                unknown, older.size - unknown.size, withLocation, token, scanGeneration, epoch, sink,
+            )
+        }
+    }
+
+    /** Puts the background analysis on hold until the matching [release]. */
+    fun hold() {
+        urgent.incrementAndGet()
+    }
+
+    fun release() {
+        urgent.decrementAndGet()
+    }
+
+    /**
      * Prioritises thumbnails for the requested positive MediaStore IDs. Sends one extra batch, never `done`; the
      * batch is sent even if empty, so that Rust asks for the next IDs. Ignored while [pause]d or closed; Rust
      * asks again after the resume.
@@ -185,11 +246,18 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
             // Never write a thumbnail before the start-up cleanup has finished.
             cleanupDone.await()
             val results = mutableListOf<Analysis>()
-            for (id in requested) {
-                if (!isCurrent(scanGeneration)) break
-                val known = synchronized(lock) { id in knownMatches }
-                if (known) thumbnailOnly(id, scanGeneration)?.let(results::add)
-                else analyseOnce(id, withLocation, scanGeneration)?.let(results::add)
+            hold()
+            try {
+                for (id in requested) {
+                    if (!isCurrent(scanGeneration)) break
+                    val known = synchronized(lock) { id in knownMatches }
+                    // A photo another pass has taken on still needs its thumbnail: the background
+                    // analysis writes none.
+                    val result = if (known) null else analyseOnce(id, withLocation, scanGeneration)
+                    (result ?: thumbnailOnly(id, scanGeneration))?.let(results::add)
+                }
+            } finally {
+                release()
             }
             emit(KIND_EXTRA, results, scanGeneration, sink, keepEmpty = true)
         }
@@ -204,7 +272,15 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                       knownIds: LongArray, knownStamps: LongArray, sink: Sink) {
         val known = if (knownIds.size == knownStamps.size && knownIds.size <= MAX_PLACES)
             knownIds.indices.associate { knownIds[it] to knownStamps[it] } else emptyMap()
-        val scanGeneration = synchronized(lock) { if (paused) null else generation }
+        val scanGeneration = synchronized(lock) {
+            if (paused) {
+                null
+            } else {
+                // The places must not wait for the background analysis; Rust starts it again after them.
+                backlogEpoch++
+                generation
+            }
+        }
         if (scanGeneration == null) {
             sink.done(token, false)
             return
@@ -369,7 +445,10 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
     fun cancelAndClear() {
         stopWork(close = false)
         // The results may be dropped as well. A mere pause keeps them for the next thumbnail requests.
-        synchronized(lock) { knownMatches.clear() }
+        synchronized(lock) {
+            knownMatches.clear()
+            backlogGaveUp = false
+        }
         try {
             coordinator.execute { clearThumbnails() }
         } catch (_: RejectedExecutionException) {
@@ -608,6 +687,113 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         )
     }
 
+    /**
+     * [analyseWindow] for the photos outside it: small batches far apart, no thumbnails, and no new photo
+     * while the user waits for something or once a newer [epoch] replaced the pass. [known] count as
+     * finished. After [MAX_LOAD_FAILURES] pictures in a row that do not load, something else than the
+     * files is wrong: the pass gives up for this session and stores nothing about them. Logs counts and
+     * times only.
+     */
+    private fun analyseBacklog(
+        rows: List<PhotoRow>,
+        known: Int,
+        withLocation: Boolean,
+        token: Long,
+        scanGeneration: Long,
+        epoch: Long,
+        sink: Sink,
+    ) {
+        val total = rows.size + known
+        val start = SystemClock.elapsedRealtime()
+        val locationAllowed = mayReadLocation(withLocation)
+        val completions = ExecutorCompletionService<Analysis?>(workerPool)
+        val pending = mutableSetOf<Future<Analysis?>>()
+        val batch = mutableListOf<Analysis>()
+        var next = 0
+        var done = known
+        var failed = 0
+        var lastFlush = start
+        var lastLog = start
+        /** The latest run of photos that did not load; kept back until one loads again. */
+        val suspects = mutableListOf<Analysis>()
+
+        fun replaced() = synchronized(lock) { backlogEpoch != epoch }
+
+        fun flush() {
+            emitBacklog(batch, scanGeneration, sink)
+            batch.clear()
+            if (rows.isNotEmpty() && isCurrent(scanGeneration)) sink.progress(token, done, total)
+        }
+
+        Log.i(TAG, "scan: backlog start total=$total known=$known location=$locationAllowed")
+        try {
+            while (isCurrent(scanGeneration) && suspects.size < MAX_LOAD_FAILURES &&
+                (pending.isNotEmpty() || (next < rows.size && !replaced()))
+            ) {
+                while (pending.size < workerCount && next < rows.size && urgent.get() == 0 && !replaced()) {
+                    val id = rows[next++].id
+                    pending.add(completions.submit {
+                        analyseOnce(id, locationAllowed, scanGeneration, older = true)
+                    })
+                }
+                if (pending.isEmpty()) {
+                    Thread.sleep(HOLD_POLL_MS)
+                } else {
+                    // With a timeout: after [shutdown] a queued task never completes.
+                    completions.poll(HOLD_POLL_MS, TimeUnit.MILLISECONDS)?.let { finished ->
+                        pending.remove(finished)
+                        // Also a photo that a thumbnail request has already analysed (null result).
+                        done++
+                        finished.get()?.let { result ->
+                            if (result.words[FLAGS] and ANALYSED == 0L) failed++
+                            if (result.loadFailed) {
+                                suspects.add(result)
+                            } else {
+                                batch.addAll(suspects)
+                                suspects.clear()
+                                batch.add(result)
+                            }
+                        }
+                    }
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (batch.size >= BACKLOG_BATCH_SIZE || now - lastFlush >= BACKLOG_BATCH_INTERVAL_MS) {
+                    flush()
+                    lastFlush = now
+                }
+                if (now - lastLog >= BACKLOG_LOG_INTERVAL_MS) {
+                    Log.i(TAG, "scan: backlog done=$done of $total failed=$failed")
+                    lastLog = now
+                }
+            }
+            val giveUp = suspects.size >= MAX_LOAD_FAILURES
+            if (!giveUp) batch.addAll(suspects)
+            flush()
+            if (giveUp) {
+                synchronized(lock) { backlogGaveUp = true }
+                Log.w(TAG, "scan: backlog gave up after repeated load failures")
+            }
+            if (giveUp || replaced()) throw OperationCanceledException()
+        } finally {
+            pending.forEach { it.cancel(false) }
+            Log.i(
+                TAG, "scan: backlog end complete=${done == total && isCurrent(scanGeneration)} " +
+                    "done=$done of $total failed=$failed ms=${SystemClock.elapsedRealtime() - start}",
+            )
+        }
+    }
+
+    private fun emitBacklog(results: List<Analysis>, scanGeneration: Long, sink: Sink) {
+        if (results.isEmpty() || !isCurrent(scanGeneration)) return
+        val words = LongArray(results.size * BACKLOG_STRIDE) { -1 }
+        results.forEachIndexed { index, result ->
+            val offset = index * BACKLOG_STRIDE
+            result.words.copyInto(words, offset)
+            result.colors?.copyInto(words, offset + STRIDE)
+        }
+        if (isCurrent(scanGeneration)) sink.batch(KIND_BACKLOG, words, emptyArray(), thumbnailDir.absolutePath)
+    }
+
     private fun emit(
         kind: Int,
         results: List<Analysis>,
@@ -621,7 +807,16 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         if (isCurrent(scanGeneration)) sink.batch(kind, words, emptyArray(), thumbnailDir.absolutePath)
     }
 
-    private fun analyseOnce(id: Long, withLocation: Boolean, scanGeneration: Long): Analysis? {
+    /**
+     * Analyses one photo unless this scan already has. With [older] no thumbnail is written and the colours
+     * are measured here instead.
+     */
+    private fun analyseOnce(
+        id: Long,
+        withLocation: Boolean,
+        scanGeneration: Long,
+        older: Boolean = false,
+    ): Analysis? {
         synchronized(lock) {
             if (!isCurrent(scanGeneration) || !analysed.add(id)) return null
         }
@@ -639,31 +834,35 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
             if (!isCurrent(scanGeneration)) return null
 
             val thumbStart = SystemClock.elapsedRealtimeNanos()
-            attemptPhotoStep {
-                // One decode at the detection size; the stored thumbnail is scaled down from it.
-                val loaded = resolver.loadThumbnail(uri, Size(DETECT_EDGE, DETECT_EDGE), signal)
-                try {
-                    val detect = fitToEdge(loaded, DETECT_EDGE)
+            val loaded = loadPicture(uri, signal, result)
+            if (loaded != null) {
+                attemptPhotoStep {
                     try {
-                        val bitmap = fitToEdge(detect, THUMB_EDGE)
+                        val detect = fitToEdge(loaded, DETECT_EDGE)
                         try {
-                            attemptPhotoStep { writeThumbnail(id, bitmap, scanGeneration, result.words) }
-                            result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
-                            if (!isCurrent(scanGeneration)) return null
-                            val facesStart = SystemClock.elapsedRealtimeNanos()
-                            attemptPhotoStep { recognise(detect, result.words) }
-                            result.facesNs = SystemClock.elapsedRealtimeNanos() - facesStart
+                            val small = fitToEdge(detect, THUMB_EDGE)
+                            try {
+                                if (!older) {
+                                    attemptPhotoStep { writeThumbnail(id, small, scanGeneration, result.words) }
+                                }
+                                result.thumbNs = SystemClock.elapsedRealtimeNanos() - thumbStart
+                                if (!isCurrent(scanGeneration)) return null
+                                val facesStart = SystemClock.elapsedRealtimeNanos()
+                                attemptPhotoStep { recognise(detect, result.words) }
+                                if (older) attemptPhotoStep { measureColors(small, result) }
+                                result.facesNs = SystemClock.elapsedRealtimeNanos() - facesStart
+                            } finally {
+                                if (small !== detect) small.recycle()
+                            }
                         } finally {
-                            if (bitmap !== detect) bitmap.recycle()
+                            if (detect !== loaded) detect.recycle()
                         }
                     } finally {
-                        if (detect !== loaded) detect.recycle()
+                        loaded.recycle()
                     }
-                } finally {
-                    loaded.recycle()
                 }
             }
-            // Analysed only with faces and scene; otherwise the next scan tries the photo again.
+            // Analysed only with faces and scene; otherwise a later scan tries the photo again.
             if (result.words[FACES] >= 0 && sceneKnown(result.words)) {
                 result.words[FLAGS] = result.words[FLAGS] or ANALYSED
             }
@@ -673,6 +872,43 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
             return null
         } finally {
             releaseSignal(signal)
+        }
+    }
+
+    /**
+     * One decode at the detection size; the stored thumbnail is scaled down from it. Only a picture with
+     * malformed data is marked [UNREADABLE], which is stored for good. Every other failure (lost access,
+     * memory, full storage, provider gone) may pass, so a later start tries again.
+     */
+    private fun loadPicture(uri: Uri, signal: CancellationSignal, result: Analysis): Bitmap? {
+        try {
+            return resolver.loadThumbnail(uri, Size(DETECT_EDGE, DETECT_EDGE), signal)
+        } catch (error: OperationCanceledException) {
+            throw error
+        } catch (error: ImageDecoder.DecodeException) {
+            if (error.error == ImageDecoder.DecodeException.SOURCE_MALFORMED_DATA) {
+                result.words[FLAGS] = result.words[FLAGS] or UNREADABLE
+            }
+        } catch (_: IOException) {
+            // The file or the provider is not available right now.
+        } catch (_: RuntimeException) {
+            // Includes revoked access.
+        } catch (_: OutOfMemoryError) {
+            // Tried again by a later scan.
+        }
+        result.loadFailed = true
+        return null
+    }
+
+    /**
+     * Stores the colours of [bitmap] (thumbnail size) as [Recognizer.colors] returns them. Without memory
+     * for them the row says [COLORS_DEFERRED], so that they do not count as failed for good.
+     */
+    private fun measureColors(bitmap: Bitmap, result: Analysis) {
+        try {
+            result.colors = withRgba(bitmap, colorBuffer, recognizer::colors)?.takeIf { it.size == COLOR_WORDS }
+        } catch (_: OutOfMemoryError) {
+            result.words[FLAGS] = result.words[FLAGS] or COLORS_DEFERRED
         }
     }
 
@@ -823,20 +1059,29 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
 
     /** Passes the pixels of [bitmap] (detection size) to the recogniser and stores its words. */
     private fun recognise(bitmap: Bitmap, words: LongArray) {
-        // ARGB_8888 is laid out as R, G, B, A bytes in memory, the order the recogniser expects.
+        val result = withRgba(bitmap, pixelBuffer, recognizer::analyse) ?: return
+        if (result.size != 2 + SCENE_SCORES) return
+        words[FACES] = result[0]
+        words[FACE_AREA] = result[1]
+        result.copyInto(words, NATURE, 2, result.size)
+    }
+
+    /** Calls [use] with the tightly packed RGBA pixels of [bitmap]; null if they cannot be had. */
+    private fun withRgba(
+        bitmap: Bitmap,
+        buffer: ThreadLocal<ByteArray>,
+        use: (ByteArray, Int, Int) -> LongArray?,
+    ): LongArray? {
+        // ARGB_8888 is laid out as R, G, B, A bytes in memory, the order the native side expects.
         val rgba = if (bitmap.config == Bitmap.Config.ARGB_8888 && bitmap.rowBytes == bitmap.width * 4) bitmap
-        else bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+        else bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
         try {
-            if (rgba.rowBytes != rgba.width * 4) return
+            if (rgba.rowBytes != rgba.width * 4) return null
             val size = rgba.byteCount
-            val pixels = pixelBuffer.get()?.takeIf { it.size == size }
-                ?: ByteArray(size).also(pixelBuffer::set)
+            val pixels = buffer.get()?.takeIf { it.size == size }
+                ?: ByteArray(size).also(buffer::set)
             rgba.copyPixelsToBuffer(ByteBuffer.wrap(pixels))
-            val result = recognizer.analyse(pixels, rgba.width, rgba.height) ?: return
-            if (result.size != 2 + SCENE_SCORES) return
-            words[FACES] = result[0]
-            words[FACE_AREA] = result[1]
-            result.copyInto(words, NATURE, 2, result.size)
+            return use(pixels, rgba.width, rgba.height)
         } finally {
             if (rgba !== bitmap) rgba.recycle()
         }
@@ -851,6 +1096,16 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         const val KIND_BASE = 0
         const val KIND_EXTRA = 1
         const val KIND_LOCATIONS = 2
+        const val KIND_BACKLOG = 3
+        // Same values as `COLOR_WORDS` and `BACKLOG_STRIDE` in native_events.rs.
+        private const val COLOR_WORDS = 14
+        const val BACKLOG_STRIDE = STRIDE + COLOR_WORDS
+        // The background analysis: rarer batches than the window's, each costs the UI thread.
+        private const val BACKLOG_BATCH_SIZE = 64
+        private const val BACKLOG_BATCH_INTERVAL_MS = 5_000L
+        private const val BACKLOG_LOG_INTERVAL_MS = 60_000L
+        private const val HOLD_POLL_MS = 100L
+        private const val MAX_LOAD_FAILURES = 20
         private const val BATCH_SIZE = 200
         private const val BATCH_INTERVAL_MS = 1_000L
         private const val MAX_PHOTOS = 3_000
@@ -894,6 +1149,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         private const val OFFSET_FROM_EXIF = 4L
         private const val ANALYSED = 8L
         private const val LOCATION_READ = 16L
+        private const val UNREADABLE = 32L
+        private const val COLORS_DEFERRED = 64L
 
         private fun emptyWords(id: Long) = LongArray(STRIDE) { ABSENT }.apply {
             this[ID] = id

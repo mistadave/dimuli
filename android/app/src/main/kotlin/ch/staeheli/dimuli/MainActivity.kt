@@ -44,6 +44,9 @@ class MainActivity : NativeActivity() {
         override fun analyse(pixels: ByteArray, width: Int, height: Int): LongArray? =
             analyseNatively(pixels, width, height)
 
+        override fun colors(pixels: ByteArray, width: Int, height: Int): LongArray? =
+            colorsNatively(pixels, width, height)
+
         override fun largeRuns(): Long = largeRunsNatively()
 
         override fun frontCamera(head: ByteArray, length: Int): Int = frontCameraNatively(head, length)
@@ -70,7 +73,11 @@ class MainActivity : NativeActivity() {
 
     /** Photos of the large suggestion preview; one per activity, shut down in [onDestroy]. */
     private val largeHolder = lazy {
-        LargeImageLoader(contentResolver) { token, id, width, height, rgba ->
+        LargeImageLoader(
+            contentResolver,
+            // An opened card comes before the background analysis.
+            busy = { if (it) scanner.hold() else scanner.release() },
+        ) { token, id, width, height, rgba ->
             native { nativeLargeImage(token, id, width, height, rgba) }
         }
     }
@@ -419,6 +426,15 @@ class MainActivity : NativeActivity() {
                     knownIds: LongArray, knownStamps: LongArray) =
         scanner.scan(token, sinceMs, maxPhotos, withLocation, knownIds, knownStamps, gallerySink)
 
+    /**
+     * Rust: `analyseOlder(token: Long, withLocation: Boolean, sinceMs: Long, maxPhotos: Int, ids: long[],
+     * stamps: long[]) -> void`, JNI signature `(JZJI[J[J)V`. Analyses the photos outside the window in the
+     * background, except the known ones. Returns at once.
+     */
+    fun analyseOlder(token: Long, withLocation: Boolean, sinceMs: Long, maxPhotos: Int,
+                     knownIds: LongArray, knownStamps: LongArray) =
+        scanner.analyseOlder(token, sinceMs, maxPhotos, withLocation, knownIds, knownStamps, gallerySink)
+
     /** Rust: `galleryVersion() -> String?`, JNI signature `()Ljava/lang/String;`. */
     fun galleryVersion(): String? = try {
         MediaStore.getVersion(this, MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -459,6 +475,7 @@ class MainActivity : NativeActivity() {
     fun openPhotos(ids: LongArray) {
         val wanted = ids.asSequence().filter { it >= 0 }.take(MAX_OPEN_PHOTOS).toList()
         runOnIo({ native { nativePickFailed() } }) {
+            scanner.hold()
             try {
                 native { nativePickCopying() }
                 val uris = wanted.map { ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it) }
@@ -467,6 +484,8 @@ class MainActivity : NativeActivity() {
             } catch (e: RuntimeException) {
                 Log.e(TAG, "cannot open gallery photos: ${e.javaClass.simpleName}")
                 native { nativePickFailed() }
+            } finally {
+                scanner.release()
             }
         }
     }
@@ -530,6 +549,12 @@ class MainActivity : NativeActivity() {
     private external fun nativeAnalyse(pixels: ByteArray, width: Int, height: Int): LongArray?
 
     /**
+     * Rust: `native_colors`, JNI signature `([BII)[J`. Runs synchronously on the calling scanner worker and
+     * returns mean saturation, saturated share and the 12 hue shares in millionths.
+     */
+    private external fun nativeColors(pixels: ByteArray, width: Int, height: Int): LongArray?
+
+    /**
      * Rust: `native_front_camera`, JNI signature `([BI)I`. Runs synchronously on the calling scanner worker;
      * [head] holds the first [length] bytes of a photo file. Returns 0 if unknown, 1 for another camera and
      * 2 for the front camera.
@@ -564,6 +589,15 @@ class MainActivity : NativeActivity() {
     private fun analyseNatively(pixels: ByteArray, width: Int, height: Int): LongArray? =
         try {
             nativeAnalyse(pixels, width, height)
+        } catch (e: UnsatisfiedLinkError) {
+            Log.w(TAG, "native side not ready", e)
+            null
+        }
+
+    /** [nativeColors] with the same guard as [native]; null if the natives are not registered. */
+    private fun colorsNatively(pixels: ByteArray, width: Int, height: Int): LongArray? =
+        try {
+            nativeColors(pixels, width, height)
         } catch (e: UnsatisfiedLinkError) {
             Log.w(TAG, "native side not ready", e)
             null
