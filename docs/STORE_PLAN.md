@@ -12,7 +12,7 @@ die offizielle Play-Console-Hilfe prüfen.
 | Berechtigungen | genau drei, nur auf Wunsch: `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION` (Menge von `check-apk.sh` geprüft); keine `INTERNET`-Berechtigung | Erklärung zur Foto-Berechtigung in der Play Console nötig; Datensicherheit weiterhin „keine Daten erhoben“, siehe S4 und Risiken |
 | 16-KB-Seiten | erfüllt (`check-apk.sh`) | Pflicht für native Bibliotheken |
 | Build | nur Debug-APK, Debug-Schlüssel | Release-**AAB**, eigener Upload-Schlüssel |
-| Version | `versionCode 6`, `versionName 0.4.0` | jede Store-Version braucht einen höheren `versionCode` |
+| Version | `versionCode 7`, `versionName 0.4.1` | jede Store-Version braucht einen höheren `versionCode` |
 | Icon | endgültiges Icon (adaptiv, mit einfarbiger Variante) | 512×512-PNG liegt in `design/icon/play-store-512.png` |
 | Slint-Lizenz | Royalty-free 2.0, `AboutSlint` auf dem Info-Bildschirm (Zahnrad auf dem Start → Einstellungen → Info) | Attribution vorhanden; bleibt Pflicht |
 | Lizenz eigener Code | Apache-2.0 (`LICENSE`, `Cargo.toml`), festgelegt am 16.11.2026 | erledigt |

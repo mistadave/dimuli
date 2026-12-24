@@ -148,6 +148,7 @@ Vorgesehen: 0.2.0 nach Meilenstein 14, 0.3.0 nach 15, 0.4.0 nach 16, 1.0.0 für 
 (Info-Bildschirm) und in `android/app/build.gradle.kts` (`versionName`, `versionCode`); beide werden zusammen geändert. Info-Bildschirm und Start-Log hängen den Git-Commit an, z. B. „0.3.0 (f141d97)“ (`-dirty` bei uncommitteten Änderungen; ohne Git nur die Version). 0.3.0 wurde am 22.12.2026 auf Wunsch des Besitzers vor der Abnahme von Meilenstein 15
 gesetzt, um das Update der App zu prüfen; 0.3.1 folgte am selben Tag nach der Abnahme (Git-Hash im Info-Bildschirm, „Fotos neu analysieren“).
 0.4.0 (`versionCode 6`) folgte am 24.12.2026 nach der Abnahme von Meilenstein 16.
+0.4.1 (`versionCode 7`) folgte am selben Tag auf Wunsch des Besitzers mit dem endgültigen App-Icon und der Kachelübersicht „Mehr Vorschläge“.
 
 ## Wichtige Abhängigkeiten
 `slint` (+ `slint-build`), `image`, `tract-onnx` (Bilderkennung, ohne Standard-Features), `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.
