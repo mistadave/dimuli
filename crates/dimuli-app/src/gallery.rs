@@ -69,6 +69,10 @@ pub(crate) enum GalleryCommand {
     ReadLocations {
         token: u64,
     },
+    /// Reads the places of all photos that have no stored answer, after the analysis window.
+    ReadOlderLocations {
+        token: u64,
+    },
     PrepareThumbnails {
         ids: Vec<u64>,
     },
@@ -112,8 +116,12 @@ pub(crate) enum Permission {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScanKind {
-    Scan { with_location: bool },
+    Scan {
+        with_location: bool,
+    },
     Locations,
+    /// The background pass over the places outside the window: no progress line and no held cards.
+    OlderLocations,
 }
 
 pub(crate) struct SuggestJob {
@@ -365,6 +373,10 @@ pub(crate) struct GalleryState {
     pub(crate) scanning: bool,
     pub(crate) scan_complete: bool,
     pub(crate) locations_read: bool,
+    /// The places of all photos were read since the last full scan started.
+    pub(crate) older_read: bool,
+    /// The running background pass brought coordinates the suggestions have not seen yet.
+    pub(crate) older_found: bool,
     pub(crate) pending: Option<ScanKind>,
     /// Token of the scan pass the app waits for; a done event with another token is stale.
     pub(crate) scan_token: u64,
@@ -399,6 +411,10 @@ pub(crate) struct GalleryState {
 }
 
 impl GalleryState {
+    pub(crate) fn reading_older_places(&self) -> bool {
+        self.pending == Some(ScanKind::OlderLocations)
+    }
+
     pub(crate) fn hold_start(&self) -> bool {
         self.scanning
             || (self.holding_start
@@ -569,6 +585,7 @@ impl GalleryState {
                 self.pending,
                 Some(
                     ScanKind::Locations
+                        | ScanKind::OlderLocations
                         | ScanKind::Scan {
                             with_location: true
                         }
@@ -583,6 +600,8 @@ impl GalleryState {
             photo.altitude_m = None;
         }
         self.locations_read = false;
+        self.older_read = false;
+        self.older_found = false;
         self.location_allowed = false;
         self.suggestions
             .retain(|item| !item.criterion.uses_location());

@@ -167,9 +167,11 @@ pub trait Platform {
     );
     /// Version of the gallery identity namespace.
     fn gallery_version(&self) -> Option<String>;
-    /// Starts a location-only pass. Answers with location batches and one [`PlatformEvent::GalleryScanDone`]
-    /// carrying `token`.
-    fn read_locations(&self, token: u64, window: ScanWindow);
+    /// Starts a location-only pass over `window`, or over all photos without one, newest first. Photos in
+    /// `known` with an unchanged stamp are skipped. Answers with location batches and one
+    /// [`PlatformEvent::GalleryScanDone`] carrying `token`. A photo that cannot be read is not reported as
+    /// read.
+    fn read_locations(&self, token: u64, window: Option<ScanWindow>, known: &[KnownPhoto]);
     /// Requests priority analysis. Answers with an extra gallery batch when available and never with
     /// [`PlatformEvent::GalleryScanDone`]: that event ends the running scan pass, not this request.
     fn prepare_thumbnails(&self, ids: &[u64], with_location: bool);

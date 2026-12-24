@@ -580,7 +580,8 @@ impl Platform for DesktopPlatform {
         }
     }
 
-    fn read_locations(&self, token: u64, _window: ScanWindow) {
+    /// Desktop photos carry no location, so both passes end at once.
+    fn read_locations(&self, token: u64, _window: Option<ScanWindow>, _known: &[KnownPhoto]) {
         post_event(PlatformEvent::GalleryScanDone {
             token,
             complete: true,

@@ -22,7 +22,7 @@ use crate::gallery::{
     analysis_window, run_analyze, run_preview, run_suggest, today_from,
 };
 use crate::images;
-use crate::platform::{Platform, PlatformEvent};
+use crate::platform::{BatchKind, Platform, PlatformEvent};
 use crate::settings;
 use crate::state::{
     AfterSave, AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult,
@@ -660,6 +660,14 @@ impl Controller {
             PlatformEvent::GalleryAccessChanged(facts) => {
                 self.update_gallery(|state| state.gallery_access_changed(facts));
             }
+            // Background places change nothing visible until their pass ends; no redraw per batch.
+            PlatformEvent::GalleryBatch(batch)
+                if batch.kind == BatchKind::Locations
+                    && self.state.borrow().gallery.reading_older_places() =>
+            {
+                self.state.borrow_mut().gallery_batch(batch);
+                self.schedule_save();
+            }
             PlatformEvent::GalleryBatch(batch) => {
                 self.update(|state| state.gallery_batch(batch));
                 self.schedule_analyze();
@@ -691,8 +699,14 @@ impl Controller {
                         gallery.photos.values().filter(|p| p.gps.is_some()).count(),
                     )
                 };
+                // A different label for the background pass: scripts time the scan by its line.
+                let pass = if self.state.borrow().gallery.reading_older_places() {
+                    "places"
+                } else {
+                    "scan"
+                };
                 log::info!(
-                    "gallery: scan done complete={complete} photos={photos} gps={gps} after {elapsed} ms"
+                    "gallery: {pass} done complete={complete} photos={photos} gps={gps} after {elapsed} ms"
                 );
                 self.update_gallery(|state| state.gallery_scan_done(token, complete));
                 // A location read may follow the scan; report once everything is in, or as soon
@@ -774,8 +788,14 @@ impl Controller {
                 }
                 GalleryCommand::ReadLocations { token } => {
                     self.gallery_started.set(Some(Instant::now()));
+                    let known = self.state.borrow().known_locations();
                     self.platform
-                        .read_locations(token, analysis_window(now_ms()));
+                        .read_locations(token, Some(analysis_window(now_ms())), &known);
+                }
+                GalleryCommand::ReadOlderLocations { token } => {
+                    self.gallery_started.set(Some(Instant::now()));
+                    let known = self.state.borrow().known_locations();
+                    self.platform.read_locations(token, None, &known);
                 }
                 GalleryCommand::PrepareThumbnails { ids } => {
                     let with_location = self.state.borrow().location_allowed();
@@ -1850,6 +1870,53 @@ mod tests {
         let mut ids: Vec<_> = state.known_photos(true).iter().map(|p| p.id).collect();
         ids.sort_unstable();
         ids
+    }
+
+    #[test]
+    fn stored_places_outside_the_window_are_not_asked_again_after_a_restart() -> TestResult {
+        let dir = TestDir::new()?;
+        let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+        let mut state = consented();
+        let commands = state.start_gallery(facts(true, true));
+        run_with(&store, &state, &commands);
+        state.sync_gallery_version(Some(VERSION.to_owned()));
+        // Photo 1 has a place, photo 2 has none, photo 3 could not be read. None is analysed.
+        let records = |location: bool| (1..=3).map(move |id| photo(id, 1, location && id == 1));
+        state.gallery_batch(GalleryBatch {
+            kind: BatchKind::Base,
+            photos: records(false).collect(),
+        });
+        let commands = state.gallery_scan_done(1, true);
+        run_with(&store, &state, &commands);
+        let mut places: Vec<_> = records(true).take(2).collect();
+        if let Some(without_gps) = places.get_mut(1) {
+            without_gps.location_read = true;
+        }
+        state.gallery_batch(GalleryBatch {
+            kind: BatchKind::Locations,
+            photos: places,
+        });
+        let commands = state.gallery_scan_done(2, true);
+        run_with(&store, &state, &commands);
+        drop(store);
+
+        let mut state = second_run(&dir, consented().settings)?;
+        let mut known: Vec<_> = state.known_locations().iter().map(|p| p.id).collect();
+        known.sort_unstable();
+        assert_eq!(known, [1, 2]);
+        assert!(known_ids(&state).is_empty(), "a place is not an analysis");
+        state.gallery_batch(GalleryBatch {
+            kind: BatchKind::Base,
+            photos: records(false).collect(),
+        });
+        let gps: Vec<_> = state
+            .gallery
+            .photos
+            .values()
+            .map(|p| p.gps.is_some())
+            .collect();
+        assert_eq!(gps, [true, false, false]);
+        Ok(())
     }
 
     #[test]

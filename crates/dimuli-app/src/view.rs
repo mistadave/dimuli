@@ -524,7 +524,9 @@ fn empty_reason(
         |test: fn(&collage_core::suggest::PhotoInfo) -> bool| gallery.photos.values().any(test);
     if criterion.needs_location() && !location_consented {
         (texts::LOCATION_NOT_ALLOWED, true)
-    } else if gallery_working(gallery) {
+    } else if gallery_working(gallery)
+        || (criterion.needs_location() && gallery.reading_older_places())
+    {
         (texts::STILL_ANALYSING, false)
     } else if criterion.needs_location() && !any(|p| p.gps.is_some()) {
         (texts::NO_LOCATION_DATA, false)

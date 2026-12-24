@@ -209,7 +209,7 @@ pub trait Platform {
     fn scan_gallery(&self, token: u64, with_location: bool, window: ScanWindow,
                     known: &[KnownPhoto]);             // → GalleryBatch …, GalleryProgress, GalleryScanDone
     fn gallery_version(&self) -> Option<String>;       // Namensraum der Foto-IDs; Wechsel verwirft Ergebnisse
-    fn read_locations(&self, token: u64, window: ScanWindow);  // nur GPS nachlesen → GalleryBatch …, GalleryScanDone
+    fn read_locations(&self, token: u64, window: Option<ScanWindow>, known: &[KnownPhoto]); // nur GPS; None = alle → GalleryBatch …, GalleryScanDone
     fn prepare_thumbnails(&self, ids: &[u64], with_location: bool); // einzelne Fotos vorziehen → GalleryBatch
     fn load_large_images(&self, token: u64, ids: &[u64], edge: u32); // ersetzt den Auftrag → LargeImage je Foto
     fn cancel_large_images(&self);
@@ -404,6 +404,18 @@ Bildgröße + erzeugt Vorschaubild → Controller erstellt `Collage` mit erster 
    - **Ende:** Nach einem vollständigen Scan fallen Fotos, die nicht mehr gemeldet wurden, samt Ergebnissen und Orten heraus, auch
      bei Teilzugriff, und die Dateien werden neu geschrieben. Ein abgebrochener Scan entfernt nichts. Entzug der Erlaubnis oder
      „Vorschläge anzeigen“ aus leert Zustand und Cache.
+   - **Orte aller Fotos:** Das Analysefenster begrenzt nur die teure Analyse. Mit erlaubten Orten liest nach dem Fenster
+     ein zweiter Lauf (`ReadOlderLocations`, `read_locations` ohne Fenster) nur die EXIF-Orte aller übrigen Fotos,
+     neueste zuerst, mit denselben 4 Workern und ohne Vorschaubild oder Dekodierung; Pakete bis 500 Fotos bzw. alle 2 s.
+     Das gilt nach dem Scan wie nach nachträglich erlaubten Orten (dort erst `ReadLocations` für das Fenster).
+     Fotos mit gespeicherter Antwort (`known_locations`, ID und Stempel, auch „kein GPS“) werden nicht geöffnet; diese
+     Liste ist von den bekannten Analysen getrennt. Ein Lesefehler wird nicht gemerkt und beim nächsten Lauf wiederholt.
+     „scan done“ kommt schon nach dem Fenster: Fortschrittszeile, ruhige Startkarten und das Entfernen verschwundener
+     Fotos (`retain`) hängen am Fenster und sollen nicht auf tausende alte Fotos warten. Der zweite Lauf zeigt keinen
+     Fortschritt, zeichnet nicht je Paket neu und markiert die Vorschläge erst am Ende einmal (nur wenn er
+     Koordinaten brachte; Log `gallery: places done` und `scan: locations read=… known=… gps=… failed=… ms=…`). Widerruf,
+     entzogenes Recht, Vorschläge aus, neuer Scan und `onStop` brechen ihn ab; nach einem Abbruch setzt ihn die nächste
+     Zugriffsmeldung fort. Der Desktop hat weder Fenster noch GPS und beendet den Lauf sofort.
    - **Stoppen:** `onStop` ruft `GalleryScanner.pause()`: Alle Arbeit wird abgebrochen, und bis `onStart` (`resume()`) antworten
      `scan` und `readLocations` sofort mit `done(token, false)`. So startet ein abgebrochener Scan nicht im Hintergrund neu; das
      nächste `onResume` setzt ihn fort, bereits gemeldete Fotos bleiben im Cache. Die Liste der bekannten Fotos übersteht die Pause,
@@ -527,7 +539,7 @@ Zwei Dateien im App-Verzeichnis (`Platform::data_dir`), feste Satzlängen, alle 
 | Kopf | 28 Byte: Kennung `DMLA`, Formatversion, `model_key`, Hash der Galerie-Version, Anzahl | 20 Byte: Kennung `DMLL`, Formatversion, Hash der Galerie-Version, Anzahl |
 | Satz | 125 Byte: Foto-ID, Änderungsstempel, Größe; Merker; Gesichtszahl; EXIF-Zeitzonen-Abstand; grösste Gesichtsfläche; neun Motivwerte (Natur zuerst); mittlere Sättigung, gesättigter Anteil, 12 Farbton-Anteile | 45 Byte: Foto-ID, Änderungsstempel, Größe; Merker; Breite, Länge; Höhe |
 | Prüfsumme | 8 Byte FNV-1a am Ende | ebenso |
-| Höchstzahl | 10 000 Sätze (die mit den neuesten Stempeln), 1 250 036 Byte | 10 000 Sätze |
+| Höchstzahl | 10 000 Sätze (die mit den neuesten Stempeln), 1 250 036 Byte | 100 000 Sätze (wie `MAX_GALLERY_PHOTOS`), 4 500 028 Byte |
 
 - Die Formatversionen sind getrennt: `analysis.bin` hat Version 2 (neun Motivwerte), `locations.bin` Version 1. Eine
   Analyse im alten Format wird verworfen und neu berechnet, gespeicherte Orte bleiben lesbar.
@@ -597,7 +609,7 @@ Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`
 | `MIN_CELL_SIZE` | 0.05 | Feld wird beim Ziehen nicht schmaler als 5 % der Collage-Breite; in 16:9 mit vielen Bildern und maximalem Stil können Felder schon darunter starten, ihre Trennlinien bleiben dann stehen |
 | `MAX_SPACING` / `MAX_PADDING` / `MAX_CORNER_RADIUS` | 0.05 / 0.1 / 0.1 | Grenzen des gespeicherten Stils (Schieberegler); wirksam wird der Stil über `effective_style` |
 | `MAX_ZOOM` | 5.0 | Sinnvolle Obergrenze für Pinch-Zoom |
-| `ANALYSIS_DAYS` / `ANALYSIS_MAX_PHOTOS` | 730 Tage / 3000 | Fenster der teuren Analyse (EXIF, GPS, Gesichter, Farben; D-25); ältere Fotos haben nur MediaStore-Daten |
+| `ANALYSIS_DAYS` / `ANALYSIS_MAX_PHOTOS` | 730 Tage / 3000 | Fenster der teuren Analyse (EXIF, GPS, Gesichter, Farben; D-25); ältere Fotos haben MediaStore-Daten und, mit Ortsfreigabe, Ort und Höhe |
 | `MAX_GALLERY_PHOTOS` | 100 000 | Obergrenze der Fotos im Zustand |
 | `SUGGEST_DEBOUNCE_MS` | 300 ms | Vorschläge höchstens so oft neu berechnen |
 | `PREVIEW_LONG_EDGE` / `MAX_PREVIEWS` | 360 px / 60 | Mini-Vorschauen im Speicher; sichtbare werden nie verdrängt |
@@ -607,7 +619,8 @@ Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`
 | `MAX_ANALYSIS_EDGE` | 512 px | Längste Kante eines Vorschaubilds für die Erkennung |
 | `MAX_THUMBNAIL_REQUEST` | 64 | Fotos je Vorschaubild-Anfrage |
 | `SAVE_INTERVAL` | 5 s | Höchstens so oft wird während des Scans gespeichert |
-| `MAX_RECORDS` | 10 000 | Sätze je Datei der gespeicherten Analyse |
+| `MAX_ANALYSIS_RECORDS` | 10 000 | Sätze in `analysis.bin` |
+| `MAX_LOCATION_RECORDS` | 100 000 | Sätze in `locations.bin`: ein Ort je Foto im Zustand, damit keiner bei jedem Start neu gelesen wird |
 | `LARGE_LONG_EDGE` / `MAX_SOURCE_EDGE` | 1280 px / 1024 px | Große Vorschau und ihre Fotos |
 | `MAX_BATCH_ROWS` | 1000 | Größte Zeilenzahl eines JNI-Pakets |
 | Export-Format | JPEG, Qualität 95 (einstellbar: Niedrig 75, Normal 85, Hoch 95 oder eigener Wert 25–100), Langkante 3000 px (einstellbar 2000–6000) | Galerie- und Teilen-kompatibel |

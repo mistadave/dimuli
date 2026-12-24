@@ -428,8 +428,16 @@ impl Platform for AndroidPlatform {
     }
 
     /// Starts the background Kotlin `readLocations` operation.
-    fn read_locations(&self, token: u64, window: ScanWindow) {
-        let max = i32::try_from(window.max_photos).unwrap_or(i32::MAX);
+    fn read_locations(&self, token: u64, window: Option<ScanWindow>, known: &[KnownPhoto]) {
+        let all_photos = window.is_none();
+        let since = window.map_or(0, |window| window.since_utc_ms);
+        let max = window.map_or(0, |window| {
+            i32::try_from(window.max_photos).unwrap_or(i32::MAX)
+        });
+        let (ids, stamps): (Vec<_>, Vec<_>) = known
+            .iter()
+            .filter_map(|photo| i64::try_from(photo.id).ok().map(|id| (id, photo.stamp)))
+            .unzip();
         let Ok(jni_token) = i64::try_from(token) else {
             log::error!("gallery scan token out of range");
             post_event(PlatformEvent::GalleryScanDone {
@@ -439,14 +447,21 @@ impl Platform for AndroidPlatform {
             return;
         };
         let result = self.with_activity(|env, activity| {
+            let id_array = env.new_long_array(ids.len())?;
+            id_array.set_region(env, 0, &ids)?;
+            let stamp_array = env.new_long_array(stamps.len())?;
+            stamp_array.set_region(env, 0, &stamps)?;
             env.call_method(
                 activity,
                 jni_str!("readLocations"),
-                jni_sig!((token: jlong, since: jlong, max: jint) -> void),
+                jni_sig!((token: jlong, since: jlong, max: jint, all: jboolean, ids: jlong[], stamps: jlong[]) -> void),
                 &[
                     JValue::Long(jni_token),
-                    JValue::Long(window.since_utc_ms),
+                    JValue::Long(since),
                     JValue::Int(max),
+                    JValue::Bool(all_photos),
+                    JValue::Object(&id_array),
+                    JValue::Object(&stamp_array),
                 ],
             )?;
             Ok(())

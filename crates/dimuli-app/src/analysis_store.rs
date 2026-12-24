@@ -14,6 +14,7 @@ use collage_core::suggest::{ColorStats, FaceInfo, GeoPoint, HUE_BINS, SceneInfo}
 
 use crate::analysis_cache::{AnalysisEntry, LocationEntry, fnv1a64};
 use crate::atomic_file::{remove_temp, remove_with_temp, write_atomic_if};
+use crate::gallery::MAX_GALLERY_PHOTOS;
 use crate::recognition::{MANIFEST, RECOGNITION_VERSION};
 
 const ANALYSIS_FILE: &str = "analysis.bin";
@@ -22,14 +23,20 @@ const LOCATION_FILE: &str = "locations.bin";
 const ANALYSIS_FORMAT_VERSION: u32 = 2;
 /// Independent of the analysis, so that stored places survive a change of the analysis format.
 const LOCATION_FORMAT_VERSION: u32 = 1;
-const MAX_RECORDS: usize = 10_000;
+/// Analyses cover the window of at most 3000 photos plus the few that thumbnails asked for.
+const MAX_ANALYSIS_RECORDS: usize = 10_000;
+/// Places cover the whole gallery: as many as the app holds, so none is read again on every start
+/// (about 4.5 MB).
+const MAX_LOCATION_RECORDS: usize = MAX_GALLERY_PHOTOS;
 const CHECKSUM_BYTES: usize = 8;
 const ANALYSIS_HEADER: usize = 28;
 const LOCATION_HEADER: usize = 20;
 const ANALYSIS_RECORD: usize = 33 + 4 * (SceneInfo::COUNT + 2 + HUE_BINS);
 const LOCATION_RECORD: usize = 45;
-const MAX_ANALYSIS_BYTES: usize = ANALYSIS_HEADER + MAX_RECORDS * ANALYSIS_RECORD + CHECKSUM_BYTES;
-const MAX_LOCATION_BYTES: usize = LOCATION_HEADER + MAX_RECORDS * LOCATION_RECORD + CHECKSUM_BYTES;
+const MAX_ANALYSIS_BYTES: usize =
+    ANALYSIS_HEADER + MAX_ANALYSIS_RECORDS * ANALYSIS_RECORD + CHECKSUM_BYTES;
+const MAX_LOCATION_BYTES: usize =
+    LOCATION_HEADER + MAX_LOCATION_RECORDS * LOCATION_RECORD + CHECKSUM_BYTES;
 
 const FACES: u16 = 1;
 const SCENE: u16 = 2;
@@ -161,15 +168,19 @@ fn write_key(bytes: &mut Vec<u8>, id: u64, stamp: i64, size: (u32, u32)) {
     bytes.extend_from_slice(&size.1.to_le_bytes());
 }
 
-fn newest<T>(entries: &BTreeMap<u64, T>, stamp: impl Fn(&T) -> i64) -> Vec<(&u64, &T)> {
+fn newest<T>(
+    entries: &BTreeMap<u64, T>,
+    limit: usize,
+    stamp: impl Fn(&T) -> i64,
+) -> Vec<(&u64, &T)> {
     let mut records: Vec<_> = entries.iter().collect();
     records.sort_unstable_by_key(|(id, entry)| std::cmp::Reverse((stamp(entry), **id)));
-    records.truncate(MAX_RECORDS);
+    records.truncate(limit);
     records
 }
 
 fn encode_analysis(snapshot: &AnalysisSnapshot) -> Vec<u8> {
-    let records = newest(&snapshot.entries, |entry| entry.stamp);
+    let records = newest(&snapshot.entries, MAX_ANALYSIS_RECORDS, |entry| entry.stamp);
     let mut bytes = start_header(
         b"DMLA",
         ANALYSIS_FORMAT_VERSION,
@@ -235,7 +246,7 @@ fn encode_analysis(snapshot: &AnalysisSnapshot) -> Vec<u8> {
 }
 
 fn encode_locations(snapshot: &LocationSnapshot) -> Vec<u8> {
-    let records = newest(&snapshot.entries, |entry| entry.stamp);
+    let records = newest(&snapshot.entries, MAX_LOCATION_RECORDS, |entry| entry.stamp);
     let mut bytes = start_header(
         b"DMLL",
         LOCATION_FORMAT_VERSION,
@@ -267,6 +278,7 @@ fn read_header<'a>(
     model_key: Option<u64>,
     version: &str,
     record_bytes: usize,
+    max_records: usize,
 ) -> DecodeResult<(Reader<'a>, usize)> {
     let (body, checksum) = bytes
         .split_last_chunk::<CHECKSUM_BYTES>()
@@ -284,7 +296,7 @@ fn read_header<'a>(
         return Err("gallery changed");
     }
     let count = usize::try_from(reader.u32()?).map_err(|_| "invalid record count")?;
-    if count > MAX_RECORDS || count.checked_mul(record_bytes) != Some(reader.bytes.len()) {
+    if count > max_records || count.checked_mul(record_bytes) != Some(reader.bytes.len()) {
         return Err("invalid file size");
     }
     if fnv1a64(body) != u64::from_le_bytes(*checksum) {
@@ -371,6 +383,7 @@ fn decode_analysis(
         Some(model_key),
         gallery_version,
         ANALYSIS_RECORD,
+        MAX_ANALYSIS_RECORDS,
     )?;
     let mut entries = BTreeMap::new();
     for _ in 0..count {
@@ -394,6 +407,7 @@ fn decode_locations(
         None,
         gallery_version,
         LOCATION_RECORD,
+        MAX_LOCATION_RECORDS,
     )?;
     let mut entries = BTreeMap::new();
     for _ in 0..count {
@@ -503,11 +517,11 @@ impl Snapshot {
         match self {
             Self::Analysis(snapshot) => (
                 encode_analysis(snapshot),
-                snapshot.entries.len().min(MAX_RECORDS),
+                snapshot.entries.len().min(MAX_ANALYSIS_RECORDS),
             ),
             Self::Locations(snapshot) => (
                 encode_locations(snapshot),
-                snapshot.entries.len().min(MAX_RECORDS),
+                snapshot.entries.len().min(MAX_LOCATION_RECORDS),
             ),
         }
     }
@@ -1407,6 +1421,33 @@ mod tests {
     }
 
     #[test]
+    fn analysis_store_keeps_a_place_for_every_gallery_photo() -> io::Result<()> {
+        let dir = TestDir::new()?;
+        let (store, rx) = channel_store(&dir)?;
+        let count = MAX_LOCATION_RECORDS as u64 + 2;
+        store.save_locations(LocationSnapshot {
+            gallery_version: VERSION.into(),
+            entries: (1..=count)
+                .map(|id| {
+                    let entry = LocationEntry {
+                        stamp: id as i64,
+                        size: (400, 300),
+                        gps: None,
+                        altitude_m: None,
+                    };
+                    (id, entry)
+                })
+                .collect(),
+        });
+        store.load(MODEL, VERSION.into());
+        let (_, locations, ms) = loaded(&rx);
+        println!("loaded {} places in {ms} ms", locations.len());
+        assert_eq!(locations.len(), MAX_GALLERY_PHOTOS);
+        assert!(!locations.contains_key(&2) && locations.contains_key(&count));
+        Ok(())
+    }
+
+    #[test]
     fn analysis_store_loads_ten_thousand_and_caps_the_newest() -> io::Result<()> {
         let dir = TestDir::new()?;
         let (store, rx) = channel_store(&dir)?;
@@ -1421,7 +1462,7 @@ mod tests {
         store.load(MODEL, VERSION.into());
         let (analysis, _, ms) = loaded(&rx);
         println!("loaded {} records in {ms} ms", analysis.len());
-        assert_eq!(analysis.len(), MAX_RECORDS);
+        assert_eq!(analysis.len(), MAX_ANALYSIS_RECORDS);
         assert!(!analysis.contains_key(&1) && !analysis.contains_key(&2));
         assert!(analysis.contains_key(&10_002));
         assert!(ms < 250);

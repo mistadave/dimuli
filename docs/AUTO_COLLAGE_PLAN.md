@@ -32,6 +32,8 @@ erscheint als **Mini-Vorschau**, also als kleine, fertig gesetzte Collage. Antip
 ### Während der Umsetzung (Phase 10.1)
 
 - **D-25 Analysefenster:** Die teure Analyse läuft mit vier Workern über die letzten 24 Monate, höchstens 3000 Bilder, neueste zuerst.
+  Das Fenster begrenzt nur die Analyse, nicht die Orte: Mit Ortszustimmung wird GPS für alle Fotos gelesen, nach dem
+  Fenster in einem eigenen Lauf nur über EXIF (Entscheid vom 24.12.2026).
 - **D-26 Schnittstelle:** `Platform` liefert nur Systemtatsachen (`AccessFacts`) und Pakete; Zugriff bewerten und Fenster berechnen macht Rust.
 - **D-27 Feiertage (Ortszeit):** Neujahr 1.1. 6 Uhr bis 2.1., Ostern Karfreitag bis Ostermontag, Auffahrt Donnerstag bis Sonntag, Pfingsten Samstag bis
   Montag, 1. August, Weihnachten 24.–26.12., Silvester 31.12. 18 Uhr bis 1.1. 6 Uhr.
@@ -142,7 +144,7 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
    Objektivnamen `LensModel` kennt die Klasse nicht (sie liefert immer null); ihn liest `collage_core::exif` aus den
    ersten 128 KB der Datei. Ohne Objektivnamen ist die Kamera unbekannt. GPS-Breite/-Länge und `GPSAltitude` nur mit Ortsdaten-Zustimmung (siehe oben), dann über
    `MediaStore.setRequireOriginal(uri)`. Wird die Zustimmung nachträglich erteilt, liest ein zweiter Durchlauf nur
-   die GPS-Tags nach.
+   die GPS-Tags nach. Danach folgt in beiden Fällen ein Hintergrundlauf über die GPS-Tags aller übrigen Fotos (D-25).
 4. Vorschaubild mit `ContentResolver.loadThumbnail(uri, 512×512)` einmal dekodiert, daraus das 256er-Vorschaubild → `cacheDir/suggest/t-<id>.jpg`. Das Verzeichnis
    wird beim Start geleert, so wie `picked/`.
 5. Gesichter und Naturwert erkennt Rust auf dem 512er-Bild (`native_analyse`, Modelle aus den APK-Assets): YuNet liefert

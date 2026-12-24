@@ -427,11 +427,13 @@ class MainActivity : NativeActivity() {
     }
 
     /**
-     * Rust: `readLocations(token: Long, sinceMs: Long, maxPhotos: Int) -> void`, JNI signature `(JJI)V`.
-     * Returns at once.
+     * Rust: `readLocations(token: Long, sinceMs: Long, maxPhotos: Int, allPhotos: Boolean, ids: long[],
+     * stamps: long[]) -> void`, JNI signature `(JJIZ[J[J)V`. The IDs have a stored location answer. With
+     * `allPhotos` the window is ignored. Returns at once.
      */
-    fun readLocations(token: Long, sinceMs: Long, maxPhotos: Int) =
-        scanner.readLocations(token, sinceMs, maxPhotos, gallerySink)
+    fun readLocations(token: Long, sinceMs: Long, maxPhotos: Int, allPhotos: Boolean,
+                      knownIds: LongArray, knownStamps: LongArray) =
+        scanner.readLocations(token, sinceMs, maxPhotos, allPhotos, knownIds, knownStamps, gallerySink)
 
     /** Rust: `prepareThumbnails(ids: long[], withLocation: Boolean) -> void`, JNI signature `([JZ)V`. Returns at once. */
     fun prepareThumbnails(ids: LongArray, withLocation: Boolean) =

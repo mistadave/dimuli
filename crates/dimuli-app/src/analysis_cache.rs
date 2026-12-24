@@ -177,6 +177,19 @@ impl AnalysisCache {
         known
     }
 
+    /// Photos with a stored location answer, also "no GPS". Separate from [`Self::known`]: a place says
+    /// nothing about whether the photo was analysed.
+    pub(crate) fn known_locations(&self, limit: usize) -> Vec<KnownPhoto> {
+        self.locations
+            .iter()
+            .take(limit)
+            .map(|(&id, location)| KnownPhoto {
+                id,
+                stamp: location.stamp,
+            })
+            .collect()
+    }
+
     pub(crate) fn remove(&mut self, id: u64) {
         let entry = self.entries.remove(&id);
         let location = self.locations.remove(&id);

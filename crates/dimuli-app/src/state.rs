@@ -23,7 +23,7 @@ use crate::gallery::{
 };
 use crate::images::{ImageStore, LoadedImage, preview_max_edge, previews_over_budget};
 use crate::large_preview::LargeCache;
-use crate::platform::{AccessFacts, GalleryBatch, MAX_THUMBNAIL_REQUEST};
+use crate::platform::{AccessFacts, BatchKind, GalleryBatch, MAX_THUMBNAIL_REQUEST};
 use crate::settings::{
     AppSettings, CONSENT_TEXT_VERSION, JPEG_QUALITY_PRESETS, LocationConsent, StorageConsent,
 };
@@ -1314,6 +1314,9 @@ impl AppState {
                 return self.start_gallery_scan();
             }
             return Vec::new();
+        } else if !allowed && self.gallery.reading_older_places() {
+            // Replacing the pass stops it at the platform.
+            return self.start_gallery_scan();
         }
         if !self.gallery.scan_complete || access == GalleryAccess::Partial {
             if access == GalleryAccess::Partial {
@@ -1325,14 +1328,29 @@ impl AppState {
         if allowed && !self.gallery.locations_read {
             return self.start_location_read();
         }
+        if allowed && !self.gallery.older_read {
+            if self.gallery.reading_older_places() {
+                // Its cancellation may still be on the way; see `finish_older_read`.
+                self.gallery.resume_seen = true;
+            } else {
+                return self.start_older_read();
+            }
+        }
         Vec::new()
     }
 
     pub(crate) fn gallery_batch(&mut self, batch: GalleryBatch) {
         if self.settings.gallery.suggestions && self.gallery.access.readable() {
             let allowed = self.location_allowed();
+            // The background pass marks the suggestions once, when it ends.
+            let older = batch.kind == BatchKind::Locations && self.gallery.reading_older_places();
+            let found = older && allowed && batch.photos.iter().any(|photo| photo.gps.is_some());
             self.gallery.merge(batch, allowed);
-            self.gallery.dirty = true;
+            if older {
+                self.gallery.older_found |= found;
+            } else {
+                self.gallery.dirty = true;
+            }
         }
     }
 
@@ -1629,6 +1647,9 @@ impl AppState {
     }
 
     fn finish_scan(&mut self, kind: ScanKind, complete: bool) -> Vec<GalleryCommand> {
+        if kind == ScanKind::OlderLocations {
+            return self.finish_older_read(complete);
+        }
         self.gallery.scanning = false;
         self.gallery.progress = None;
         if !complete {
@@ -1655,6 +1676,7 @@ impl AppState {
                 if allowed {
                     if with_location {
                         self.gallery.locations_read = true;
+                        commands.extend(self.start_older_read());
                     } else if !self.gallery.locations_read {
                         commands.extend(self.start_location_read());
                     }
@@ -1666,9 +1688,39 @@ impl AppState {
                 if !complete && resumed && can_scan && allowed {
                     return self.start_location_read();
                 }
+                if complete && allowed {
+                    return self.start_older_read();
+                }
             }
+            // Handled above: it must not touch the state of the scan.
+            ScanKind::OlderLocations => {}
         }
         Vec::new()
+    }
+
+    fn finish_older_read(&mut self, complete: bool) -> Vec<GalleryCommand> {
+        let allowed = self.location_allowed();
+        let can_scan = self.settings.gallery.suggestions && self.gallery.access.readable();
+        let resumed = std::mem::take(&mut self.gallery.resume_seen);
+        self.gallery.older_read = complete && allowed;
+        if !complete && resumed && can_scan && allowed {
+            return self.start_older_read();
+        }
+        self.gallery.dirty |=
+            std::mem::take(&mut self.gallery.older_found) && !self.gallery.photos.is_empty();
+        Vec::new()
+    }
+
+    /// Starts the pass over all places. It runs behind the finished scan: unlike `next_scan_token` it keeps
+    /// open thumbnail requests, which the platform does not cancel for it.
+    fn start_older_read(&mut self) -> Vec<GalleryCommand> {
+        self.gallery.scan_token = self.gallery.scan_token.wrapping_add(1);
+        self.gallery.resume_seen = false;
+        self.gallery.progress = None;
+        self.gallery.pending = Some(ScanKind::OlderLocations);
+        vec![GalleryCommand::ReadOlderLocations {
+            token: self.gallery.scan_token,
+        }]
     }
 
     fn next_scan_token(&mut self) -> u64 {
@@ -1682,6 +1734,12 @@ impl AppState {
 
     pub(crate) fn known_photos(&self, with_location: bool) -> Vec<crate::platform::KnownPhoto> {
         self.gallery.cache.known(with_location, 10_000)
+    }
+
+    pub(crate) fn known_locations(&self) -> Vec<crate::platform::KnownPhoto> {
+        self.gallery
+            .cache
+            .known_locations(crate::gallery::MAX_GALLERY_PHOTOS)
     }
 
     pub(crate) fn sync_gallery_version(&mut self, version: Option<String>) {
@@ -1702,6 +1760,7 @@ impl AppState {
         self.gallery.scanning = true;
         self.gallery.holding_start = true;
         self.gallery.scan_complete = false;
+        self.gallery.older_read = false;
         self.gallery.seen.clear();
         self.gallery.pending = Some(ScanKind::Scan { with_location });
         vec![GalleryCommand::Scan {
@@ -3287,6 +3346,190 @@ mod tests {
                 ]
             );
         }
+    }
+
+    // --- places outside the analysis window ---
+
+    const DAY_MS: i64 = 86_400_000;
+    /// Far older than any analysis window.
+    const LONG_AGO_MS: i64 = 1_400_000_000_000;
+
+    fn old_photo(id: u64, day: i64) -> PhotoRecord {
+        PhotoRecord {
+            id,
+            change_stamp: Some(1),
+            taken_utc_ms: Some(
+                LONG_AGO_MS + day * DAY_MS + i64::try_from(id).unwrap_or(0) * 60_000,
+            ),
+            date_exact: true,
+            size: Some((400, 300)),
+            ..PhotoRecord::default()
+        }
+    }
+
+    fn place(id: u64, lat: f64) -> PhotoRecord {
+        PhotoRecord {
+            id,
+            location_read: true,
+            gps: Some(collage_core::suggest::GeoPoint { lat, lon: 8.5 }),
+            ..PhotoRecord::default()
+        }
+    }
+
+    /// Sixty days at home and three days about 150 km away, all years before the window.
+    fn old_trip() -> Vec<(PhotoRecord, f64)> {
+        let home = (0..60).map(|n| (old_photo(n + 1, i64::try_from(n).unwrap_or(0) * 6), 47.4));
+        let trip = (0..9).map(|n| {
+            let day = 200 + i64::try_from(n / 3).unwrap_or(0);
+            (old_photo(100 + n, day), 46.0)
+        });
+        home.chain(trip).collect()
+    }
+
+    /// A consented app whose window scan just finished, waiting for the background pass (token 2).
+    fn reading_older_places() -> AppState {
+        let mut s = answered_state();
+        s.settings.gallery.location = LocationConsent::Granted;
+        s.start_gallery(readable_gallery(true));
+        s.gallery_batch(GalleryBatch {
+            kind: BatchKind::Base,
+            photos: old_trip().into_iter().map(|(photo, _)| photo).collect(),
+        });
+        let commands = s.gallery_scan_done(1, true);
+        assert!(commands.contains(&GalleryCommand::ReadOlderLocations { token: 2 }));
+        assert!(!s.gallery.scanning && s.gallery.scan_complete);
+        s
+    }
+
+    fn places_batch(s: &mut AppState) {
+        s.gallery_batch(GalleryBatch {
+            kind: BatchKind::Locations,
+            photos: old_trip()
+                .into_iter()
+                .map(|(photo, lat)| place(photo.id, lat))
+                .collect(),
+        });
+    }
+
+    fn has_trip(s: &mut AppState) -> bool {
+        let Some(job) = s.begin_suggest(Date::from_days(16_500)) else {
+            return false;
+        };
+        s.finish_suggest(crate::gallery::run_suggest(job));
+        s.gallery
+            .suggestions
+            .iter()
+            .any(|item| item.criterion == Criterion::Trip)
+    }
+
+    #[test]
+    fn places_outside_the_window_make_a_trip_and_are_marked_once() {
+        let mut s = reading_older_places();
+        assert!(!has_trip(&mut s), "without places there is no trip");
+        places_batch(&mut s);
+        assert!(!s.gallery.dirty, "a batch does not recompute");
+        s.gallery_scan_done(2, true);
+        assert!(s.gallery.dirty && s.gallery.older_read);
+        assert!(has_trip(&mut s));
+        assert!(!s.gallery.dirty, "once");
+        // A place says nothing about an analysis.
+        assert!(s.known_photos(true).is_empty() && s.known_photos(false).is_empty());
+        assert_eq!(s.known_locations().len(), 69);
+        assert!(s.gallery_access_changed(readable_gallery(true)).is_empty());
+    }
+
+    #[test]
+    fn a_background_pass_without_new_coordinates_changes_no_suggestion() {
+        let mut s = reading_older_places();
+        has_trip(&mut s);
+        s.gallery_batch(GalleryBatch {
+            kind: BatchKind::Locations,
+            photos: vec![PhotoRecord {
+                id: 1,
+                location_read: true,
+                ..PhotoRecord::default()
+            }],
+        });
+        s.gallery_scan_done(2, true);
+        assert!(!s.gallery.dirty);
+        assert_eq!(s.known_locations().len(), 1, "no GPS is an answer too");
+    }
+
+    #[test]
+    fn a_failed_read_is_not_remembered() {
+        let mut s = reading_older_places();
+        s.gallery_batch(GalleryBatch {
+            kind: BatchKind::Locations,
+            photos: vec![PhotoRecord {
+                id: 1,
+                ..PhotoRecord::default()
+            }],
+        });
+        assert!(s.known_locations().is_empty());
+    }
+
+    #[test]
+    fn switching_location_off_during_the_background_pass_drops_everything() {
+        let mut s = reading_older_places();
+        places_batch(&mut s);
+        let commands = s.set_location_enabled(false);
+        assert!(commands.contains(&GalleryCommand::Scan {
+            token: 3,
+            with_location: false
+        }));
+        places_batch(&mut s);
+        assert!(s.gallery_scan_done(2, false).is_empty());
+        assert!(s.known_locations().is_empty());
+        assert!(s.gallery.photos.values().all(|p| p.gps.is_none()));
+        // No place is asked for without the right.
+        assert!(
+            !s.gallery_scan_done(3, true)
+                .iter()
+                .any(|c| matches!(c, GalleryCommand::ReadOlderLocations { .. }))
+        );
+    }
+
+    #[test]
+    fn losing_the_location_right_replaces_the_background_pass() {
+        let mut s = reading_older_places();
+        places_batch(&mut s);
+        let commands = s.gallery_access_changed(readable_gallery(false));
+        assert!(commands.contains(&GalleryCommand::Scan {
+            token: 3,
+            with_location: false
+        }));
+        assert!(s.known_locations().is_empty() && !s.gallery.reading_older_places());
+    }
+
+    #[test]
+    fn switching_suggestions_off_cancels_the_background_pass() {
+        let mut s = reading_older_places();
+        assert!(
+            s.set_suggestions_enabled(false)
+                .contains(&GalleryCommand::CancelScan)
+        );
+        assert!(s.gallery.pending.is_none());
+        assert!(s.gallery_scan_done(2, false).is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_background_pass_runs_again_after_a_resume() {
+        // The access report may come before or after the end of the cancelled pass.
+        let mut s = reading_older_places();
+        assert!(s.gallery_access_changed(readable_gallery(true)).is_empty());
+        assert!(
+            s.gallery_scan_done(2, false)
+                .contains(&GalleryCommand::ReadOlderLocations { token: 3 })
+        );
+
+        let mut s = reading_older_places();
+        places_batch(&mut s);
+        s.gallery_scan_done(2, false);
+        assert!(s.gallery.dirty, "what was read counts");
+        assert_eq!(
+            s.gallery_access_changed(readable_gallery(true)),
+            [GalleryCommand::ReadOlderLocations { token: 3 }]
+        );
     }
 
     #[test]

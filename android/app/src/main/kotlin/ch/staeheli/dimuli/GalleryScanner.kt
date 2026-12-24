@@ -130,7 +130,8 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         }
     }
 
-    private data class PhotoRow(val id: Long, val timeMs: Long, val stamp: Long)
+    /** [eligible] mirrors what Rust keeps as a photo; only such photos can have a stored location. */
+    private data class PhotoRow(val id: Long, val timeMs: Long, val stamp: Long, val eligible: Boolean)
     private class Analysis(id: Long) {
         val words = emptyWords(id)
         var exifNs = 0L
@@ -194,47 +195,119 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         }
     }
 
-    /** Reads location fields for the analysis window after a separate consent request. */
-    fun readLocations(token: Long, sinceMs: Long, maxPhotos: Int, sink: Sink) {
+    /**
+     * Reads the location fields after a consent request, or, with [allPhotos], of every photo of the
+     * gallery once the analysis window is done. Photos in [knownIds] with an unchanged stamp have a stored
+     * answer (also "no GPS") and are not opened. Only EXIF is read. Newest photos first.
+     */
+    fun readLocations(token: Long, sinceMs: Long, maxPhotos: Int, allPhotos: Boolean,
+                      knownIds: LongArray, knownStamps: LongArray, sink: Sink) {
+        val known = if (knownIds.size == knownStamps.size && knownIds.size <= MAX_PLACES)
+            knownIds.indices.associate { knownIds[it] to knownStamps[it] } else emptyMap()
         val scanGeneration = synchronized(lock) { if (paused) null else generation }
         if (scanGeneration == null) {
             sink.done(token, false)
             return
         }
-        run(priorityExecutor, scanGeneration, token, sink) {
+        // The long pass must not keep thumbnail requests waiting on the priority executor. A new scan
+        // queued behind it on the coordinator cancels it by raising the generation.
+        run(if (allPhotos) coordinator else priorityExecutor, scanGeneration, token, sink) {
             cleanupDone.await()
             if (!mayReadLocation(true)) throw SecurityException()
             val rows = synchronized(lock) { latestRows } ?: queryRows(scanGeneration, null)
-            val batch = mutableListOf<Analysis>()
-            for (row in window(rows, sinceMs, maxPhotos)) {
-                if (!isCurrent(scanGeneration)) break
-                val result = Analysis(row.id)
-                val signal = startSignal(scanGeneration)
-                try {
-                    val uri = photoUri(row.id)
-                    if (!mayReadLocation(true)) throw SecurityException()
-                    withExif(MediaStore.setRequireOriginal(uri), signal) { exif ->
-                        if (!mayReadLocation(true)) throw SecurityException()
-                        readGps(exif, result.words)
-                        result.words[FLAGS] = result.words[FLAGS] or LOCATION_READ
+            // The first photos in query order, as Rust keeps them when the gallery exceeds its limit.
+            val photos = rows.asSequence().filter { it.eligible }.take(MAX_PLACES).toList()
+            val selected = if (allPhotos) photos.sortedWith(NEWEST_FIRST) else window(photos, sinceMs, maxPhotos)
+            val unknown = selected.filterNot { it.stamp != ABSENT && known[it.id] == it.stamp }
+            readPlaces(unknown, selected.size - unknown.size, scanGeneration, sink)
+        }
+    }
+
+    private fun readPlaces(rows: List<PhotoRow>, known: Int, scanGeneration: Long, sink: Sink) {
+        val start = SystemClock.elapsedRealtime()
+        val completions = ExecutorCompletionService<Analysis?>(workerPool)
+        val pending = mutableSetOf<Future<Analysis?>>()
+        val batch = mutableListOf<Analysis>()
+        var next = 0
+        var read = 0
+        var gps = 0
+        var failed = 0
+        var lastFlush = start
+
+        fun submitNext() {
+            if (next < rows.size) {
+                val id = rows[next++].id
+                pending.add(completions.submit { readPlace(id, scanGeneration) })
+            }
+        }
+
+        try {
+            repeat(minOf(rows.size, workerCount)) { submitNext() }
+            while (pending.isNotEmpty() && isCurrent(scanGeneration)) {
+                // With a timeout: after [shutdown] a queued task never completes.
+                val finished = completions.poll(PLACE_BATCH_INTERVAL_MS, TimeUnit.MILLISECONDS)
+                if (finished != null) {
+                    pending.remove(finished)
+                    val result = finished.get()
+                    if (result != null) {
+                        read++
+                        if (result.words[LATITUDE] != ABSENT) gps++
+                        batch.add(result)
+                    } else if (isCurrent(scanGeneration)) {
+                        failed++
                     }
-                } catch (_: IOException) {
-                    // A deleted or unreadable photo contributes no coordinates.
-                } catch (_: IllegalArgumentException) {
-                    // Invalid photo URI or malformed metadata.
-                } catch (_: OutOfMemoryError) {
-                    // A single malformed image must not stop the rest of the scan.
-                } finally {
-                    releaseSignal(signal)
+                    if (isCurrent(scanGeneration)) submitNext()
                 }
-                batch.add(result)
-                if (batch.size == BATCH_SIZE) {
+                val now = SystemClock.elapsedRealtime()
+                if (batch.size == PLACE_BATCH_SIZE || now - lastFlush >= PLACE_BATCH_INTERVAL_MS) {
                     emit(KIND_LOCATIONS, batch, scanGeneration, sink)
                     batch.clear()
+                    lastFlush = now
                 }
             }
             emit(KIND_LOCATIONS, batch, scanGeneration, sink)
+        } finally {
+            pending.forEach { it.cancel(false) }
         }
+        Log.i(
+            TAG, "scan: locations read=$read known=$known gps=$gps failed=$failed " +
+                "ms=${SystemClock.elapsedRealtime() - start}",
+        )
+    }
+
+    /**
+     * The location fields of one photo, or null if it could not be read; a failed read is not stored, so a
+     * later pass tries again. Throws if the location permission is gone, which ends the pass.
+     */
+    private fun readPlace(id: Long, scanGeneration: Long): Analysis? {
+        val signal = try {
+            startSignal(scanGeneration)
+        } catch (_: OperationCanceledException) {
+            return null
+        }
+        val result = Analysis(id)
+        try {
+            if (!mayReadLocation(true)) throw SecurityException()
+            withExif(MediaStore.setRequireOriginal(photoUri(id)), signal) { exif ->
+                if (!mayReadLocation(true)) throw SecurityException()
+                readGps(exif, result.words)
+                result.words[FLAGS] = result.words[FLAGS] or LOCATION_READ
+            }
+        } catch (_: IOException) {
+            // A deleted or unreadable photo.
+        } catch (error: SecurityException) {
+            // Access to this one photo may be gone; without the permission nothing else may be read.
+            if (!mayReadLocation(true)) throw error
+        } catch (_: OperationCanceledException) {
+            return null
+        } catch (_: RuntimeException) {
+            // Invalid photo URI or malformed metadata.
+        } catch (_: OutOfMemoryError) {
+            // A single malformed image must not stop the rest of the pass.
+        } finally {
+            releaseSignal(signal)
+        }
+        return result.takeIf { it.words[FLAGS] and LOCATION_READ != 0L }
     }
 
     /**
@@ -424,7 +497,9 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
                         if (isCurrent(scanGeneration) && stamp != ABSENT && known[id] == stamp)
                             knownMatches.add(id)
                     }
-                    rows.add(PhotoRow(id, timeMs, stamp))
+                    val eligible = (taken > 0 || modified > 0 || added > 0) &&
+                        words[offset + WIDTH] >= MIN_EDGE && words[offset + HEIGHT] >= MIN_EDGE
+                    rows.add(PhotoRow(id, timeMs, stamp, eligible))
                     if (++batched == BATCH_SIZE) flush()
                 }
                 flush()
@@ -440,7 +515,7 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
 
     private fun window(rows: List<PhotoRow>, sinceMs: Long, maxPhotos: Int) = rows.asSequence()
         .filter { it.timeMs != ABSENT && it.timeMs >= sinceMs }
-        .sortedWith(compareByDescending<PhotoRow> { it.timeMs }.thenByDescending { it.id })
+        .sortedWith(NEWEST_FIRST)
         .take(maxPhotos.coerceIn(0, MAX_PHOTOS))
         .toList()
 
@@ -779,6 +854,13 @@ internal class GalleryScanner(context: Context, workers: Int, private val recogn
         private const val BATCH_SIZE = 200
         private const val BATCH_INTERVAL_MS = 1_000L
         private const val MAX_PHOTOS = 3_000
+        // Same values as `MAX_GALLERY_PHOTOS` and `MIN_EDGE` on the Rust side.
+        private const val MAX_PLACES = 100_000
+        private const val MIN_EDGE = 200L
+        // Larger and rarer than the analysis batches: places are cheap and each batch costs the UI thread.
+        private const val PLACE_BATCH_SIZE = 500
+        private const val PLACE_BATCH_INTERVAL_MS = 2_000L
+        private val NEWEST_FIRST = compareByDescending<PhotoRow> { it.timeMs }.thenByDescending { it.id }
         private const val THUMB_EDGE = 256
         // Faces are detected on a larger bitmap than the stored thumbnail: small faces vanish at 256 px.
         private const val DETECT_EDGE = 512
