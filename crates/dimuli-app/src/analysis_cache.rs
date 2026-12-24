@@ -54,7 +54,9 @@ impl AnalysisCache {
         }
     }
 
-    /// The results worth storing: only photos with both faces and scene, and locations only of those.
+    /// The results worth storing: analyses only with both faces and scene, and every location that no
+    /// analysis contradicts. A location must not depend on a complete analysis: a model or format change
+    /// drops all analyses, and places outside the analysis window would not be read again.
     pub(crate) fn complete_results(
         &self,
     ) -> (BTreeMap<u64, AnalysisEntry>, BTreeMap<u64, LocationEntry>) {
@@ -68,7 +70,7 @@ impl AnalysisCache {
             .locations
             .iter()
             .filter(|(id, location)| {
-                entries.get(id).is_some_and(|entry| {
+                self.entries.get(id).is_none_or(|entry| {
                     entry.stamp == location.stamp && entry.size == location.size
                 })
             })
@@ -289,6 +291,22 @@ mod tests {
         other.size = (100, 200);
         cache.apply_to(&mut other, 100, true);
         assert!(other.faces.is_none() && other.gps.is_none());
+    }
+
+    #[test]
+    fn a_location_is_stored_unless_its_analysis_contradicts_it() {
+        let stored = |cache: &AnalysisCache| cache.complete_results().1.contains_key(&7);
+        let mut cache = complete_cache();
+        cache.entries.get_mut(&7).unwrap().analysed = false;
+        assert!(stored(&cache), "an unfinished analysis keeps the place");
+        cache.entries.get_mut(&7).unwrap().stamp = 101;
+        assert!(!stored(&cache), "outdated stamp");
+        let entry = cache.entries.get_mut(&7).unwrap();
+        (entry.stamp, entry.size) = (100, (480, 640));
+        assert!(!stored(&cache), "outdated size");
+        cache.entries.clear();
+        assert!(stored(&cache), "no analysis at all");
+        assert!(cache.known(true, 10).is_empty(), "still to be analysed");
     }
 
     #[test]

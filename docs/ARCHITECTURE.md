@@ -531,7 +531,8 @@ Zwei Dateien im App-Verzeichnis (`Platform::data_dir`), feste Satzlängen, alle 
 
 - Die Formatversionen sind getrennt: `analysis.bin` hat Version 2 (neun Motivwerte), `locations.bin` Version 1. Eine
   Analyse im alten Format wird verworfen und neu berechnet, gespeicherte Orte bleiben lesbar.
-  Bis der Neu-Scan fertig ist, enthält `locations.bin` nach dem ersten Speichern nur die Orte der schon neu analysierten Fotos.
+  Orte hängen nicht an einer vollständigen Analyse: `locations.bin` behält auch die Orte noch nicht neu analysierter Fotos.
+  Nur ein Ort, dessen Analyseeintrag einen anderen Stempel oder eine andere Grösse hat, wird nicht gespeichert.
 - Die Merker sagen, was vorhanden ist: Gesichter, Motiv, Farben (oder fehlgeschlagen), Kamera bekannt / Frontkamera,
   EXIF-Zeitzone, fertig analysiert bzw. GPS und Höhe.
 - Beim Lesen werden Kennung, Versionen, exakte Länge, Merker, eindeutige Foto-IDs, Wertebereiche und Prüfsumme geprüft; eine
@@ -568,7 +569,7 @@ Beim Laden werden liegengebliebene `*.tmp`-Dateien entfernt.
 
 *Schreiben:* `GalleryCommand::SaveStored`, nur bei Änderungen (`AnalysisCache::changed`): während des Scans höchstens alle 5 s,
 nach der Farbanalyse, nach einem vollständigen Scan (sobald er Ergebnisse entfernt hat) und nach einer neuen Zustimmung. `run_store_command` prüft die Rechte im
-Moment des Schreibens. Gespeichert werden nur Fotos mit Gesichtern und Motiv; Orte nur in `locations.bin`.
+Moment des Schreibens. Analysen werden nur für Fotos mit Gesichtern und Motiv gespeichert; Orte nur in `locations.bin`.
 
 *Zustimmung (D-22, D-25, D-28):* `ExplainPurpose::Storage` zeigt installierten Versionen die neuen Texte einmal, ohne
 Systemdialog (Fotos, danach bei erlaubtem Ort die Ortsdaten); bis zur Antwort kommt die Erklärung bei jedem Start wieder.

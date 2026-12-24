@@ -1968,7 +1968,13 @@ mod tests {
                 assert!((1..=3).all(|id| place(&state, id) == expected));
                 assert!(known_ids(&state).is_empty());
 
-                // Halfway: only completely analysed photos keep their place on disk.
+                // The first save, before any photo is analysed again, keeps every place.
+                let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+                run_with(&store, &state, &[GalleryCommand::SaveStored]);
+                drop(store);
+                assert_eq!(places_on_disk(&dir)?, [1, 2, 3]);
+
+                // A partial scan: photos 2 and 3 stay unanalysed, like those outside the window.
                 let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
                 state.gallery_batch(GalleryBatch {
                     kind: BatchKind::Extra,
@@ -1976,9 +1982,16 @@ mod tests {
                 });
                 run_with(&store, &state, &[GalleryCommand::SaveStored]);
                 drop(store);
-                assert_eq!(places_on_disk(&dir)?, [1]);
-                assert_eq!(state.gallery.cache.locations.len(), 3);
+                assert_eq!(places_on_disk(&dir)?, [1, 2, 3]);
+
+                // After a restart the places are back on the photos, which are still to be analysed.
+                let mut state = second_run(&dir, settings)?;
+                state.gallery_batch(GalleryBatch {
+                    kind: BatchKind::Base,
+                    photos: (1..=3).map(|id| photo(id, 1, false)).collect(),
+                });
                 assert!((1..=3).all(|id| place(&state, id) == expected));
+                assert!(known_ids(&state).is_empty());
 
                 let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
                 state.gallery_batch(GalleryBatch {
@@ -1988,6 +2001,14 @@ mod tests {
                 run_with(&store, &state, &[GalleryCommand::SaveStored]);
                 drop(store);
                 assert_eq!(places_on_disk(&dir)?, [1, 2, 3]);
+
+                // Withdrawing the location right removes the places from memory and disk.
+                let store = StoreHandle::spawn(dir.0.clone(), |_| {})?;
+                let commands = state.gallery_access_changed(facts(true, false));
+                run_with(&store, &state, &commands);
+                drop(store);
+                assert!(state.gallery.cache.locations.is_empty());
+                assert!(!dir.has("locations.bin"));
             }
         }
         Ok(())
