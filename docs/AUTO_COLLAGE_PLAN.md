@@ -89,8 +89,8 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
    - **Auslöser:** einmal direkt nach erteiltem Fotozugriff, sonst nur auf Wunsch (Katalog, Einstellungen).
    - **Erklärbildschirm** (derselbe `PermissionExplainer`):
      - Titel: „Aufnahmeorte nutzen?“
-     - **Wofür:** „Damit kann dimuli Fotos vom gleichen Ort, von Reisen, aus den Bergen und mit Abendstimmung
-       zusammenstellen.“
+     - **Wofür:** „Damit kann dimuli Fotos vom gleichen Ort und von Reisen zusammenstellen, die Höhe in den Bergen
+       anzeigen und Abendstimmung am Sonnenstand erkennen.“
      - **Was gelesen wird:** „Die GPS-Koordinaten und Höhe, die deine Kamera in den Fotos gespeichert hat. dimuli
        fragt nicht nach deinem aktuellen Standort.“
      - **Was gespeichert wird:** „Die Aufnahmeorte deiner Fotos, nur lokal auf deinem Gerät. Du kannst sie jederzeit
