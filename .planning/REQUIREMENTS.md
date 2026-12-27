@@ -152,7 +152,7 @@ Auto-collage from the device gallery follows `docs/AUTO_COLLAGE_PLAN.md` and `10
 - [ ] **PLACE-01**: Bundle a Swiss OpenStreetMap directory with named cities, towns, villages and hamlets. Use the same types in all optional country packs. Document the provenance and ODbL distribution.
 - [ ] **PLACE-02**: Display plausible names in same-place, trip and repeat-visit cards on the start screen and in the catalogue. Require an unambiguous hamlet and a clear main place for a trip. Keep the existing title when the evidence is insufficient.
 - [ ] **PLACE-03**: Download individual countries, continents and world coverage from the menu. Reuse installed countries across selections. Show sizes, installed packs and available updates. Install or update only on user request and keep the previous version when an update fails.
-- [ ] **PLACE-04**: Keep photos and photo coordinates on-device, including during pack management. Preserve location consent and revocation. Allow `INTERNET` for catalogue and pack downloads in addition to the three permissions in CONS-05. Limit additional Release APK size to 500,000 bytes.
+- [ ] **PLACE-04**: Keep photos and photo coordinates on-device, including during pack management. Preserve location consent and revocation. Allow `INTERNET` for catalogue and pack downloads in addition to the three permissions in CONS-05. Measure the initial release APK increase for the bundled Swiss data and package management against a flexible 500,000-byte target. Report any excess and measure optional download and installed sizes separately.
 
 ## v2 Requirements
 

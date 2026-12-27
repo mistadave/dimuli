@@ -429,7 +429,7 @@ Plans:
 ### Phase 10.4: Place Names from OpenStreetMap (INSERTED)
 
 **Goal:** Suggestions based on location show a place name from OpenStreetMap data (e.g. "Grindelwald · Juli 2026" instead of "Gleicher Ort · Juli 2026"). Owner request of 2026-12-21, for later; not urgent and it does not block Phase 11. Corresponds to milestone 17 in `docs/PLAN.md`.
-**Scope:** Resolve names on-device. Bundle Switzerland and let users download countries, continents or the world from the menu. All packages include named hamlets. Show available updates and download sizes, and start downloads and updates on user request. The release APK may grow by at most 500,000 bytes. Network access is for the catalogue and packages. Photo coordinates stay on-device.
+**Scope:** Resolve names on-device. Bundle Switzerland and let users download countries, continents or the world from the menu. All packages include named hamlets. Show available updates and download sizes, and start downloads and updates on user request. Aim for about 500,000 additional bytes in the initial release APK for the Swiss data and package management. Report the measured increase and reasons for exceeding the target. Optional downloads use device storage separately. Network access is for the catalogue and packages. Photo coordinates stay on-device.
 **Research:** ODbL attribution and distribution, package sizes and hosting, and selection of reliable names for photo groups. See `.planning/phases/10.4-place-names-from-openstreetmap/10.4-CONTEXT.md`. Supersedes D-22 of Phase 10.1 and updates the location text in D-21 of Phase 10.2.
 **Requirements**: PLACE-01, PLACE-02, PLACE-03, PLACE-04
 **Depends on:** Phase 10.3
