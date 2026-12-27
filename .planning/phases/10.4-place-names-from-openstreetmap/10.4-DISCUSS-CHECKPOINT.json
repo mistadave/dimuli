@@ -1,0 +1,40 @@
+{
+  "phase": "10.4",
+  "phase_name": "Place Names from OpenStreetMap",
+  "timestamp": "2026-12-27T09:36:59.891Z",
+  "areas_completed": [
+    "Datenquelle und Abdeckung"
+  ],
+  "areas_remaining": [
+    "Namenswahl für eine Fotogruppe",
+    "Anzeige in Vorschlagstiteln"
+  ],
+  "decisions": {
+    "Datenquelle und Abdeckung": [
+      {
+        "question": "Welche Ortsdaten soll dimuli mitliefern?",
+        "answer": "Schweizer Offline-Ortsverzeichnis aus OpenStreetMap mit Städten, Dörfern und allen benannten Weilern der gewählten Quelle. Die Koordinaten der Fotos bleiben auf dem Gerät.",
+        "options_presented": [
+          "Schweiz mit Städten und Dörfern",
+          "Schweiz zusätzlich mit Weilern"
+        ]
+      },
+      {
+        "question": "Wie stark darf das Release-APK wachsen?",
+        "answer": "Maximal 500’000 Byte zusätzlich für die gesamte Phase. Mit zwei vergleichbaren Release-Builds prüfen. Vorprüfung mit Geoapifys OSM-Schweiz-Archiv: 10’465 benannte Punktobjekte der Typen city, town, village und hamlet, 210’459 Byte für das binäre Verzeichnis, 119’723 Byte als ZIP. Die endgültige APK-Zunahme ist noch offen.",
+        "options_presented": [
+          "Maximal 500 KB zusätzlich"
+        ]
+      }
+    ]
+  },
+  "deferred_ideas": [],
+  "canonical_refs": [
+    ".planning/ROADMAP.md",
+    "docs/PLAN.md",
+    "docs/STORE_PLAN.md",
+    "crates/collage-core/src/suggest/place.rs",
+    "crates/dimuli-app/src/texts.rs",
+    "https://www.geoapify.com/download-all-the-cities-towns-villages/"
+  ]
+}
