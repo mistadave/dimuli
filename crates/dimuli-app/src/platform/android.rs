@@ -206,6 +206,52 @@ impl AndroidPlatform {
 }
 
 impl Platform for AndroidPlatform {
+    fn place_pack_fetch(&self) -> Option<crate::place_packages::Fetch> {
+        let activity = self
+            .with_activity(|env, activity| env.new_global_ref(activity))
+            .ok()?;
+        Some(Box::new(move |url, max, hash| {
+            let result = JavaVM::singleton().and_then(|vm| {
+                vm.attach_current_thread(|env| {
+                    env.with_local_frame(LOCAL_FRAME_CAPACITY, |env| {
+                        let url = env.new_string(url)?;
+                        let hash = env.new_string(hash)?;
+                        let count = i32::try_from(max).unwrap_or(i32::MAX);
+                        let response = env
+                            .call_method(
+                                activity.as_ref(),
+                                jni_str!("readPlacePack"),
+                                jni_sig!((JString, jint, JString) -> jbyte[]),
+                                &[
+                                    JValue::Object(url.as_ref()),
+                                    JValue::Int(count),
+                                    JValue::Object(hash.as_ref()),
+                                ],
+                            )?
+                            .l()?;
+                        let response = env.cast_local::<JByteArray>(response)?;
+                        if response.is_null() {
+                            return Ok(None);
+                        }
+                        env.convert_byte_array(&response).map(Some)
+                    })
+                })
+            });
+            result
+                .ok()
+                .flatten()
+                .ok_or_else(|| io::Error::other("place pack download failed"))
+        }))
+    }
+    fn swiss_place_asset(&self) -> Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send> {
+        let assets = self.app.asset_manager();
+        Box::new(move || {
+            let asset = assets
+                .open(c"places/CH.dat")
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            read_limited(asset, crate::place_data::MAX_BYTES as u64)
+        })
+    }
     fn pick_images(&self, max: usize) {
         let max = i32::try_from(max).unwrap_or(i32::MAX);
         let result = self.with_activity(|env, activity| {

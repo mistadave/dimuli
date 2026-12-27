@@ -1241,6 +1241,12 @@ impl AppState {
         self.drop_viewer();
     }
 
+    pub(crate) fn place_packs_changed(&mut self) {
+        self.gallery.clear_location_suggestions();
+        self.cancel_pending_suggestion();
+        self.drop_viewer();
+    }
+
     /// Closes the preview: its copied list keeps titles and groups that may come from locations.
     fn drop_viewer(&mut self) {
         let opening = self.opening_from_preview();
@@ -1409,6 +1415,8 @@ impl AppState {
             photos: gallery.snapshot(),
             today,
             params: SuggestParams::default(),
+            places: None,
+            place_packs: None,
         })
     }
 
@@ -8644,7 +8652,7 @@ mod tests {
             "Die Ergebnisse dieser Analyse, damit Vorschläge beim nächsten Start schneller da sind. Sie liegen nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen \u{201e}Vorschläge anzeigen\u{201c} aus.",
             "Deine Fotos und die Ergebnisse verlassen das Gerät nie. dimuli hat keinen Internetzugriff.",
             "Die Aufnahmeorte deiner Fotos, nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen \u{201e}Ortsdaten nutzen\u{201c} aus.",
-            "Orte verlassen das Gerät nie. Deshalb zeigt dimuli auch keine Ortsnamen an.",
+            "Foto-Koordinaten bleiben auf diesem Gerät. dimuli sucht Ortsnamen lokal.",
             "Ausschalten löscht die gespeicherten Daten sofort. Deine Fotos bleiben erhalten.",
             "Ohne Speicherung funktionieren die Vorschläge weiter. dimuli analysiert deine Fotos dann aber bei jedem Start neu. Das dauert länger und braucht mehr Akku.",
         ] {

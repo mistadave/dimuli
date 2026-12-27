@@ -199,6 +199,20 @@ pub(crate) fn criterion_card_title(title: &SuggestionTitle) -> String {
 /// The German title of a suggestion card.
 pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
     match title {
+        SuggestionTitle::NamedPlace { name, original } => match original.as_ref() {
+            SuggestionTitle::Place { first, .. } => {
+                format!("{name} · {}", month_year(first.year, first.month))
+            }
+            SuggestionTitle::Trip { days, first } => format!(
+                "{name} · {} · {}",
+                plural(*days, "Tag", "Tage"),
+                month_year(first.year, first.month)
+            ),
+            SuggestionTitle::Revisits { visits } => {
+                format!("{name} · {}", plural(*visits, "Besuch", "Besuche"))
+            }
+            original => suggestion_title(original),
+        },
         SuggestionTitle::Day(date) => {
             format!("{}, {}", weekday_name(*date), day_month(*date, true))
         }

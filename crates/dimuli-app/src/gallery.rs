@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use collage_core::suggest::{
     ColorStats, Date, PhotoInfo, SuggestParams, Suggestion, color_stats, fill_start, local_day,
-    pick_for_start, suggest,
+    pick_for_start, suggest_with_place_names,
 };
 use collage_core::{
     AspectRatio, Collage, CoreError, ImageId, ImageMeta, ImageSource, Style, decode_image,
@@ -15,6 +15,7 @@ use collage_core::{
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 use crate::analysis_cache::AnalysisCache;
+use crate::place_data::{Directory, Lookup, group_name};
 use crate::platform::{AccessFacts, BatchKind, GalleryBatch, ScanWindow};
 
 pub(crate) const ANALYSIS_DAYS: i64 = 730;
@@ -141,6 +142,23 @@ pub(crate) struct SuggestJob {
     pub(crate) photos: Arc<[PhotoInfo]>,
     pub(crate) today: Date,
     pub(crate) params: SuggestParams,
+    pub(crate) places: Option<&'static Directory>,
+    pub(crate) place_packs: Option<PathBuf>,
+}
+
+pub(crate) fn read_swiss_places(
+    read: impl FnOnce() -> std::io::Result<Vec<u8>>,
+) -> Option<&'static Directory> {
+    static SWISS_PLACES: OnceLock<Option<Directory>> = OnceLock::new();
+    SWISS_PLACES
+        .get_or_init(|| match read().and_then(|bytes| Directory::parse(&bytes)) {
+            Ok(directory) => Some(directory),
+            Err(error) => {
+                log::error!("could not open Swiss place directory: {error}");
+                None
+            }
+        })
+        .as_ref()
 }
 
 pub(crate) struct SuggestResult {
@@ -165,7 +183,10 @@ pub(crate) fn run_suggest(job: SuggestJob) -> SuggestResult {
 }
 
 fn compute_suggestions(job: &SuggestJob) -> SuggestResult {
-    let suggestions = suggest(&job.photos, job.today, &job.params);
+    let mut lookup = Lookup::new(job.places, job.place_packs.as_deref());
+    let suggestions = suggest_with_place_names(&job.photos, job.today, &job.params, |photos| {
+        group_name(photos, |point| lookup.name_at(point))
+    });
     let start = pick_for_start(&suggestions, &job.params);
     SuggestResult {
         seq: job.seq,
@@ -642,6 +663,10 @@ impl GalleryState {
         self.older_read = false;
         self.older_found = false;
         self.location_allowed = false;
+        self.clear_location_suggestions();
+    }
+
+    pub(crate) fn clear_location_suggestions(&mut self) {
         self.suggestions
             .retain(|item| !item.criterion.uses_location());
         self.start_cards
@@ -734,9 +759,66 @@ mod tests {
             photos: Arc::from(Vec::new()),
             today: today_from(1_700_000_000_000, 0),
             params: SuggestParams::default(),
+            places: None,
+            place_packs: None,
         });
         assert_eq!(result.seq, 4);
         assert!(result.suggestions.is_empty() && result.start.is_empty());
+    }
+
+    #[test]
+    fn swiss_photos_get_a_name_in_both_card_titles() {
+        let point = GeoPoint {
+            lat: 46.62427,
+            lon: 8.03675,
+        };
+        let mut gallery = GalleryState::default();
+        let records = (1..=6)
+            .map(|id| PhotoRecord {
+                taken_utc_ms: Some(
+                    1_700_000_000_000 + i64::try_from(id).unwrap_or_default() * UTC_DAY,
+                ),
+                ..record(id)
+            })
+            .collect();
+        gallery.merge(batch(BatchKind::Base, records), true);
+        let locations = (1..=6)
+            .map(|id| PhotoRecord {
+                id,
+                gps: Some(point),
+                ..PhotoRecord::default()
+            })
+            .collect();
+        gallery.merge(batch(BatchKind::Locations, locations), true);
+        let data = include_bytes!("../../../android/app/src/main/assets/places/CH.dat");
+        let result = run_suggest(SuggestJob {
+            seq: 0,
+            photos: gallery.snapshot(),
+            today: today_from(1_700_000_000_000 + 30 * UTC_DAY, 0),
+            params: SuggestParams::default(),
+            places: read_swiss_places(|| Ok(data.to_vec())),
+            place_packs: None,
+        });
+        let place = result
+            .suggestions
+            .iter()
+            .find(|item| item.criterion == Criterion::SamePlace)
+            .expect("a same-place suggestion");
+        assert_eq!(
+            crate::texts::suggestion_title(&place.title),
+            "Grindelwald · November 2023"
+        );
+        assert_eq!(
+            crate::texts::criterion_card_title(&place.title),
+            "Grindelwald · November 2023"
+        );
+        gallery.suggestions = result.suggestions;
+        gallery.drop_locations();
+        assert!(
+            gallery.suggestions.iter().all(|suggestion| {
+                !matches!(suggestion.title, SuggestionTitle::NamedPlace { .. })
+            })
+        );
     }
 
     #[test]
@@ -744,7 +826,8 @@ mod tests {
         let mut gallery = GalleryState::default();
         gallery.merge(batch(BatchKind::Base, (1..=5).map(record).collect()), false);
         let today = today_from(1_700_000_000_000 + UTC_DAY, 0);
-        let result = suggest(&gallery.snapshot(), today, &SuggestParams::default());
+        let result =
+            collage_core::suggest::suggest(&gallery.snapshot(), today, &SuggestParams::default());
         assert_eq!(result.len(), 1);
         assert!(
             result

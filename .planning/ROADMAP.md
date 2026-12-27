@@ -175,7 +175,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 10.1.1. GitHub Actions CI and APK Builds | 1/1 | Complete    | 2026-12-18 |
 | 10.2. On-Device Image Recognition | 16/16 | Complete | 2026-12-22 |
 | 10.3. Trip and Scene Suggestions | 7/7 | Complete | 2026-12-24 |
-| 10.4. Place Names from OpenStreetMap | 0/0 | Not started | - |
+| 10.4. Place Names from OpenStreetMap | 3/4 | Local verification | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -433,17 +433,17 @@ Plans:
 **Research:** ODbL attribution and distribution, package sizes and hosting, and selection of reliable names for photo groups. See `.planning/phases/10.4-place-names-from-openstreetmap/10.4-CONTEXT.md`. Supersedes D-22 of Phase 10.1 and updates the location text in D-21 of Phase 10.2.
 **Requirements**: PLACE-01, PLACE-02, PLACE-03, PLACE-04
 **Depends on:** Phase 10.3
-**Plans:** 0/4 plans complete
+**Plans:** 3/4 plans complete
 
 Plans:
 **Wave 1**
-- [ ] 10.4-01-PLAN.md — Swiss directory and shared package format
+- [x] 10.4-01-PLAN.md — Swiss directory and shared package format
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 10.4-02-PLAN.md — Place names in existing suggestions
+- [x] 10.4-02-PLAN.md — Place names in existing suggestions
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 10.4-03-PLAN.md — Optional country, continent and world packages
+- [x] 10.4-03-PLAN.md — Optional country, continent and world packages
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 10.4-04-PLAN.md — Package operations, release APK size and acceptance

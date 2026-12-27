@@ -321,6 +321,13 @@ pub enum Holiday {
 /// Structured title information for the app to localize.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SuggestionTitle {
+    /// A location label for a place-based suggestion, keeping its usual date or duration.
+    NamedPlace {
+        /// The locally resolved settlement name.
+        name: Arc<str>,
+        /// The original title information.
+        original: Box<SuggestionTitle>,
+    },
     /// A single local date.
     Day(Date),
     /// A span of days.
@@ -703,6 +710,17 @@ pub fn place_diagnostics(
 ///
 /// The caller supplies the date and all metadata. Hidden criteria produce no suggestions.
 pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) -> Vec<Suggestion> {
+    suggest_with_place_names(photos, today_local, params, |_| None)
+}
+
+/// Finds suggestions and resolves a local name from the original group of a place-based
+/// suggestion. The callback receives the group before collage photo selection.
+pub fn suggest_with_place_names(
+    photos: &[PhotoInfo],
+    today_local: Date,
+    params: &SuggestParams,
+    mut name_of: impl FnMut(&[&PhotoInfo]) -> Option<Arc<str>>,
+) -> Vec<Suggestion> {
     let collapsed = timeline(photos, params);
     let events = time::events(&collapsed, params);
     let mut groups = time::groups(&collapsed, &events, today_local, params);
@@ -719,7 +737,20 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
     let mut suggestions: Vec<_> = groups
         .iter()
         .filter(|group| !params.hidden.contains(&group.criterion))
-        .filter_map(|group| select::finish(group, today_local, params))
+        .filter_map(|group| {
+            let mut finished = select::finish(group, today_local, params)?;
+            if matches!(
+                group.criterion,
+                Criterion::SamePlace | Criterion::Trip | Criterion::Revisits
+            ) && let Some(name) = name_of(&group.photos)
+            {
+                finished.suggestion.title = SuggestionTitle::NamedPlace {
+                    name,
+                    original: Box::new(finished.suggestion.title),
+                };
+            }
+            Some(finished)
+        })
         .collect();
     suggestions.sort_by(|a, b| {
         let (a, b) = (&a.suggestion, &b.suggestion);
@@ -728,10 +759,17 @@ pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) 
             .then_with(|| a.criterion.number().cmp(&b.criterion.number()))
             .then_with(|| b.newest_utc_ms.cmp(&a.newest_utc_ms))
             .then_with(|| a.photos.cmp(&b.photos))
-            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| base_title(&a.title).cmp(base_title(&b.title)))
             .then_with(|| b.group_size.cmp(&a.group_size))
     });
     select::dedupe(suggestions, params.dedupe_jaccard)
+}
+
+fn base_title(title: &SuggestionTitle) -> &SuggestionTitle {
+    match title {
+        SuggestionTitle::NamedPlace { original, .. } => original,
+        title => title,
+    }
 }
 
 #[cfg(test)]

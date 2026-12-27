@@ -405,6 +405,43 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    /** Downloads one public place file on the Rust package worker. */
+    fun readPlacePack(address: String, limit: Int, expectedHash: String): ByteArray? {
+        if (limit !in 1..12 * 1024 * 1024) return null
+        return try {
+            val connection = java.net.URI(address).toURL().openConnection() as? javax.net.ssl.HttpsURLConnection
+                ?: return null
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 20_000
+                if (connection.responseCode != 200 || connection.contentLengthLong > limit) return null
+                val data = connection.inputStream.use { stream ->
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val size = stream.read(buffer)
+                        if (size < 0) break
+                        if (size > limit - output.size()) return null
+                        output.write(buffer, 0, size)
+                    }
+                    output.toByteArray()
+                }
+                if (expectedHash.isNotEmpty()) {
+                    val actual = java.security.MessageDigest.getInstance("SHA-256").digest(data)
+                        .joinToString("") { byte -> "%02x".format(java.util.Locale.ROOT, byte) }
+                    if (actual != expectedHash) return null
+                }
+                data
+            } finally {
+                connection.disconnect()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "cannot download place pack: ${e.javaClass.simpleName}")
+            null
+        }
+    }
+
     /** Rust: `openAppSettings() -> void`, JNI signature `()V`. Opens this app's system settings page. */
     fun openAppSettings() = runOnUiThread {
         try {
