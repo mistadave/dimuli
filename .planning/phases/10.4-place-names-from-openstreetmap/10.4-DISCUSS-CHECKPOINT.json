@@ -3,11 +3,13 @@
   "phase_name": "Place Names from OpenStreetMap",
   "timestamp": "2026-12-27T09:36:59.891Z",
   "areas_completed": [
-    "Datenquelle und Abdeckung"
+    "Datenquelle und Abdeckung",
+    "Optionale Ortsdatenpakete"
   ],
   "areas_remaining": [
     "Namenswahl für eine Fotogruppe",
-    "Anzeige in Vorschlagstiteln"
+    "Anzeige in Vorschlagstiteln",
+    "Paketgrössen, Hosting und Aktualisierung"
   ],
   "decisions": {
     "Datenquelle und Abdeckung": [
@@ -21,9 +23,27 @@
       },
       {
         "question": "Wie stark darf das Release-APK wachsen?",
-        "answer": "Maximal 500’000 Byte zusätzlich für die gesamte Phase. Mit zwei vergleichbaren Release-Builds prüfen. Vorprüfung mit Geoapifys OSM-Schweiz-Archiv: 10’465 benannte Punktobjekte der Typen city, town, village und hamlet, 210’459 Byte für das binäre Verzeichnis, 119’723 Byte als ZIP. Die endgültige APK-Zunahme ist noch offen.",
+        "answer": "Maximal 500’000 Byte zusätzlich für die gesamte Phase einschliesslich Paketverwaltung. Mit zwei vergleichbaren Release-Builds prüfen. Vorprüfung mit Geoapifys OSM-Schweiz-Archiv: 10’465 benannte Punktobjekte der Typen city, town, village und hamlet, 210’459 Byte für das binäre Verzeichnis, 119’723 Byte als ZIP. Die endgültige APK-Zunahme ist noch offen. Optionale Pakete belegen zusätzlichen Gerätespeicher nach dem Download.",
         "options_presented": [
           "Maximal 500 KB zusätzlich"
+        ]
+      }
+    ],
+    "Optionale Ortsdatenpakete": [
+      {
+        "question": "Wie soll die geografische Abdeckung erweiterbar sein?",
+        "answer": "In Phase 10.4 eine Download-Option im Menü einplanen. Pakete für einzelne Länder, Kontinente wie Europa und Asien sowie die ganze Welt anbieten. Die Schweiz bleibt mitgeliefert. Nach dem Download erfolgt die Namenssuche lokal. Die App überträgt dafür weder Fotos noch deren Koordinaten.",
+        "options_presented": [
+          "Einzelnes Land",
+          "Kontinent",
+          "Ganze Welt"
+        ]
+      },
+      {
+        "question": "Was braucht der Betrieb der Paketverwaltung ungefähr?",
+        "answer": "Planungsvorschlag: statischer HTTPS-Speicher, kleiner versionierter Paketkatalog mit Downloadgrösse und Prüfsumme sowie reproduzierbare Erzeugung aus OSM-Daten einschliesslich Quellenangabe. Länderpakete sind die Speichereinheit. Kontinent und Welt sind Gruppen derselben Pakete, damit Überschneidungen keine doppelten Downloads verursachen. Im Menü Downloadgrösse, installierte Pakete, Löschen und Aktualisieren anbieten. Bei unterbrochenen Downloads bleibt die bisher installierte Version nutzbar. Die Netzwerkberechtigung und die zugehörige APK-Prüfung und Datenschutzerklärung müssen angepasst werden. Konkrete Paketgrössen und Hosting-Kosten nach dem Export repräsentativer Länder und einer realistischen Abrufschätzung bestimmen.",
+        "options_presented": [
+          "Statische Pakete mit gemeinsamem Katalog und lokaler Ortsnamensuche"
         ]
       }
     ]
@@ -35,6 +55,7 @@
     "docs/STORE_PLAN.md",
     "crates/collage-core/src/suggest/place.rs",
     "crates/dimuli-app/src/texts.rs",
-    "https://www.geoapify.com/download-all-the-cities-towns-villages/"
+    "https://www.geoapify.com/download-all-the-cities-towns-villages/",
+    "https://developer.android.com/develop/connectivity/network-ops/connecting"
   ]
 }
