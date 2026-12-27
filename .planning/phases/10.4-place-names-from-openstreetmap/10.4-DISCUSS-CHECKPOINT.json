@@ -4,11 +4,11 @@
   "timestamp": "2026-12-27T09:36:59.891Z",
   "areas_completed": [
     "Datenquelle und Abdeckung",
-    "Optionale Ortsdatenpakete"
+    "Optionale Ortsdatenpakete",
+    "Namenswahl für eine Fotogruppe",
+    "Anzeige in Vorschlagstiteln"
   ],
   "areas_remaining": [
-    "Namenswahl für eine Fotogruppe",
-    "Anzeige in Vorschlagstiteln",
     "Paketgrössen, Hosting und Aktualisierung"
   ],
   "decisions": {
@@ -27,6 +27,25 @@
         "options_presented": [
           "Maximal 500 KB zusätzlich"
         ]
+      }
+    ],
+    "Namenswahl für eine Fotogruppe": [
+      {
+        "question": "Wie soll dimuli eine Reise mit mehreren Stationen benennen?",
+        "answer": "Einen Ortsnamen nur anzeigen, wenn ein Ort die Reise klar prägt. Sonst den bisherigen Titel beibehalten, zum Beispiel «Reise · 5 Tage».",
+        "options_presented": ["Ein klarer Hauptort", "Bis zu zwei wichtige Orte", "Region"]
+      },
+      {
+        "question": "Welcher Name hat in der Nähe eines Weilers und eines Dorfs Vorrang?",
+        "answer": "Den Weiler nur bei einem eindeutigen Treffer anzeigen. Sonst das passende Dorf oder die Stadt verwenden. Ohne plausiblen Ort gilt der bisherige Titel.",
+        "options_presented": ["Weiler nur bei eindeutigem Treffer", "Nächstgelegener plausibler Ort", "Bekannteren Ort bevorzugen"]
+      }
+    ],
+    "Anzeige in Vorschlagstiteln": [
+      {
+        "question": "Bei welchen Vorschlägen sollen Ortsnamen erscheinen?",
+        "answer": "Bei «Gleicher Ort», «Reisen» und «Immer wieder hier», jeweils auf der Startseite und im Katalog.",
+        "options_presented": ["Alle drei Standortkriterien", "Nur gleicher Ort und Wiederbesuche", "Auch Motivvorschläge"]
       }
     ],
     "Optionale Ortsdatenpakete": [
