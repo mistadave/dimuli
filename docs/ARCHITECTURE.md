@@ -621,6 +621,12 @@ Ortsdaten wirkt wie der Schalter. Die `*_consent_version` wird nur gesetzt, wenn
 Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`res/xml/data_extraction_rules.xml`,
 `allowBackup="false"`).
 
+## Ortsnamen und optionale Ortsdaten
+
+Die normale Vorschlagsberechnung kann bei K3, K5 und K6 den Titel aus der Standortgruppe ergänzen. `place_data.rs` prüft das versionierte Verzeichnis, sucht nahe Siedlungen und wählt einen Namen nur bei eindeutigem Weiler beziehungsweise klarer Mehrheit in der Gruppe. Standortentzug entfernt alte Standortvorschläge über die bestehende Berechtigungslogik. Ein Paketwechsel invalidiert die Titel, die aus diesen Daten stammen.
+
+Das Schweizer Verzeichnis liegt einmal als Android-Asset unter `places/CH.dat`. `place_packages.rs` verwaltet die optionalen Länderdateien im privaten App-Speicher. Kontinente und Welt sind Auswahlen über dieselben Länder. Android lädt die öffentliche Paketliste und die manuell gewählten Dateien über HTTPS. Ein Update aktiviert eine Datei erst nach Prüfung von Grösse, SHA-256 und Format. Der Build setzt die Paketadresse über `DIMULI_PLACE_PACK_URL`. Der Ablauf für Export und Bereitstellung steht in `tools/place-data/README.md`.
+
 ## Grenzen und Konstanten (v1)
 
 | Konstante | Wert | Grund |

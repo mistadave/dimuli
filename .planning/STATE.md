@@ -4,10 +4,10 @@ current_phase: "10.4"
 current_phase_name: Place Names from OpenStreetMap
 current_plan: 4
 status: executing
-stopped_at: Phase 10.4 implementation ready for local release verification
+stopped_at: Phase 10.4 local release comparison complete
 last_updated: "2026-12-27T10:12:52Z"
 last_activity: 2026-12-27
-last_activity_desc: Swiss place names and local package management implemented
+last_activity_desc: Local tests and release APK comparison complete
 state_head: 76f32edecf24f79b87af15b468368501f0ddc404
 progress:
   total_phases: 16
@@ -31,8 +31,8 @@ See: .planning/PROJECT.md (updated 2026-12-27)
 Phase: 10.4 (Place Names from OpenStreetMap) — VERIFYING
 Current Plan: 4
 Total Plans in Phase: 4
-Status: Local release verification in progress
-Last activity: 2026-12-27 — Swiss place names and local package management implemented
+Status: Local build checks passed, Android acceptance pending
+Last activity: 2026-12-27 — Local tests and release APK comparison complete
 
 Progress: [█████████░] 88% of phases
 
@@ -145,6 +145,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-27T09:45:50.373Z
-Stopped at: Phase 10.4 implementation ready for local release verification
-Next action: Complete the local release verification and acceptance in plan 10.4-04. The owner will choose hosting later.
+Stopped at: Phase 10.4 local release comparison complete
+Next action: Run Android acceptance in plan 10.4-04. The owner will choose hosting later.
 Resume file: .planning/phases/10.4-place-names-from-openstreetmap/10.4-04-PLAN.md
