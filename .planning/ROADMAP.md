@@ -429,14 +429,24 @@ Plans:
 ### Phase 10.4: Place Names from OpenStreetMap (INSERTED)
 
 **Goal:** Suggestions based on location show a place name from OpenStreetMap data (e.g. "Grindelwald · Juli 2026" instead of "Gleicher Ort · Juli 2026"). Owner request of 2026-12-21, for later; not urgent and it does not block Phase 11. Corresponds to milestone 17 in `docs/PLAN.md`.
-**Decide first (owner):** offline or online. (a) Offline: a bundled extract of OpenStreetMap places; keeps "no INTERNET permission" and the promise "Orte verlassen das Gerät nie"; costs app size and coverage. (b) Online: a geocoding service; needs the INTERNET permission, sends photo coordinates to a third party, and so needs its own consent, new consent texts and changed store privacy details. Recommendation: offline.
-**Research:** licence and attribution of OpenStreetMap data (ODbL), usage policy of public geocoding services, data size for Switzerland, Europe and the world, how to pick the right name (village, city, region, peak). Supersedes D-22 of Phase 10.1 (no place names) and changes the location text in D-21 of Phase 10.2.
-**Requirements**: TBD
+**Scope:** Resolve names on-device. Bundle Switzerland and let users download countries, continents or the world from the menu. All packages include named hamlets. Show available updates and download sizes, and start downloads and updates on user request. The release APK may grow by at most 500,000 bytes. Network access is for the catalogue and packages. Photo coordinates stay on-device.
+**Research:** ODbL attribution and distribution, package sizes and hosting, and selection of reliable names for photo groups. See `.planning/phases/10.4-place-names-from-openstreetmap/10.4-CONTEXT.md`. Supersedes D-22 of Phase 10.1 and updates the location text in D-21 of Phase 10.2.
+**Requirements**: PLACE-01, PLACE-02, PLACE-03, PLACE-04
 **Depends on:** Phase 10.3
-**Plans:** 0 plans
+**Plans:** 0/4 plans complete
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 10.4 to break down)
+**Wave 1**
+- [ ] 10.4-01-PLAN.md — Swiss directory and shared package format
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 10.4-02-PLAN.md — Place names in existing suggestions
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 10.4-03-PLAN.md — Optional country, continent and world packages
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 10.4-04-PLAN.md — Package operations, release APK size and acceptance
 
 ### Phase 11: Owner Upload Key
 

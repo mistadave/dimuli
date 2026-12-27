@@ -147,6 +147,13 @@ Auto-collage from the device gallery follows `docs/AUTO_COLLAGE_PLAN.md` and `10
 - [x] **CI-01**: GitHub Actions runs formatting, Clippy and the Rust workspace tests on pushes to `main`.
 - [x] **CI-02**: Version tags matching `vX.Y.Z` or `X.Y.Z` trigger a two-ABI Android debug APK build after tests, validate the version, signature, permissions and alignment, upload the APK as a workflow artifact and attach it to the GitHub Release for that tag.
 
+## Post-v1 Requirements (committed, Phase 10.4)
+
+- [ ] **PLACE-01**: Bundle a Swiss OpenStreetMap directory with named cities, towns, villages and hamlets. Use the same types in all optional country packs. Document the provenance and ODbL distribution.
+- [ ] **PLACE-02**: Display plausible names in same-place, trip and repeat-visit cards on the start screen and in the catalogue. Require an unambiguous hamlet and a clear main place for a trip. Keep the existing title when the evidence is insufficient.
+- [ ] **PLACE-03**: Download individual countries, continents and world coverage from the menu. Reuse installed countries across selections. Show sizes, installed packs and available updates. Install or update only on user request and keep the previous version when an update fails.
+- [ ] **PLACE-04**: Keep photos and photo coordinates on-device, including during pack management. Preserve location consent and revocation. Allow `INTERNET` for catalogue and pack downloads in addition to the three permissions in CONS-05. Limit additional Release APK size to 500,000 bytes.
+
 ## v2 Requirements
 
 Deferred to a future release. Tracked but not in the current roadmap. The architecture does not block any of these.
@@ -176,8 +183,8 @@ Explicitly excluded. Documented to prevent scope creep.
 | Feature | Reason |
 |---------|--------|
 | Android versions below 13 | minSdk 33; the system Photo Picker (`ACTION_PICK_IMAGES`), MediaStore without permission, `FileProvider` and `OnBackInvokedCallback` are available everywhere, no fallbacks needed |
-| Storage permissions and manifest permissions beyond the three media permissions of CONS-05 | Saving and picking need none at minSdk 33; the media permissions exist only for the opt-in auto-collage (owner decision D-20, Phase 10.1); anything further only after asking |
-| Person recognition, weather, place names | Person recognition is excluded by design; weather and place names need data or network that dimuli does not have (no INTERNET permission, D-22; place names are planned as `docs/PLAN.md` milestone 17) |
+| Storage permissions and manifest permissions beyond the three media permissions of CONS-05 and the `INTERNET` permission for PLACE-04 | Saving and picking need no storage permission at minSdk 33. The media permissions support opt-in auto-collage, and Internet access supports optional place packs. |
+| Person recognition, weather | Person recognition is excluded by design. Weather data is outside the current scope. |
 | Native desktop file dialog (`rfd`) | Needs GTK3 or an xdg portal under WSL; CLI arguments are used instead |
 | Persistence in v1 | Collage lives only during the session; saves a storage format and migration (see PERS-01 in v2) |
 
@@ -261,6 +268,10 @@ Which phases cover which requirements. Phase N corresponds to `docs/PLAN.md` mil
 | AUTO-11 | Phase 10.1 | Complete |
 | CI-01 | Phase 10.1.1 | Complete |
 | CI-02 | Phase 10.1.1 | Complete |
+| PLACE-01 | Phase 10.4 | Pending |
+| PLACE-02 | Phase 10.4 | Pending |
+| PLACE-03 | Phase 10.4 | Pending |
+| PLACE-04 | Phase 10.4 | Pending |
 
 **Coverage:**
 - v1 requirements: 35 total (35 complete)
