@@ -1,46 +1,45 @@
 ---
 gsd_state_version: "1.0"
-current_phase: "10.3"
-current_phase_name: Trip and Scene Suggestions
-current_plan: 7
-status: executing
-stopped_at: Completed 10.3-07-PLAN.md
-last_updated: "2026-12-24T10:59:41.613Z"
-last_activity: 2026-12-24
-last_activity_desc: Phase 10.3 accepted, version 0.4.0
-state_head: b6f46729ee1cda4ce112e518fbdb17ee54909fa4
+current_phase: "10.4"
+current_phase_name: Place Names from OpenStreetMap
+current_plan: Not started
+status: planning
+stopped_at: Phase 10.3 complete, ready to plan Phase 10.4
+last_updated: "2026-12-27T08:58:47.724Z"
+last_activity: 2026-12-27
+last_activity_desc: Phase 10.3 complete, transitioned to Phase 10.4
+state_head: 8f85e0e1a8cb79c28104478fe5514a2a95445d7e
 progress:
   total_phases: 16
-  completed_phases: 13
+  completed_phases: 14
   total_plans: 95
   completed_plans: 94
-  percent: 81
+  percent: 88
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-11-13)
+See: .planning/PROJECT.md (updated 2026-12-27)
 
 **Core value:** A user can turn a handful of photos into one well-arranged collage image and get it into their gallery in a few taps.
-**Current focus:** Phase 10.3 — Trip and Scene Suggestions
+**Current focus:** Phase 10.4 — Place Names from OpenStreetMap
 
 ## Current Position
 
-Phase: 10.3 (Trip and Scene Suggestions) — EXECUTING
-Current Plan: 7
-Total Plans in Phase: 7
-Plan: 7 of 7
-Status: Ready to execute
-Last activity: 2026-12-24 — Phase 10.3 accepted, version 0.4.0
+Phase: 10.4 — Place Names from OpenStreetMap
+Current Plan: Not started
+Total Plans in Phase: 0
+Status: Ready to plan
+Last activity: 2026-12-27 — Phase 10.3 complete, transitioned to Phase 10.4
 
-Progress: [████████░░] 81% of phases
+Progress: [█████████░] 88% of phases
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 48
+- Total plans completed: 55
 - Average duration: 9 min (verification passes; implementation untimed)
 - Total execution time: 83 min
 
@@ -54,6 +53,7 @@ Progress: [████████░░] 81% of phases
 | 10 | 12 | - | - |
 | 10.1 | 24 | - | - |
 | 10.1.1 | 1 | - | - |
+| 10.3 | 7 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: 05-05, 05-06, 06-01, 06-02, 06-03
@@ -117,6 +117,8 @@ Recent decisions affecting current work:
 - [Phase 10.2]: Large suggestion preview with swiping (D-30) and progress in all lists (D-31) added on the owner's request; owner confirmed landscapes and group photos on the phone.
 - [Phase 10.2]: Owner wants the full APK build, the emulator and phone tests and the acceptance only at the end, after 10.2-08, D-29, 10.2-16 and 10.2-12 are implemented; until then host checks only.
 - [Phase 10.2]: Owner asked for version 0.3.0 (versionCode 4) before acceptance, to verify the app update on the phone.
+- [Phase 10.3]: Owner accepted all eight motifs by visual inspection, with a 0.80 threshold for food and animals and 0.90 for the other six motifs.
+- [Phase 10.3]: Owner accepted the longer first scan and the one-off 462 MB peak. Verification with the Play upload key is in Phase 11.
 
 ### Pending Todos
 
@@ -130,6 +132,7 @@ Recent decisions affecting current work:
 - [Phase 6]: Review notes M3/M4 — pixel-buffer copy, `DECODE_MAX_PIXELS` 64 MP and render-test sizes DONE in 06-01; snapshot allocations, aspect-change flicker, desktop share early-out DONE in 06-03; `docs/ARCHITECTURE.md` updated in 06-07
 - [Tooling]: Phases 1-4 have no `.planning/phases/` directories or plan files; progress tooling that counts from disk may report 0 of 8 until phases are materialized
 - [Docs]: RESOLVED 2026-11-15 (Phase 7) — `CLAUDE.md` documents `cargo ndk` + Gradle; `.claude/agents/*` Android check fixed
+- [Phase 10.3]: The Android background pass can stop after 20 consecutive image load failures. See WR-01 in the phase review.
 
 ## Deferred Items
 
@@ -141,7 +144,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-24T10:59:41.353Z
-Stopped at: Completed 10.3-07-PLAN.md
-Next action: Phase verification for 10.3, then phase 10.4
-Resume file: .planning/phases/10.3-trip-and-scene-suggestions/10.3-07-PLAN.md
+Last session: 2026-12-27
+Stopped at: Phase 10.3 complete, ready to plan Phase 10.4
+Next action: Decide on offline or online place names before planning Phase 10.4. Phase 11 can proceed independently of Phase 10.4.
+Resume file: None

@@ -404,7 +404,7 @@ Plans:
 **Goal:** Location and scene criteria yield suggestions on real galleries instead of staying empty (owner request, 2026-12-18): improve "Reisen" and "In den Bergen", add "Am Strand" and evaluate further scenes, recognising scenes from image content and not only from GPS and altitude. First find out why they are empty (missing GPS, home detection, thresholds such as 1500 m or 50 km, the 24-month analysis window). Without matching photos a criterion stays empty; false hits are no solution. The constraints of Phase 10.2 apply. Corresponds to milestone 16 in `docs/PLAN.md`.
 **Requirements**: TBD
 **Depends on:** Phase 10.2
-**Plans:** 7/7 plans executed
+**Plans:** 7/7 plans complete
 
 Plans:
 **Wave 1**
