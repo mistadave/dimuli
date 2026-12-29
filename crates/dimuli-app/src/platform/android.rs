@@ -2,6 +2,7 @@
 // The only module allowed to use `unsafe` (docs/CODING_GUIDELINES.md §3): JNI needs it.
 #![allow(unsafe_code)]
 
+use std::cell::RefCell;
 use std::ffi::CString;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -26,6 +27,7 @@ use super::native_events::{
 use super::{
     AccessFacts, KnownPhoto, MAX_THUMBNAIL_REQUEST, Platform, PlatformEvent, ScanWindow, post_event,
 };
+use crate::place_packages::{Control, FetchError, parse_frame};
 use crate::recognition::{Analysis, RECOGNITION_VERSION, Recognizer};
 use crate::texts;
 
@@ -38,6 +40,27 @@ const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
 /// The face recogniser shared by the Kotlin scan workers; `None` if it could not be loaded.
 /// Every path of [`AndroidPlatform::load_models`] sets it, so waiting workers cannot hang.
 static RECOGNIZER: OnceLock<Option<Arc<Recognizer>>> = OnceLock::new();
+
+thread_local! {
+    /// The control of the download this thread is running, for [`native_place_progress`].
+    static TRANSFER: RefCell<Option<Arc<Control>>> = const { RefCell::new(None) };
+}
+
+/// Holds [`TRANSFER`] for the duration of one Kotlin call, however it ends.
+struct CurrentTransfer;
+
+impl CurrentTransfer {
+    fn enter(control: Arc<Control>) -> Self {
+        TRANSFER.with(|current| current.replace(Some(control)));
+        Self
+    }
+}
+
+impl Drop for CurrentTransfer {
+    fn drop(&mut self) {
+        TRANSFER.with(|current| current.replace(None));
+    }
+}
 
 /// Called by android-activity on its own `android_main` thread (may run more than once per process).
 ///
@@ -210,40 +233,40 @@ impl Platform for AndroidPlatform {
         let activity = self
             .with_activity(|env, activity| env.new_global_ref(activity))
             .ok()?;
-        // Kotlin: `readPlacePack(address: String, limit: Int, expectedHash: String): ByteArray?`,
-        // JNI signature `(Ljava/lang/String;ILjava/lang/String;)[B`; blocks, null on failure.
-        Some(Box::new(move |url, max, hash| {
-            let result = JavaVM::singleton().and_then(|vm| {
+        // Kotlin: `readPlacePack(address: String, limit: Int): ByteArray`, JNI signature
+        // `(Ljava/lang/String;I)[B`; blocks and reports through `nativePlaceProgress` on this thread.
+        Some(Box::new(move |url, max, control| {
+            let _current = CurrentTransfer::enter(control.clone());
+            let frame = JavaVM::singleton().and_then(|vm| {
                 vm.attach_current_thread(|env| {
                     env.with_local_frame(LOCAL_FRAME_CAPACITY, |env| {
                         let url = env.new_string(url)?;
-                        let hash = env.new_string(hash)?;
                         let count = i32::try_from(max).unwrap_or(i32::MAX);
                         let response = env
                             .call_method(
                                 activity.as_ref(),
                                 jni_str!("readPlacePack"),
-                                jni_sig!((JString, jint, JString) -> jbyte[]),
-                                &[
-                                    JValue::Object(url.as_ref()),
-                                    JValue::Int(count),
-                                    JValue::Object(hash.as_ref()),
-                                ],
+                                jni_sig!((JString, jint) -> jbyte[]),
+                                &[JValue::Object(url.as_ref()), JValue::Int(count)],
                             )?
                             .l()?;
                         let response = env.cast_local::<JByteArray>(response)?;
-                        if response.is_null() {
-                            return Ok(None);
-                        }
-                        env.convert_byte_array(&response).map(Some)
+                        env.convert_byte_array(&response)
                     })
                 })
             });
-            result
-                .ok()
-                .flatten()
-                .ok_or_else(|| io::Error::other("place pack download failed"))
+            match frame {
+                Ok(frame) => parse_frame(frame),
+                Err(error) => {
+                    log::error!("cannot read a place pack: {error}");
+                    Err(FetchError::Transport)
+                }
+            }
         }))
+    }
+    fn cancel_place_pack(&self) {
+        // Kotlin: `cancelPlacePack()`, returns at once.
+        self.call_void(jni_str!("cancelPlacePack"));
     }
     fn swiss_place_asset(&self) -> Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send> {
         let assets = self.app.asset_manager();
@@ -683,7 +706,12 @@ impl Platform for AndroidPlatform {
 
 // jni 0.22.4's macro expansion calls AtomicBool::fetch_update (deprecated since Rust 1.99).
 #[allow(deprecated)]
-const NATIVES: [jni::NativeMethod<'static>; 15] = [
+const NATIVES: [jni::NativeMethod<'static>; 16] = [
+    native_method! {
+        fn native_place_progress(received: jlong) -> jboolean,
+        fn = native_place_progress,
+        error_policy = LogErrorAndDefault
+    },
     native_method! {
         fn native_large_image(token: jlong, id: jlong, width: jint, height: jint, pixels: jbyte[]),
         fn = native_large_image,
@@ -760,6 +788,23 @@ const NATIVES: [jni::NativeMethod<'static>; 15] = [
         error_policy = LogErrorAndDefault
     },
 ];
+
+/// Bytes received by the running download, reported synchronously by the Kotlin call on the
+/// package worker; touches no UI objects. `false` tells Kotlin to stop.
+fn native_place_progress<'local>(
+    _env: &mut Env<'local>,
+    _this: JObject<'local>,
+    received: i64,
+) -> jni::errors::Result<bool> {
+    let received = usize::try_from(received).ok();
+    Ok(TRANSFER.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .zip(received)
+            .is_some_and(|(control, received)| control.progress(received, Instant::now()).is_ok())
+    }))
+}
 
 /// Back gesture seen by Kotlin; JNI natives never touch Slint objects, they only post an event.
 fn native_back_pressed<'local>(

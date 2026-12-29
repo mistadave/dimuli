@@ -175,6 +175,16 @@ Auf `main` laufen bei jedem Push die Modellprüfung (`scripts/check-models.sh`),
 
 Die Debug-APK wird mit dem Debug-Schlüssel des Runners signiert. Für ein Update einer bereits anders signierten Installation ist derselbe Schlüssel erforderlich.
 
+### Ortsdaten veröffentlichen
+
+Ein Tag `maps-JJJJ-MM-TT` startet `.github/workflows/publish-places.yml`: Der Ordner `data/places` dieses Stands wird geprüft und auf GitHub Pages veröffentlicht. Vorgehen und Rücknahme: [`tools/place-data/README.md`](tools/place-data/README.md). Die Daten unter `data/places` stammen aus OpenStreetMap und stehen unter der ODbL (`data/places/NOTICE.txt`), nicht unter der Lizenz des Codes.
+
+Die Desktop-Vorschau lädt Ortsdaten aus diesem Ordner:
+
+```sh
+DIMULI_PLACE_PACK_DIR=data/places cargo run -p dimuli-app
+```
+
 ### Secrets für das Release
 
 Einmalig im Repo hinterlegen (`<datei>` ist der Upload-Keystore):
