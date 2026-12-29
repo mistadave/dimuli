@@ -33,7 +33,7 @@ Problem sie verlangt.
 | 6 | Hintergrundarbeit nur in **kurzlebigen Threads** mit eigenen Daten | Kein Shared State, kein Async-Runtime nötig |
 | 7 | Plattform hinter **einem Trait** + Ergebnis als `PlatformEvent` | Desktop zum Entwickeln, Android nur als dünne Hülle |
 | 8 | Collagen werden in v1 nicht gespeichert; gespeichert werden nur Einstellungen und, nach Zustimmung, die Ergebnisse der Galerie-Analyse (D-16) | Collage lebt nur während der Sitzung; die Analyse muss nicht bei jedem Start neu laufen |
-| 9 | **Genau drei Medien-Berechtigungen, nur auf Wunsch** (D-20): `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION`. Das Systemfenster kommt erst nach dem eigenen Erklärbildschirm, GPS wird erst nach einer zweiten Zustimmung gelesen. Keine `INTERNET`-Berechtigung | Auto-Collage braucht die Galerie; ohne Erlaubnis funktioniert alles andere weiter (Photo Picker, MediaStore). `check-apk.sh` prüft die genaue Menge |
+| 9 | **Genau drei Medien-Berechtigungen, nur auf Wunsch** (D-20): `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION`. Das Systemfenster kommt erst nach dem eigenen Erklärbildschirm, GPS wird erst nach einer zweiten Zustimmung gelesen. `INTERNET` kommt dazu nur für die optionalen Ortsdatenpakete (seit Phase 10.4, ohne Laufzeit-Abfrage) | Auto-Collage braucht die Galerie; ohne Erlaubnis funktioniert alles andere weiter (Photo Picker, MediaStore). `check-apk.sh` prüft die genaue Menge |
 
 ## collage-core
 
@@ -625,7 +625,7 @@ Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`
 
 Die normale Vorschlagsberechnung kann bei K3, K5 und K6 den Titel aus der Standortgruppe ergänzen. `place_data.rs` prüft das versionierte Verzeichnis, sucht nahe Siedlungen und wählt einen Namen nur bei eindeutigem Weiler beziehungsweise klarer Mehrheit in der Gruppe. Standortentzug entfernt alte Standortvorschläge über die bestehende Berechtigungslogik. Ein Paketwechsel invalidiert die Titel, die aus diesen Daten stammen.
 
-Das Schweizer Verzeichnis liegt einmal als Android-Asset unter `places/CH.dat`. `place_packages.rs` verwaltet die optionalen Länderdateien im privaten App-Speicher. Kontinente und Welt sind Auswahlen über dieselben Länder. Android lädt die öffentliche Paketliste und die manuell gewählten Dateien über HTTPS. Ein Update aktiviert eine Datei erst nach Prüfung von Grösse, SHA-256 und Format. Der Build setzt die Paketadresse über `DIMULI_PLACE_PACK_URL`. Der Ablauf für Export und Bereitstellung steht in `tools/place-data/README.md`.
+Das Schweizer Verzeichnis liegt einmal als Android-Asset unter `places/CH.dat`. `place_packages.rs` verwaltet die optionalen Länderdateien im privaten App-Speicher. Kontinente und Welt sind Auswahlen über dieselben Länder. Android lädt die öffentliche Paketliste und die manuell gewählten Dateien über HTTPS. Ein Update aktiviert eine Datei erst nach Prüfung von Grösse, SHA-256 und Format. Der Build setzt die Paketadresse über `DIMULI_PLACE_PACK_URL`. Der Ablauf für Export und Bereitstellung steht in `tools/place-data/README.md`. `tools/place-data/countries.tsv` legt die Länderliste fest (216 Länder, Weltauswahl 68 MB), `verify.py` prüft ein Paketverzeichnis. Die App folgt keinen Weiterleitungen.
 
 ## Grenzen und Konstanten (v1)
 
