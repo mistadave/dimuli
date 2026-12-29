@@ -94,7 +94,7 @@ Bei Konflikten gilt: diese Datei > allgemeine Konventionen. Abweichungen nur mit
 - Jede Kotlin-Funktion, die Rust aufruft oder von Rust aufgerufen wird, steht in `MainActivity.kt` im Abschnitt
   `// region JNI bridge`; Signaturen auf beiden Seiten identisch dokumentieren.
 - Kotlin löscht Dateien nur nach Prüfung des kanonischen Pfads (Elternordner `cacheDir/picked`, `cacheDir/share` bzw. `cacheDir/suggest`, festes Namensmuster). Jede von Rust aufgerufene Kotlin-Methode ist `public`, damit die R8-Regel `android/app/src/main/keepRules/jni-bridge.keep` sie behält.
-- Das Manifest deklariert genau `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED` und `ACCESS_MEDIA_LOCATION` (Auto-Collage, nur auf Wunsch angefragt, Besitzerentscheid D-20); `android/scripts/check-apk.sh` prüft genau diese Menge. Weitere Berechtigungen nur nach Rückfrage; nie `INTERNET`.
+- Das Manifest deklariert genau `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED` und `ACCESS_MEDIA_LOCATION` (Auto-Collage, nur auf Wunsch angefragt, Besitzerentscheid D-20) sowie `INTERNET` (Besitzerentscheid vom 29.12.2026); `android/scripts/check-apk.sh` prüft genau diese Menge. Weitere Berechtigungen nur nach Rückfrage. `INTERNET` dient ausschließlich dem Laden des Ortsdaten-Katalogs und der gewählten Pakete auf Wunsch des Benutzers; Fotos, Koordinaten und Analyse-Ergebnisse werden nie übertragen.
 - GPS-Tags nur nach der Ortsdaten-Zustimmung lesen (`MediaStore.setRequireOriginal` nur dann); nie Koordinaten, Gesichtszahlen oder Bild-IDs zusammen mit Orten loggen, nur Anzahlen und Zeiten.
 - Keine AndroidX-/Drittbibliotheken ohne Rückfrage.
 

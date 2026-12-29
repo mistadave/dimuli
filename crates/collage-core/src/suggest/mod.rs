@@ -710,16 +710,20 @@ pub fn place_diagnostics(
 ///
 /// The caller supplies the date and all metadata. Hidden criteria produce no suggestions.
 pub fn suggest(photos: &[PhotoInfo], today_local: Date, params: &SuggestParams) -> Vec<Suggestion> {
-    suggest_with_place_names(photos, today_local, params, |_| None)
+    suggest_with_place_names(photos, today_local, params, |_| Vec::new())
 }
 
-/// Finds suggestions and resolves a local name from the original group of a place-based
-/// suggestion. The callback receives the group before collage photo selection.
+/// Finds suggestions and resolves local names from the original groups of the place-based
+/// suggestions.
+///
+/// The callback is called once with all these groups, before collage photo selection, so that a
+/// caller can load its place data once for all of them. It answers in the same order; a `None` or
+/// a missing answer keeps the suggestion's usual title.
 pub fn suggest_with_place_names(
     photos: &[PhotoInfo],
     today_local: Date,
     params: &SuggestParams,
-    mut name_of: impl FnMut(&[&PhotoInfo]) -> Option<Arc<str>>,
+    names_of: impl FnOnce(&[&[&PhotoInfo]]) -> Vec<Option<Arc<str>>>,
 ) -> Vec<Suggestion> {
     let collapsed = timeline(photos, params);
     let events = time::events(&collapsed, params);
@@ -734,24 +738,32 @@ pub fn suggest_with_place_names(
     groups.extend(holiday::groups(&collapsed, today_local, params));
     groups.extend(library::groups(&collapsed, params));
     groups.extend(analysis::groups(&collapsed, params));
-    let mut suggestions: Vec<_> = groups
+    let (mut finished, place_groups): (Vec<_>, Vec<_>) = groups
         .iter()
         .filter(|group| !params.hidden.contains(&group.criterion))
         .filter_map(|group| {
-            let mut finished = select::finish(group, today_local, params)?;
-            if matches!(
+            let finished = select::finish(group, today_local, params)?;
+            let named = matches!(
                 group.criterion,
                 Criterion::SamePlace | Criterion::Trip | Criterion::Revisits
-            ) && let Some(name) = name_of(&group.photos)
-            {
-                finished.suggestion.title = SuggestionTitle::NamedPlace {
-                    name,
-                    original: Box::new(finished.suggestion.title),
-                };
-            }
-            Some(finished)
+            );
+            Some((finished, named.then_some(group.photos.as_slice())))
         })
-        .collect();
+        .unzip();
+    let wanted: Vec<_> = place_groups.iter().copied().flatten().collect();
+    let named = finished
+        .iter_mut()
+        .zip(&place_groups)
+        .filter(|(_, group)| group.is_some());
+    for ((finished, _), name) in named.zip(names_of(&wanted)) {
+        if let Some(name) = name {
+            finished.suggestion.title = SuggestionTitle::NamedPlace {
+                name,
+                original: Box::new(finished.suggestion.title.clone()),
+            };
+        }
+    }
+    let mut suggestions: Vec<_> = finished;
     suggestions.sort_by(|a, b| {
         let (a, b) = (&a.suggestion, &b.suggestion);
         b.score
@@ -856,6 +868,55 @@ mod tests {
                 day: 12
             }))
         );
+    }
+
+    #[test]
+    fn suggest_asks_for_all_place_names_in_one_call_and_applies_them_in_order() {
+        // Home, seen on many days, and two other places with enough photos each.
+        let photos: Vec<_> = (0..42_u8)
+            .map(|i| {
+                let (month, day, lat) = match i {
+                    0..6 => (5, 1 + i * 5, 46.0),
+                    6..12 => (6, 1 + (i - 6) * 5, 47.0),
+                    _ => (3, i - 11, 45.0),
+                };
+                PhotoBuilder::new(u64::from(i))
+                    .local_time(2025, month, day, i % 24, 0, 0)
+                    .gps(lat, 8.0)
+                    .build()
+            })
+            .collect();
+        let mut calls = 0;
+        let named = super::suggest_with_place_names(
+            &photos,
+            fixed_today(),
+            &SuggestParams::default(),
+            |groups| {
+                calls += 1;
+                groups
+                    .iter()
+                    .map(|group| {
+                        let lat = group.first().and_then(|photo| photo.gps)?.lat;
+                        Some(format!("{lat}").into())
+                    })
+                    .collect()
+            },
+        );
+        assert_eq!(calls, 1);
+        let mut found = 0;
+        for suggestion in &named {
+            if let SuggestionTitle::NamedPlace { name, .. } = &suggestion.title {
+                for id in &suggestion.photos {
+                    let gps = photos
+                        .iter()
+                        .find(|photo| photo.id == *id)
+                        .and_then(|p| p.gps);
+                    assert_eq!(gps.map(|p| format!("{}", p.lat)).as_deref(), Some(&**name));
+                }
+                found += 1;
+            }
+        }
+        assert!(found >= 2, "{named:?}");
     }
 
     #[test]

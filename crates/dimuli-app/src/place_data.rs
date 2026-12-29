@@ -1,6 +1,6 @@
 //! Bounded reader and geographic lookup for compact settlement directories.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -100,7 +100,7 @@ impl Directory {
 
 /// A hamlet needs a close and distinct match. For a group, require a clear majority of its
 /// located photos. An unresolved location still counts against a candidate's majority.
-pub(crate) fn group_name(
+fn group_name(
     photos: &[&PhotoInfo],
     mut name_of: impl FnMut(GeoPoint) -> Option<Arc<str>>,
 ) -> Option<Arc<str>> {
@@ -142,13 +142,26 @@ fn closest(directory: &Directory, point: GeoPoint) -> Option<(&Place, f64)> {
     unambiguous_hamlet.or(settlement)
 }
 
-/// Only open downloaded directories near a referenced point. Bound decoded directory memory
-/// when a gallery contains photo groups from many countries.
+/// The nearest named place of a point and its distance in metres.
+type Nearest = Option<(Arc<str>, f64)>;
+
+/// Names points for one suggestion run.
+///
+/// Points are resolved pack by pack, not photo by photo: coarse bounding boxes of large countries
+/// make several packs match one point, and each must be read only once. Only one decoded pack is
+/// held at a time, which bounds memory when a gallery spans many countries.
 pub(crate) struct Lookup<'a> {
     swiss: Option<&'a Directory>,
     root: Option<PathBuf>,
     packs: Vec<Pack>,
-    recent: VecDeque<(usize, Directory)>,
+    /// One answer per distinct coordinate, misses included.
+    names: HashMap<(u64, u64), Nearest>,
+    #[cfg(test)]
+    reads: usize,
+}
+
+fn key(point: GeoPoint) -> (u64, u64) {
+    (point.lat.to_bits(), point.lon.to_bits())
 }
 
 impl<'a> Lookup<'a> {
@@ -166,49 +179,82 @@ impl<'a> Lookup<'a> {
             swiss,
             root: root.map(Path::to_owned),
             packs,
-            recent: VecDeque::new(),
+            names: HashMap::new(),
+            #[cfg(test)]
+            reads: 0,
         }
     }
 
-    pub(crate) fn name_at(&mut self, point: GeoPoint) -> Option<Arc<str>> {
-        let mut best = self
-            .swiss
-            .and_then(|dir| closest(dir, point))
-            .map(|(place, distance)| (Arc::clone(&place.name), distance));
-        let Some(root) = self.root.as_ref() else {
-            return best.map(|(name, _)| name);
-        };
-        for (index, pack) in self
-            .packs
+    /// The name of each group, in order, decided by [`group_name`]. Passing all groups of a run
+    /// at once lets every pack be read once for all of them.
+    pub(crate) fn names_of(&mut self, groups: &[&[&PhotoInfo]]) -> Vec<Option<Arc<str>>> {
+        self.resolve(
+            groups
+                .iter()
+                .flat_map(|photos| photos.iter())
+                .filter_map(|photo| photo.gps),
+        );
+        groups
             .iter()
-            .enumerate()
-            .filter(|(_, pack)| pack.overlaps(point))
-        {
-            let cached = self.recent.iter().position(|(id, _)| *id == index);
-            let directory = if let Some(slot) = cached {
-                self.recent.remove(slot).map(|(_, dir)| dir)
-            } else {
-                match pack.read_directory(root) {
-                    Ok(dir) => Some(dir),
-                    Err(error) => {
-                        log::error!("could not open an installed place pack: {error}");
-                        None
-                    }
-                }
-            };
-            if let Some(directory) = directory {
-                if let Some((place, distance)) = closest(&directory, point)
-                    && best
-                        .as_ref()
-                        .is_none_or(|(_, candidate)| distance < *candidate)
-                {
-                    best = Some((Arc::clone(&place.name), distance));
-                }
-                self.recent.push_front((index, directory));
-                self.recent.truncate(2);
+            .map(|photos| group_name(photos, |point| self.resolved(point)))
+            .collect()
+    }
+
+    fn resolved(&self, point: GeoPoint) -> Option<Arc<str>> {
+        let (name, _) = self.names.get(&key(point))?.as_ref()?;
+        Some(Arc::clone(name))
+    }
+
+    fn resolve(&mut self, points: impl Iterator<Item = GeoPoint>) {
+        let mut fresh = Vec::new();
+        for point in points {
+            if let Entry::Vacant(slot) = self.names.entry(key(point)) {
+                slot.insert(
+                    self.swiss
+                        .and_then(|directory| closest(directory, point))
+                        .map(|(place, distance)| (Arc::clone(&place.name), distance)),
+                );
+                fresh.push(point);
             }
         }
-        best.map(|(name, _)| name)
+        let Some(root) = self.root.as_ref() else {
+            return;
+        };
+        // The inventory order decides between equally near places, so keep it.
+        for pack in &self.packs {
+            let mut wanted = fresh
+                .iter()
+                .filter(|point| pack.overlaps(**point))
+                .peekable();
+            if wanted.peek().is_none() {
+                continue;
+            }
+            #[cfg(test)]
+            {
+                self.reads += 1;
+            }
+            let directory = match pack.read_directory(root) {
+                Ok(directory) => directory,
+                Err(error) => {
+                    log::error!("could not open an installed place pack: {error}");
+                    continue;
+                }
+            };
+            for &point in wanted {
+                if let Some((place, distance)) = closest(&directory, point)
+                    && let Some(best) = self.names.get_mut(&key(point))
+                    && best.as_ref().is_none_or(|(_, other)| distance < *other)
+                {
+                    *best = Some((Arc::clone(&place.name), distance));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn name_at(&mut self, point: GeoPoint) -> Option<Arc<str>> {
+        self.resolve(std::iter::once(point));
+        self.resolved(point)
     }
 }
 
@@ -276,5 +322,149 @@ mod tests {
             Some("Weiler A")
         );
         assert!(closest(&directory, point(9.0)).is_none());
+    }
+
+    /// An installed pack root that is removed again when the test ends.
+    struct PackRoot(PathBuf);
+
+    impl PackRoot {
+        fn new(name: &str) -> io::Result<Self> {
+            let root =
+                std::env::temp_dir().join(format!("dimuli-lookup-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&root)?;
+            Ok(Self(root))
+        }
+
+        /// Installs a pack of villages, sorted by latitude, whose bounding box covers Europe.
+        fn install(&self, code: &str, places: &[(f64, f64, &str)]) -> io::Result<()> {
+            let mut data = b"DPL1".to_vec();
+            data.extend(
+                u32::try_from(places.len())
+                    .map_err(|_| invalid())?
+                    .to_le_bytes(),
+            );
+            for &(lat, lon, name) in places {
+                #[allow(clippy::cast_possible_truncation)]
+                for degrees in [lat, lon] {
+                    data.extend(((degrees * LATITUDE_SCALE).round() as i32).to_le_bytes());
+                }
+                data.extend([3, u8::try_from(name.len()).map_err(|_| invalid())?]);
+                data.extend(name.as_bytes());
+            }
+            let hash = "a".repeat(64);
+            std::fs::write(self.0.join(format!("{code}-{hash}.dat")), &data)?;
+            std::fs::write(
+                self.0.join(format!("{code}.current")),
+                format!("{code}\tEU\t{code}\t{}\t{hash}\t40\t-5\t55\t20", data.len()),
+            )
+        }
+    }
+
+    impl Drop for PackRoot {
+        fn drop(&mut self) {
+            if let Err(error) = std::fs::remove_dir_all(&self.0) {
+                log::warn!("could not remove test packs: {error}");
+            }
+        }
+    }
+
+    fn photo(lat: f64, lon: f64) -> PhotoInfo {
+        PhotoInfo {
+            id: 0,
+            taken_utc_ms: 0,
+            utc_offset_min: 0,
+            date_exact: true,
+            size: (4, 3),
+            gps: Some(GeoPoint { lat, lon }),
+            altitude_m: None,
+            favorite: false,
+            bucket: None,
+            front_camera: None,
+            faces: None,
+            scene: None,
+            colors: None,
+        }
+    }
+
+    fn names(lookup: &mut Lookup<'_>, groups: &[&[&PhotoInfo]]) -> Vec<Option<String>> {
+        lookup
+            .names_of(groups)
+            .into_iter()
+            .map(|name| name.map(|name| name.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn each_of_several_overlapping_packs_is_read_once_per_run() -> io::Result<()> {
+        let root = PackRoot::new("overlap")?;
+        root.install("AA", &[(46.0, 8.0, "Alpha"), (47.0, 9.01, "Far")])?;
+        root.install("BB", &[(47.0, 9.0, "Beta")])?;
+        root.install("CC", &[(48.0, 10.0, "Gamma"), (49.0, 11.0, "Tie C")])?;
+        root.install("DD", &[(49.0, 11.0, "Tie D")])?;
+        let (a, b) = (photo(46.0, 8.001), photo(47.0, 9.001));
+        let (c, tie) = (photo(48.0, 10.001), photo(49.0, 11.0));
+        let groups: [&[&PhotoInfo]; 5] = [
+            &[&a, &a],
+            &[&b, &b],
+            &[&c, &c],
+            &[&a, &a, &b],
+            &[&tie, &tie],
+        ];
+        let mut lookup = Lookup::new(None, Some(&root.0));
+        let expected = ["Alpha", "Beta", "Gamma", "Alpha", "Tie C"];
+        let expected: Vec<_> = expected.map(|name| Some(name.to_owned())).into();
+        assert_eq!(names(&mut lookup, &groups), expected);
+        assert_eq!(lookup.reads, 4);
+        assert_eq!(names(&mut lookup, &groups), expected);
+        assert_eq!(lookup.reads, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn a_point_without_a_nearby_place_is_resolved_only_once() -> io::Result<()> {
+        let root = PackRoot::new("miss")?;
+        for code in ["AA", "BB", "CC"] {
+            root.install(code, &[(46.0, 8.0, "Alpha")])?;
+        }
+        let nowhere = photo(50.0, 12.0);
+        let group: [&PhotoInfo; 2] = [&nowhere, &nowhere];
+        let mut lookup = Lookup::new(None, Some(&root.0));
+        assert_eq!(names(&mut lookup, &[&group, &group]), [None, None]);
+        assert_eq!(lookup.reads, 3);
+        assert_eq!(names(&mut lookup, &[&group]), [None]);
+        assert_eq!(lookup.reads, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_corrupt_pack_is_skipped_and_the_others_still_answer() -> io::Result<()> {
+        let root = PackRoot::new("corrupt")?;
+        root.install("AA", &[(46.0, 8.0, "Alpha")])?;
+        root.install("BB", &[(46.0, 8.001, "Beta")])?;
+        std::fs::write(root.0.join(format!("BB-{}.dat", "a".repeat(64))), b"broken")?;
+        let a = photo(46.0, 8.001);
+        let mut lookup = Lookup::new(None, Some(&root.0));
+        assert_eq!(names(&mut lookup, &[&[&a, &a]]), [Some("Alpha".to_owned())]);
+        assert_eq!(lookup.reads, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn no_pack_is_read_when_no_group_needs_a_name() -> io::Result<()> {
+        let root = PackRoot::new("unused")?;
+        root.install("AA", &[(46.0, 8.0, "Alpha")])?;
+        let unlocated = PhotoInfo {
+            gps: None,
+            ..photo(0.0, 0.0)
+        };
+        let outside = photo(-30.0, 150.0);
+        let mut lookup = Lookup::new(None, Some(&root.0));
+        assert!(names(&mut lookup, &[]).is_empty());
+        assert_eq!(
+            names(&mut lookup, &[&[&unlocated], &[&outside, &outside]]),
+            [None, None]
+        );
+        assert_eq!(lookup.reads, 0);
+        Ok(())
     }
 }

@@ -256,7 +256,7 @@ impl Inventory {
                 codes: vec![pack.code],
             })
             .collect();
-        single.sort_by(|a, b| a.name.cmp(&b.name));
+        single.sort_by_cached_key(|scope| (sort_key(&scope.name), scope.name.clone()));
         scopes.extend(single);
         scopes
     }
@@ -275,6 +275,25 @@ impl Inventory {
             .count();
         (missing, installed, updates)
     }
+}
+
+/// German dictionary order: accented letters sort like their base letter, case is ignored.
+fn sort_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len());
+    for letter in name.chars().flat_map(char::to_lowercase) {
+        match letter {
+            'ä' | 'à' | 'á' | 'â' | 'ã' | 'å' => key.push('a'),
+            'ç' => key.push('c'),
+            'è' | 'é' | 'ê' | 'ë' => key.push('e'),
+            'ì' | 'í' | 'î' | 'ï' => key.push('i'),
+            'ñ' => key.push('n'),
+            'ö' | 'ò' | 'ó' | 'ô' | 'õ' => key.push('o'),
+            'ü' | 'ù' | 'ú' | 'û' => key.push('u'),
+            'ß' => key.push_str("ss"),
+            other => key.push(other),
+        }
+    }
+    key
 }
 
 pub(crate) fn manage(
@@ -372,6 +391,57 @@ mod tests {
             Pack::from_line(&row("FR", "EU", "Frankreich", 'd'))?,
         );
         assert_eq!(inventory.sizes(scopes.first().expect("world")), (24, 8, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn single_countries_sort_in_german_order_after_world_and_continents() -> io::Result<()> {
+        let names = [
+            ("ZY", "Zypern"),
+            ("EG", "Ägypten"),
+            ("AF", "Afghanistan"),
+            ("ET", "Äthiopien"),
+            ("AL", "Albanien"),
+            ("ST", "São Tomé und Príncipe"),
+            ("SB", "Sankt Lucia"),
+            ("AT", "Österreich"),
+            ("OM", "Oman"),
+            ("PE", "Peru"),
+            ("ZA", "Südafrika"),
+            ("SD", "Sudan"),
+        ];
+        let rows: Vec<_> = names
+            .iter()
+            .map(|(code, name)| row(code, "EU", name, 'a'))
+            .collect();
+        let inventory = Inventory {
+            available: parse_catalog(format!("DPC1\n{}\n", rows.join("\n")).as_bytes())?,
+            installed: BTreeMap::new(),
+        };
+        let listed: Vec<_> = inventory
+            .scopes()
+            .into_iter()
+            .map(|scope| scope.name)
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                "Ganze Welt",
+                "Europa",
+                "Afghanistan",
+                "Ägypten",
+                "Albanien",
+                "Äthiopien",
+                "Oman",
+                "Österreich",
+                "Peru",
+                "Sankt Lucia",
+                "São Tomé und Príncipe",
+                "Südafrika",
+                "Sudan",
+                "Zypern",
+            ]
+        );
         Ok(())
     }
 

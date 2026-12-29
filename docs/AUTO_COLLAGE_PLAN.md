@@ -75,8 +75,8 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
      - **Was gespeichert wird:** „Die Ergebnisse dieser Analyse, damit Vorschläge beim nächsten Start schneller da
        sind. Sie liegen nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen
        „Vorschläge anzeigen“ aus.“
-     - **Was nicht passiert:** „Deine Fotos und die Ergebnisse verlassen das Gerät nie. dimuli hat keinen
-       Internetzugriff.“
+     - **Was nicht passiert:** „Deine Fotos und die Ergebnisse verlassen das Gerät nie. Internet nutzt
+       dimuli nur, wenn du in den Einstellungen Ortsdaten lädst.“
      - **Hinweis zum nächsten Schritt:** „Android fragt dich gleich nach dem Zugriff auf Fotos. Du kannst auch nur
        ausgewählte Fotos freigeben.“
    - **„Weiter“** öffnet das Systemfenster für `READ_MEDIA_IMAGES` (mit „Alle erlauben“, „Nur ausgewählte Fotos“ ab

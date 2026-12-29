@@ -8650,7 +8650,7 @@ mod tests {
             "Aufnahmedatum, Bildgröße, Favoriten-Markierung, Album, Kameraangabe und kleine Vorschaubilder für Farben, Motive und Gesichter (nur Anzahl und Größe, keine Personenerkennung).",
             "Was gespeichert wird",
             "Die Ergebnisse dieser Analyse, damit Vorschläge beim nächsten Start schneller da sind. Sie liegen nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen \u{201e}Vorschläge anzeigen\u{201c} aus.",
-            "Deine Fotos und die Ergebnisse verlassen das Gerät nie. dimuli hat keinen Internetzugriff.",
+            "Deine Fotos und die Ergebnisse verlassen das Gerät nie. Internet nutzt dimuli nur, wenn du in den Einstellungen Ortsdaten lädst.",
             "Die Aufnahmeorte deiner Fotos, nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen \u{201e}Ortsdaten nutzen\u{201c} aus.",
             "Foto-Koordinaten bleiben auf diesem Gerät. dimuli sucht Ortsnamen lokal.",
             "Ausschalten löscht die gespeicherten Daten sofort. Deine Fotos bleiben erhalten.",

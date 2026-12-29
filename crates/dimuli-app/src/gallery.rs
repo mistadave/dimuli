@@ -15,7 +15,7 @@ use collage_core::{
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 use crate::analysis_cache::AnalysisCache;
-use crate::place_data::{Directory, Lookup, group_name};
+use crate::place_data::{Directory, Lookup};
 use crate::platform::{AccessFacts, BatchKind, GalleryBatch, ScanWindow};
 
 pub(crate) const ANALYSIS_DAYS: i64 = 730;
@@ -184,8 +184,8 @@ pub(crate) fn run_suggest(job: SuggestJob) -> SuggestResult {
 
 fn compute_suggestions(job: &SuggestJob) -> SuggestResult {
     let mut lookup = Lookup::new(job.places, job.place_packs.as_deref());
-    let suggestions = suggest_with_place_names(&job.photos, job.today, &job.params, |photos| {
-        group_name(photos, |point| lookup.name_at(point))
+    let suggestions = suggest_with_place_names(&job.photos, job.today, &job.params, |groups| {
+        lookup.names_of(groups)
     });
     let start = pick_for_start(&suggestions, &job.params);
     SuggestResult {
