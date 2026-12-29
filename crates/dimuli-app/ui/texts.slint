@@ -86,11 +86,18 @@ export global Texts {
     out property <string> explain-location-why: @tr("Damit kann dimuli Fotos vom gleichen Ort und von Reisen zusammenstellen, die Höhe in den Bergen anzeigen und Abendstimmung am Sonnenstand erkennen.");
     out property <string> explain-location-read: @tr("Die GPS-Koordinaten und Höhe, die deine Kamera in den Fotos gespeichert hat. dimuli fragt nicht nach deinem aktuellen Standort.");
     out property <string> explain-location-not: @tr("Foto-Koordinaten bleiben auf diesem Gerät. dimuli sucht Ortsnamen lokal.");
-    out property <string> place-packs: @tr("Ortsdaten");
+    // Place data screen.
+    out property <string> place-packs-manage: @tr("Ortsdaten verwalten");
     out property <string> place-packs-swiss: @tr("Schweiz ist vorinstalliert. Ortsdaten © OpenStreetMap-Mitwirkende, ODbL.");
-    out property <string> place-packs-refresh: @tr("Paketliste aktualisieren");
-    out property <string> place-packs-install: @tr("Ortsdaten laden oder aktualisieren");
-    out property <string> place-packs-remove: @tr("Geladene Ortsdaten der Auswahl löschen");
+    out property <string> place-load: @tr("Laden");
+    out property <string> place-remove: @tr("Löschen");
+    out property <string> place-retry: @tr("Erneut versuchen");
+    pure public function place-load-label(name: string) -> string {
+        return @tr("{} laden", name);
+    }
+    pure public function place-remove-label(name: string) -> string {
+        return @tr("{} löschen", name);
+    }
     out property <string> explain-location-decline: @tr("Nein danke");
     // Catalogue.
     out property <string> catalog-title: @tr("Mehr Vorschläge");

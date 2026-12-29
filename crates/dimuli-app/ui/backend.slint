@@ -1,4 +1,4 @@
-import { Screen, MessageStyle, CellView, DividerView, TemplateView, LicenseEntry, FilterSliderView, SuggestionView, CriterionView } from "types.slint";
+import { Screen, MessageStyle, CellView, DividerView, TemplateView, LicenseEntry, FilterSliderView, SuggestionView, CriterionView, PlacePackRow } from "types.slint";
 
 // The only interface between the UI and Rust: properties flow in, callbacks flow out.
 export global Backend {
@@ -115,14 +115,12 @@ export global Backend {
     // Settings: "analyse again" is offered, and no scan runs so it can be tapped.
     in property <bool> reanalyse-visible;
     in property <bool> reanalyse-enabled;
-    in property <[string]> place-pack-regions;
-    in-out property <int> place-pack-index;
-    in property <string> place-pack-status;
-    in property <string> place-pack-size;
-    in property <bool> place-pack-busy;
-    in property <bool> place-pack-online;
-    in property <bool> place-pack-installable;
-    in property <bool> place-pack-removable;
+    // Place data screen: its rows (filled only while it is shown), a running action, the hint
+    // and whether the failed list refresh can be tried again.
+    in property <[PlacePackRow]> place-rows;
+    in property <bool> place-packs-busy;
+    in property <string> place-packs-notice;
+    in property <bool> place-packs-can-refresh;
 
     // --- actions to Rust ---
     callback pick-images();
@@ -235,8 +233,9 @@ export global Backend {
     callback location-toggled(bool);
     callback open-permissions();
     callback reanalyse();
-    callback place-pack-refresh();
-    callback place-pack-selected();
-    callback place-pack-install();
-    callback place-pack-remove();
+    callback place-packs-requested();
+    callback place-packs-refresh();
+    // `PlacePackRow.key`.
+    callback place-pack-load(string);
+    callback place-pack-remove(string);
 }

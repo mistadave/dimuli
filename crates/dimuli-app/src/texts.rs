@@ -28,8 +28,7 @@ pub(crate) const STORE_DELETE_FAILED: &str = "Die gespeicherten Daten konnten ni
      dimuli versucht es beim nächsten Start erneut.";
 pub(crate) const SAVED: &str = "Collage als Bild in der Galerie gespeichert.";
 
-// Place packs in the settings.
-pub(crate) const PLACES_WORLD: &str = "Ganze Welt";
+// Place data screen.
 pub(crate) const PLACES_AFRICA: &str = "Afrika";
 pub(crate) const PLACES_ASIA: &str = "Asien";
 pub(crate) const PLACES_EUROPE: &str = "Europa";
@@ -37,16 +36,39 @@ pub(crate) const PLACES_NORTH_AMERICA: &str = "Nordamerika";
 pub(crate) const PLACES_OCEANIA: &str = "Ozeanien";
 pub(crate) const PLACES_SOUTH_AMERICA: &str = "Südamerika";
 pub(crate) const PLACES_NO_STORAGE: &str = "Kein App-Speicher für Ortsdaten verfügbar.";
+pub(crate) const PLACES_OFFLINE: &str = "Ortsdaten können hier nicht geladen werden.";
 pub(crate) const PLACES_BUSY: &str = "Ortsdaten werden bearbeitet …";
 pub(crate) const PLACES_NOT_OPENED: &str = "Ortsdaten konnten nicht geöffnet werden.";
 pub(crate) const PLACES_FAILED: &str =
     "Vorgang fehlgeschlagen. Bereits installierte Ortsdaten bleiben verfügbar.";
-pub(crate) const PLACES_NO_CATALOG: &str = "Download-Katalog in diesem Build nicht verfügbar.";
-pub(crate) const PLACES_UP_TO_DATE: &str = "Paketliste ist aktuell.";
+pub(crate) const PLACES_REFRESH_FAILED: &str =
+    "Paketliste konnte nicht aktualisiert werden. Es gilt die zuletzt geladene Liste.";
+pub(crate) const PLACES_LIST_FAILED: &str = "Paketliste konnte nicht geladen werden.";
+pub(crate) const PLACES_NONE_AVAILABLE: &str = "Zurzeit sind keine Ortsdaten verfügbar.";
+pub(crate) const PLACES_INSTALLED: &str = "Installiert";
+pub(crate) const PLACES_NOT_LOADED: &str = "Nicht geladen";
+pub(crate) const PLACES_UPDATE: &str = "Update verfügbar";
+pub(crate) const PLACES_BROKEN: &str = "Beschädigt";
 
-/// The size line of the selected area.
-pub(crate) fn place_pack_size(download_kb: usize, installed_kb: usize, updates: usize) -> String {
-    format!("Download {download_kb} KB · installiert {installed_kb} KB · Updates {updates}")
+/// The second line of a country row: its state and, if known, its size.
+pub(crate) fn place_detail(state: &str, bytes: Option<usize>) -> String {
+    match bytes {
+        Some(bytes) => format!("{state} · {}", place_size(bytes)),
+        None => state.to_owned(),
+    }
+}
+
+/// Megabytes of 1 000 000 bytes, with one decimal below 10 MB.
+fn place_size(bytes: usize) -> String {
+    if bytes < 100_000 {
+        return "unter 0,1 MB".to_owned();
+    }
+    let tenths = bytes.saturating_add(50_000) / 100_000;
+    match (tenths / 10, tenths % 10) {
+        (whole, 0) if whole < 10 => format!("{whole} MB"),
+        (whole, tenth) if whole < 10 => format!("{whole},{tenth} MB"),
+        _ => format!("{} MB", bytes.saturating_add(500_000) / 1_000_000),
+    }
 }
 
 // Reasons why a criterion of the catalogue has no suggestions (used by the catalogue screen).

@@ -1,4 +1,4 @@
-import { ComboBox, ScrollView, Switch } from "std-widgets.slint";
+import { ScrollView, Switch } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Texts } from "texts.slint";
 import { Backend } from "backend.slint";
@@ -217,40 +217,11 @@ export component SettingsScreen inherits Rectangle {
                     text: Texts.settings-delete-note;
                     wrap: word-wrap;
                 }
-                Heading { text: Texts.place-packs; }
-                Label {
-                    text: Texts.place-packs-swiss;
-                    wrap: word-wrap;
-                }
-                if Backend.place-pack-online: AppButton {
-                    text: Texts.place-packs-refresh;
-                    enabled: !Backend.place-pack-busy;
-                    clicked => { Backend.place-pack-refresh(); }
-                }
-                if Backend.place-pack-regions.length > 0: VerticalLayout {
-                    spacing: Theme.spacing-xs;
-                    ComboBox {
-                        min-height: Theme.touch-target;
-                        model: Backend.place-pack-regions;
-                        current-index <=> Backend.place-pack-index;
-                        enabled: !Backend.place-pack-busy;
-                        selected => { Backend.place-pack-selected(); }
+                AppButton {
+                    text: Texts.place-packs-manage;
+                    clicked => {
+                        Backend.place-packs-requested();
                     }
-                    Label { text: Backend.place-pack-size; wrap: word-wrap; }
-                    if Backend.place-pack-installable: AppButton {
-                        text: Texts.place-packs-install;
-                        enabled: !Backend.place-pack-busy;
-                        clicked => { Backend.place-pack-install(); }
-                    }
-                    if Backend.place-pack-removable: AppButton {
-                        text: Texts.place-packs-remove;
-                        enabled: !Backend.place-pack-busy;
-                        clicked => { Backend.place-pack-remove(); }
-                    }
-                }
-                if Backend.place-pack-status != "": Label {
-                    text: Backend.place-pack-status;
-                    wrap: word-wrap;
                 }
                 if Backend.reanalyse-visible: VerticalLayout {
                     spacing: Theme.spacing-xs;

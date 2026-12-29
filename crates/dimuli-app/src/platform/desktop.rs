@@ -17,6 +17,8 @@ use super::{
     AccessFacts, BatchKind, GalleryBatch, KnownPhoto, MAX_THUMBNAIL_REQUEST, PhotoRecord, Platform,
     PlatformEvent, ScanWindow, desktop_large, post_event,
 };
+#[cfg(not(target_os = "android"))]
+use crate::place_packages::{Fetch, directory_fetch};
 use crate::recognition::{Analysis, RECOGNITION_VERSION, Recognizer};
 use crate::texts;
 
@@ -588,6 +590,15 @@ fn pick_event(paths: &[PathBuf]) -> PlatformEvent {
 }
 
 impl Platform for DesktopPlatform {
+    /// Serves the packs from the folder in `DIMULI_PLACE_PACK_DIR`; without it there is no
+    /// download.
+    #[cfg(not(target_os = "android"))]
+    fn place_pack_fetch(&self) -> Option<Fetch> {
+        std::env::var_os("DIMULI_PLACE_PACK_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| directory_fetch(dir.into()))
+    }
+
     fn pick_images(&self, _max: usize) {
         post_event(pick_event(&self.paths));
     }

@@ -24,7 +24,7 @@ use crate::state::{
 };
 use crate::ui::{
     AppWindow, Backend, CellView, CriterionView, DividerView, FilterSliderView, LicenseEntry,
-    MessageStyle, Screen, SuggestionView, TemplateRect, TemplateView,
+    MessageStyle, PlacePackRow, Screen, SuggestionView, TemplateRect, TemplateView,
 };
 
 /// Gap used for template previews, relative to the preview size.
@@ -372,6 +372,10 @@ pub(crate) struct Snapshot {
     /// A collage is retained (the start screen offers to resume or discard it).
     has_collage: bool,
     confirm_share: bool,
+    place_rows: Vec<PlacePackRow>,
+    place_packs_busy: bool,
+    place_packs_notice: String,
+    place_packs_can_refresh: bool,
     cells: Vec<CellView>,
     dividers: Vec<DividerView>,
     /// Thumbnails of the retained selection in cell order; filled only while the start screen is shown.
@@ -653,6 +657,7 @@ pub(crate) struct Models {
     start_suggestions: Rc<VecModel<SuggestionView>>,
     catalog: Rc<VecModel<CriterionView>>,
     criterion_suggestions: Rc<VecModel<SuggestionView>>,
+    place_rows: Rc<VecModel<PlacePackRow>>,
     /// Names of the templates currently in `templates`.
     shown_templates: RefCell<Vec<String>>,
     /// Reused row buffers of the gesture fast path.
@@ -676,6 +681,7 @@ impl Models {
             start_suggestions: Rc::new(VecModel::default()),
             catalog: Rc::new(VecModel::default()),
             criterion_suggestions: Rc::new(VecModel::default()),
+            place_rows: Rc::new(VecModel::default()),
             shown_templates: RefCell::new(Vec::new()),
             cell_rows: RefCell::new(Vec::new()),
             divider_rows: RefCell::new(Vec::new()),
@@ -696,6 +702,7 @@ impl Models {
         backend.set_start_suggestions(ModelRc::from(self.start_suggestions.clone()));
         backend.set_catalog(ModelRc::from(self.catalog.clone()));
         backend.set_criterion_suggestions(ModelRc::from(self.criterion_suggestions.clone()));
+        backend.set_place_rows(ModelRc::from(self.place_rows.clone()));
         backend.set_max_filter_intensity(f32::from(FULL_INTENSITY));
         backend.set_app_version(crate::build_info::version().into());
         backend.set_app_license(env!("CARGO_PKG_LICENSE").into());
@@ -834,6 +841,7 @@ impl Models {
                 crate::state::Screen::Editor => Screen::Editor,
                 crate::state::Screen::Settings => Screen::Settings,
                 crate::state::Screen::About => Screen::About,
+                crate::state::Screen::PlacePacks => Screen::PlacePacks,
                 crate::state::Screen::Catalog => Screen::Catalog,
                 crate::state::Screen::CatalogCriterion(_) => Screen::Criterion,
                 crate::state::Screen::Preview => Screen::Preview,
@@ -845,6 +853,10 @@ impl Models {
             confirm_new_collage: state.confirm_new_collage,
             has_collage: state.collage.is_some(),
             confirm_share: state.confirm_share,
+            place_rows: place_rows(state),
+            place_packs_busy: state.place_packs.running.is_some(),
+            place_packs_notice: state.place_packs.notice.clone(),
+            place_packs_can_refresh: state.place_packs.retry,
             cells,
             dividers,
             selection,
@@ -1034,6 +1046,10 @@ impl Models {
         backend.set_export_quality_index(snapshot.export_quality_index);
         backend.set_export_quality(snapshot.export_quality);
         preview::apply(&backend, snapshot.preview);
+        backend.set_place_packs_busy(snapshot.place_packs_busy);
+        backend.set_place_packs_notice(snapshot.place_packs_notice.into());
+        backend.set_place_packs_can_refresh(snapshot.place_packs_can_refresh);
+        sync_in_place(&self.place_rows, snapshot.place_rows);
 
         // Canvas size and rows change in the same apply, so no frame mixes old cells with a new canvas.
         backend.set_canvas_width(snapshot.canvas_width);
@@ -1043,9 +1059,9 @@ impl Models {
         sync_model(&self.filter_sliders, snapshot.filter_sliders);
         sync_model(&self.preset_thumbs, snapshot.preset_thumbs);
         sync_model(&self.selection, snapshot.selection);
-        sync_suggestion_model(&self.start_suggestions, snapshot.start_suggestions);
+        sync_in_place(&self.start_suggestions, snapshot.start_suggestions);
         sync_model(&self.catalog, snapshot.catalog);
-        sync_suggestion_model(&self.criterion_suggestions, snapshot.criterion_suggestions);
+        sync_in_place(&self.criterion_suggestions, snapshot.criterion_suggestions);
         if let Some((names, views)) = snapshot.templates {
             self.templates.set_vec(views);
             *self.shown_templates.borrow_mut() = names;
@@ -1058,8 +1074,27 @@ fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: Vec<T>
     sync_rows(model, &items);
 }
 
-/// Existing card components retain their pressed key even if a scan fills or removes a trailing slot.
-fn sync_suggestion_model(model: &VecModel<SuggestionView>, items: Vec<SuggestionView>) {
+/// The rows of the place data screen; built only while it is shown.
+fn place_rows(state: &AppState) -> Vec<PlacePackRow> {
+    if state.screen != crate::state::Screen::PlacePacks {
+        return Vec::new();
+    }
+    let online = state.place_packs.online;
+    crate::place_packages::rows(&state.place_packs.inventory)
+        .into_iter()
+        .map(|row| PlacePackRow {
+            key: row.area.key().into(),
+            name: row.name.into(),
+            detail: row.detail.into(),
+            can_load: row.can_load && online,
+            can_remove: row.can_remove,
+        })
+        .collect()
+}
+
+/// Like [`sync_model`], but a changed row count only appends or removes trailing rows: the
+/// components keep their pressed state and the list its scroll position.
+fn sync_in_place<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: Vec<T>) {
     for (row, item) in items.iter().enumerate() {
         if row >= model.row_count() {
             model.push(item.clone());
