@@ -158,6 +158,7 @@ gesetzt, um das Update der App zu prüfen; 0.3.1 folgte am selben Tag nach der A
 0.4.2 (`versionCode 8`) folgte am selben Tag für den ersten signierten Release-Build über GitHub Actions; an der App selbst änderte sich nichts.
 0.5.0 (`versionCode 9`) folgte am 29.12.2026 nach der Abnahme von Meilenstein 17.
 0.5.1 (`versionCode 10`) folgte am selben Tag auf Wunsch des Besitzers mit den Downloads der Ortsdaten (Meilenstein 18), vor dessen Abnahme.
+0.5.2 (`versionCode 11`) folgte am selben Tag auf Wunsch des Besitzers mit der gruppierten Einstellungsseite und der Unterseite „Standard für Collagen“.
 
 ## Wichtige Abhängigkeiten
 `slint` (+ `slint-build`), `image`, `tract-onnx` (Bilderkennung, ohne Standard-Features), `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.
