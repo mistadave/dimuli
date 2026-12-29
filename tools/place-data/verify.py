@@ -62,7 +62,7 @@ def catalogue_lines(raw):
 
 def check_row(code, continent, name, size, digest):
     """Apply the rules of the app to the text fields of one catalogue row."""
-    if not COUNTRY_CODE.fullmatch(code) or code == "CH":
+    if not COUNTRY_CODE.fullmatch(code):
         raise ValueError(f"{code}: invalid country code")
     if continent not in GROUPS:
         raise ValueError(f"{code}: unknown continent")
