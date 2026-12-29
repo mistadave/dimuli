@@ -101,7 +101,7 @@ die offizielle Play-Console-Hilfe prüfen.
 - Abschließender Gerätetest auf API 33/34/36/37 (Emulator) und auf dem OnePlus; Speicher mit 36 Bildern.
 
 ### S4. Rechtliches und Formulare in der Play Console
-- **Datenschutzerklärung** (öffentliche URL, Pflicht für alle Apps): Bilder und Koordinaten bleiben auf dem Gerät. Bei optionalen Ortsdaten-Downloads erhält der Paketserver die Anfrage für die Paketliste oder die ausgewählten Länderdateien. Betreiber, technische Verbindungsdaten und deren Verarbeitung vor Veröffentlichung dokumentieren.
+- **Datenschutzerklärung** (öffentliche URL, Pflicht für alle Apps): Bilder und Koordinaten bleiben auf dem Gerät. Bei optionalen Ortsdaten-Downloads erhält der Paketserver die Anfrage für die Paketliste oder die ausgewählten Länderdateien. Betreiber, technische Verbindungsdaten und deren Verarbeitung vor Veröffentlichung dokumentieren. Die Anfragen enthalten die IP-Adresse und den Android-Standard-`User-Agent` (Android-Version, Gerätemodell, Build), sonst keine Angaben zu Fotos oder Orten. Vor Veröffentlichung muss ausserdem der Text der Foto-Erklärung korrigiert sein, der noch keinen Internetzugriff behauptet.
 - **Datensicherheit** (Data safety): Die Angaben anhand der Konfiguration des Paketservers vor Veröffentlichung prüfen.
 - **Fakten zur Auto-Collage** für Datenschutzerklärung und Formular:
   - Vorschläge und Ortsnamensuche werden auf dem Gerät verarbeitet. Die Internetverbindung dient der Paketliste und den vom Nutzer gewählten Ortsdaten-Downloads und Updates.

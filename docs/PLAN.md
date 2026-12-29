@@ -133,7 +133,8 @@ erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schr
 - [ ] 17. **Ortsnamen mit OpenStreetMap** (Besitzer, 21.12.2026; GSD-Phase 10.4, baut auf 16 auf; für später, blockiert den Play Store nicht): Vorschläge mit Ortsbezug zeigen den Ortsnamen, z. B. „Grindelwald · Juli 2026“ statt „Gleicher Ort · Juli 2026“.
   - Foto-Koordinaten bleiben auf dem Gerät. Das Schweizer Ortsverzeichnis ist mitgeliefert. Namen erscheinen bei „Gleicher Ort“, „Reisen“ und „Immer wieder hier“. Bei uneindeutiger Zuordnung bleibt der bisherige Titel.
   - Einzelne Länder, Kontinente und die Welt sind als optionale Ortsdaten vorgesehen. Die Einstellungen zeigen Grösse und Updates. Download, Update und Löschen werden manuell ausgelöst. Alle Pakete verwenden dieselben Ortsarten inklusive benannter Weiler.
-  - Die Paketverwaltung wird zuerst lokal geprüft. Hosting und vollständiger Produktionskatalog stehen aus. Rund 500 KB sind ein flexibler Richtwert für den Zuwachs des initialen Release-APKs.
+  - Die Paketverwaltung wird zuerst lokal geprüft. Der vollständige Katalog (216 Länder, 68 MB) ist als Testbereitstellung geprüft; Hosting und Produktionskatalog stehen aus. Rund 500 KB sind ein flexibler Richtwert für den Zuwachs des initialen Release-APKs.
+  - Stand 29.12.2026: im Emulator geprüft, Abnahme durch den Besitzer offen. Vor der Abnahme zu entscheiden: Vorschläge brauchen mit installierten Weltpaketen rund 13 s statt 1 s, und die Foto-Erklärung behauptet noch, dimuli habe keinen Internetzugriff (siehe `.planning/phases/10.4-place-names-from-openstreetmap/10.4-MEASUREMENTS.md`).
 
 ## Versionierung
 
