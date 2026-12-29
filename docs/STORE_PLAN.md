@@ -12,7 +12,7 @@ die offizielle Play-Console-Hilfe prüfen.
 | Berechtigungen | Drei Medienberechtigungen auf Wunsch (`READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION`) plus `INTERNET` für optionale Ortsdatenpakete von GitHub Pages unter `dimuli.dstaeheli.ch`; die Paketliste wird beim Öffnen von „Ortsdaten verwalten“ abgerufen. `check-apk.sh` prüft die genaue Menge. | Erklärung zur Foto-Berechtigung in der Play Console nötig. Angaben zum Paketserver vor Veröffentlichung prüfen (S4). |
 | 16-KB-Seiten | erfüllt (`check-apk.sh`) | Pflicht für native Bibliotheken |
 | Build | Debug-APK sowie signierte Release-APK und AAB mit eigenem Upload-Schlüssel (lokal gebaut am 24.12.2026) | Release-**AAB**, eigener Upload-Schlüssel |
-| Version | `versionCode 9`, `versionName 0.5.0` | jede Store-Version braucht einen höheren `versionCode` |
+| Version | `versionCode 10`, `versionName 0.5.1` | jede Store-Version braucht einen höheren `versionCode` |
 | Icon | endgültiges Icon (adaptiv, mit einfarbiger Variante) | 512×512-PNG liegt in `design/icon/play-store-512.png` |
 | Slint-Lizenz | Royalty-free 2.0, `AboutSlint` auf dem Info-Bildschirm (Zahnrad auf dem Start → Einstellungen → Info) | Attribution vorhanden; bleibt Pflicht |
 | Lizenz eigener Code | Apache-2.0 (`LICENSE`, `Cargo.toml`), festgelegt am 16.11.2026 | erledigt |

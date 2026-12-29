@@ -157,6 +157,7 @@ gesetzt, um das Update der App zu prüfen; 0.3.1 folgte am selben Tag nach der A
 0.4.1 (`versionCode 7`) folgte am selben Tag auf Wunsch des Besitzers mit dem endgültigen App-Icon und der Kachelübersicht „Mehr Vorschläge“.
 0.4.2 (`versionCode 8`) folgte am selben Tag für den ersten signierten Release-Build über GitHub Actions; an der App selbst änderte sich nichts.
 0.5.0 (`versionCode 9`) folgte am 29.12.2026 nach der Abnahme von Meilenstein 17.
+0.5.1 (`versionCode 10`) folgte am selben Tag auf Wunsch des Besitzers mit den Downloads der Ortsdaten (Meilenstein 18), vor dessen Abnahme.
 
 ## Wichtige Abhängigkeiten
 `slint` (+ `slint-build`), `image`, `tract-onnx` (Bilderkennung, ohne Standard-Features), `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.
