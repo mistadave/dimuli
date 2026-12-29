@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use collage_core::suggest::GeoPoint;
@@ -467,9 +467,8 @@ fn manage(
     control: &Arc<Control>,
 ) -> (io::Result<()>, Option<Report>) {
     static WRITER: Mutex<()> = Mutex::new(());
-    let Ok(_writer) = WRITER.lock() else {
-        return (Err(io::Error::other("place pack worker stopped")), None);
-    };
+    // It guards no data, so it stays usable after a panic of an earlier worker.
+    let _writer = WRITER.lock().unwrap_or_else(PoisonError::into_inner);
     remove_unreferenced(root);
     let unsupported = || io::Error::from(io::ErrorKind::Unsupported);
     let url = Some(server)

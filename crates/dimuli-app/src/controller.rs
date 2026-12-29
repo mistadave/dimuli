@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use collage_core::suggest::{Criterion, SuggestParams, place_diagnostics};
@@ -22,7 +23,7 @@ use crate::gallery::{
     analysis_window, run_analyze, run_preview, run_suggest, today_from,
 };
 use crate::images;
-use crate::place_packages::{self, Action as PackAction, Outcome, Report};
+use crate::place_packages::{self, Action as PackAction, Control, Outcome, Report};
 use crate::platform::{BatchKind, Platform, PlatformEvent};
 use crate::settings;
 use crate::state::{
@@ -1114,7 +1115,9 @@ impl Controller {
                     fetch.as_ref(),
                     &control,
                 );
-                post(move |controller| controller.place_packs_finished(outcome, report));
+                post(move |controller| {
+                    controller.place_packs_finished(&control, outcome, report);
+                });
             });
         if let Err(error) = spawned {
             log::error!("cannot start place pack worker: {error}");
@@ -1146,10 +1149,21 @@ impl Controller {
         self.platform.cancel_place_pack();
     }
 
-    fn place_packs_finished(&self, outcome: Outcome, report: Option<Report>) {
-        self.place_timer.stop();
+    fn place_packs_finished(
+        &self,
+        control: &Arc<Control>,
+        outcome: Outcome,
+        report: Option<Report>,
+    ) {
         let changed = outcome.changed;
-        let next = self.state.borrow_mut().finish_place_action(outcome, report);
+        let next = self
+            .state
+            .borrow_mut()
+            .finish_place_action(control, outcome, report);
+        // A result of an earlier window leaves the job of this one running.
+        if self.state.borrow().place_packs.job.is_none() {
+            self.place_timer.stop();
+        }
         self.refresh();
         if changed {
             self.schedule_suggest();

@@ -33,6 +33,12 @@ export component PlacePacksScreen inherits Rectangle {
             if Backend.place-packs-can-refresh: AppButton {
                 text: Texts.place-list-retry;
                 wrap: true;
+                accessible-role: button;
+                accessible-label: self.text;
+                accessible-enabled: self.enabled;
+                accessible-action-default => {
+                    Backend.place-packs-refresh();
+                }
                 clicked => {
                     Backend.place-packs-refresh();
                 }
@@ -79,6 +85,12 @@ export component PlacePacksScreen inherits Rectangle {
             }
             if Backend.place-can-retry: AppButton {
                 text: Texts.place-retry;
+                accessible-role: button;
+                accessible-label: self.text;
+                accessible-enabled: self.enabled;
+                accessible-action-default => {
+                    Backend.place-packs-retry();
+                }
                 clicked => {
                     Backend.place-packs-retry();
                 }

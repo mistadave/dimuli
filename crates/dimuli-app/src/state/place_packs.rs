@@ -216,9 +216,11 @@ impl AppState {
         self.place_packs.notice = texts::PLACES_NOT_OPENED.to_owned();
     }
 
-    /// Takes over what an action left behind and returns the action that follows it.
+    /// Takes over what an action left behind and returns the action that follows it. `control` is
+    /// the one [`AppState::begin_place_action`] returned for it.
     pub(crate) fn finish_place_action(
         &mut self,
+        control: &Arc<Control>,
         outcome: Outcome,
         report: Option<Report>,
     ) -> Option<Action> {
@@ -227,6 +229,10 @@ impl AppState {
             inventory,
             changed,
         } = outcome;
+        // The worker of an earlier window reports to whoever is there now.
+        if !Arc::ptr_eq(control, &self.place_packs.control) {
+            return self.place_packs_changed_elsewhere(changed);
+        }
         let packs = &mut self.place_packs;
         let action = packs.running.take();
         let job = packs.job.take();
@@ -282,6 +288,17 @@ impl AppState {
             self.place_packs_changed();
         }
         next
+    }
+
+    /// A result of an action this state did not start. Only the fact that the packs changed
+    /// counts: a running action reads them after it, and an open idle screen reads them again.
+    fn place_packs_changed_elsewhere(&mut self, changed: bool) -> Option<Action> {
+        if !changed {
+            return None;
+        }
+        self.place_packs_changed();
+        (self.screen == Screen::PlacePacks && self.place_packs.running.is_none())
+            .then_some(Action::Read)
     }
 
     /// Opens or closes the continent of a row.
@@ -433,7 +450,7 @@ mod tests {
             Some(&fetch),
             &control,
         );
-        state.finish_place_action(outcome, report)
+        state.finish_place_action(&control, outcome, report)
     }
 
     /// The actions of opening the screen.
@@ -890,7 +907,7 @@ mod tests {
             Some(&fetch),
             control,
         );
-        state.finish_place_action(outcome, report);
+        state.finish_place_action(control, outcome, report);
     }
 
     fn job(state: &AppState) -> &Job {
@@ -943,7 +960,8 @@ mod tests {
         state.update_place_progress();
         assert_eq!(job(&state).shown.loaded, 20);
 
-        // A skipped pack fills the bar but does not count as loaded.
+        // A skipped pack fills the bar and is no loaded country. What was shown of it stays in the
+        // amount, which never runs backwards.
         control.skip_pack(23);
         state.update_place_progress();
         assert!((job(&state).fraction() - 0.5).abs() < 1e-6);
@@ -1059,6 +1077,55 @@ mod tests {
         let question = state.place_packs.question.as_ref().expect("a question");
         assert_eq!(question.text, "FR: 1 Land, 10 MB");
         assert_eq!(state.confirm_place_question(), install(&["FR"]));
+        Ok(())
+    }
+
+    #[test]
+    fn place_result_of_an_earlier_window_is_not_taken_over() -> io::Result<()> {
+        let lines = [pack_line("AT", 'a'), pack_line("FR", 'a')];
+        let (mut old, root, server) = with_list("old-window", &lines, &[])?;
+        let action = old.place_pack_action("country:FR", PackRequest::Load);
+        let old_control = start(&mut old, action);
+        let fetch = directory_fetch(server.0.clone());
+        let run_old = || {
+            place_packages::run_controlled(
+                &root.0,
+                place_packages::ROOT,
+                &Action::Install(vec!["FR".into()]),
+                Some(&fetch),
+                &old_control,
+            )
+        };
+
+        // The new window has its own download.
+        let mut new = opened();
+        load_list(&mut new, &root, &server);
+        let action = new.place_pack_action("country:AT", PackRequest::Load);
+        let new_control = start(&mut new, action);
+        let (outcome, report) = run_old();
+        assert!(outcome.changed);
+        assert_eq!(new.finish_place_action(&old_control, outcome, report), None);
+        assert_eq!(
+            new.place_packs.running,
+            Some(Action::Install(vec!["AT".into()]))
+        );
+        assert_eq!(job(&new).text(), "AT: 0 von 1 Land, unter 0,1 MB");
+        assert!(new.place_packs.report.is_none() && new.message.is_none());
+        download(&mut new, &root, &server, &new_control);
+        assert_eq!(new.place_packs.inventory.installed().count(), 2);
+
+        // An idle screen reads the changed packs again; other screens do so when opened.
+        let action = new.place_pack_action("country:FR", PackRequest::Remove);
+        let control = start(&mut new, action);
+        download(&mut new, &root, &server, &control);
+        for (on_screen, next) in [(true, Some(Action::Read)), (false, None)] {
+            if !on_screen {
+                new.request_back();
+            }
+            let (mut outcome, report) = run_old();
+            outcome.changed = true;
+            assert_eq!(new.finish_place_action(&old_control, outcome, report), next);
+        }
         Ok(())
     }
 

@@ -124,11 +124,15 @@ export component PlacePackRowView inherits VerticalLayout {
                     background: Theme.swap-source;
                 }
             }
-            if root.actions == 1: VerticalLayout {
+            if root.actions == 1: Rectangle {
                 horizontal-stretch: 0;
-                alignment: center;
-                RowActions {
-                    entry: root.entry;
+                // A disabled button lets taps through, which would open or close the continent.
+                TouchArea { }
+                VerticalLayout {
+                    alignment: center;
+                    RowActions {
+                        entry: root.entry;
+                    }
                 }
             }
             // Drawn chevron, as the system font lacks such glyphs on Android.

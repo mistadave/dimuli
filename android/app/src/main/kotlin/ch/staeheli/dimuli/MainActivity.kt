@@ -422,17 +422,19 @@ class MainActivity : NativeActivity() {
                 ?: return placeFailure(PLACE_REJECTED)
             placeConnection = connection
             try {
+                // A cancel before the assignment above found no connection to cut.
+                if (!placeProgress(0)) return placeFailure(PLACE_CANCELLED)
                 readPlaceResponse(connection, limit)
             } finally {
                 placeConnection = null
                 connection.disconnect()
             }
-        } catch (e: IOException) {
-            Log.e(TAG, "cannot download place pack: ${e.javaClass.simpleName}")
-            placeFailure(PLACE_TRANSPORT)
         } catch (e: Exception) {
+            // Cutting the connection on purpose is no error. False also means out of time, which Rust tells
+            // apart by itself and reports.
+            if (!placeProgress(0)) return placeFailure(PLACE_CANCELLED)
             Log.e(TAG, "cannot download place pack: ${e.javaClass.simpleName}")
-            placeFailure(PLACE_REJECTED)
+            placeFailure(if (e is IOException) PLACE_TRANSPORT else PLACE_REJECTED)
         }
     }
 
