@@ -131,7 +131,7 @@ impl Pack {
 }
 
 fn is_country_code(code: &str) -> bool {
-    code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) && code != "CH"
+    code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase())
 }
 
 fn is_hash(hash: &str) -> bool {
@@ -363,6 +363,8 @@ pub(crate) struct Failed {
 pub(crate) struct Report {
     pub(crate) requested: usize,
     pub(crate) loaded: usize,
+    /// How many of the `loaded` packs replaced an installed version.
+    pub(crate) updated: usize,
     pub(crate) failed: Vec<Failed>,
     pub(crate) stop: Option<Stop>,
 }
@@ -547,6 +549,10 @@ fn install(
                 match activate(root, &inventory, pack, &download.data) {
                     Ok(()) => {
                         report.loaded += 1;
+                        // The inventory still shows the state before this job.
+                        if inventory.installed.contains_key(&pack.code) {
+                            report.updated += 1;
+                        }
                         control.finish_pack(&pack.code, pack.bytes);
                         continue;
                     }
@@ -774,7 +780,7 @@ pub(crate) mod tests {
             .expect("previously installed pack");
         assert_eq!(pack.hash, "a".repeat(64));
         pack.read_directory(&root)?;
-        let mut lookup = crate::place_data::Lookup::new(None, Some(&root));
+        let mut lookup = crate::place_data::Lookup::new(Some(&root));
         assert_eq!(
             lookup
                 .name_at(GeoPoint {
@@ -800,6 +806,29 @@ pub(crate) mod tests {
 
     pub(crate) fn pack_line(code: &str, hash: char) -> String {
         row(code, "EU", code, hash).replace("\t8\t", "\t23\t")
+    }
+
+    /// The published Swiss pack and its data. It is found through the published catalogue, so that
+    /// a data update breaks no path.
+    pub(crate) fn swiss_pack() -> io::Result<(Pack, Vec<u8>)> {
+        let published = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/places");
+        let catalogue = fs::read_to_string(published.join(CATALOG))?;
+        let line = catalogue
+            .lines()
+            .find(|line| line.starts_with("CH\t"))
+            .ok_or_else(|| io::Error::other("no Swiss pack in the published catalogue"))?;
+        let pack = Pack::from_line(line)?;
+        let data = fs::read(published.join(pack.data_file()))?;
+        Ok((pack, data))
+    }
+
+    /// A device directory with the published Swiss pack installed.
+    pub(crate) fn swiss_root(name: &str) -> io::Result<Root> {
+        let (pack, data) = swiss_pack()?;
+        let root = Root::new(name, &[pack.line()])?;
+        fs::write(root.0.join(pack.data_file()), data)?;
+        fs::write(root.0.join(pack.pointer()), pack.line())?;
+        Ok(root)
     }
 
     /// A pack directory with a catalogue, removed again when the test ends.
@@ -941,6 +970,7 @@ pub(crate) mod tests {
         assert!(job.outcome.changed);
         assert_eq!(installed_codes(job.outcome)?, ["AT", "FR"]);
         assert_eq!((job.report.requested, job.report.loaded), (3, 2));
+        assert_eq!(job.report.updated, 0);
         assert_eq!(failed_codes(&job.report), ["IT"]);
         assert_eq!(job.report.stop, None);
         Ok(())
@@ -968,6 +998,8 @@ pub(crate) mod tests {
         assert_eq!(inventory.installed["FR"].hash, "a".repeat(64));
         inventory.installed["FR"].read_directory(&root.0)?;
         assert_eq!(inventory.installed["IT"].hash, "b".repeat(64));
+        // Neither the failed update of FR nor the first installation of IT counts.
+        assert_eq!((job.report.loaded, job.report.updated), (1, 0));
         Ok(())
     }
 
@@ -1048,6 +1080,30 @@ pub(crate) mod tests {
             assert_eq!(*asked.lock().expect("record"), ["FR", "IT"]);
             assert_eq!(installed_codes(job.outcome)?, ["FR"]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn place_report_counts_replaced_versions_as_updated() -> io::Result<()> {
+        let root = Root::new("updated", &[pack_line("FR", 'a'), pack_line("IT", 'a')])?;
+        let first = root.download(&["FR"], &serve(paris()), &Arc::default());
+        first.outcome.result?;
+        assert_eq!((first.report.loaded, first.report.updated), (1, 0));
+        let new = format!("DPC1\n{}\n{}\n", pack_line("FR", 'b'), pack_line("IT", 'b'));
+        write_atomic(&root.0, CATALOG, new.as_bytes())?;
+        let job = root.download(&["FR", "IT"], &serve(paris()), &Arc::default());
+        job.outcome.result?;
+        assert_eq!((job.report.loaded, job.report.updated), (2, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn switzerland_is_a_pack_like_every_other_country() -> io::Result<()> {
+        let root = Root::new("switzerland", &[pack_line("CH", 'a')])?;
+        assert!(read_inventory(&root.0)?.available.contains_key("CH"));
+        let job = root.download(&["CH"], &serve(paris()), &Arc::default());
+        assert!(job.outcome.result.is_ok());
+        assert_eq!(installed_codes(job.outcome)?, ["CH"]);
         Ok(())
     }
 
@@ -1210,7 +1266,18 @@ pub(crate) mod tests {
         let inventory = read_inventory(&root.0)?;
         assert_eq!(inventory.installed.keys().collect::<Vec<_>>(), ["FR"]);
         assert_eq!(inventory.broken.iter().collect::<Vec<_>>(), ["DE", "IT"]);
-        assert!(rows(&inventory).iter().any(|row| row.can_remove));
+        // The damaged countries have lost their continent and are listed after the areas.
+        let mut listed = rows(&inventory);
+        inventory.unfold(&mut listed, &BTreeSet::from(["EU"]));
+        let removable: Vec<_> = listed
+            .iter()
+            .filter(|row| row.can_remove)
+            .filter_map(|row| match &row.area {
+                Some(Area::Country(code)) => Some((code.as_str(), row.nested)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removable, [("FR", true), ("DE", false), ("IT", false)]);
         let outcome = root.run(&remove(&["DE", "IT"]), &serve(Vec::new()));
         outcome.result?;
         assert!(outcome.inventory?.broken.is_empty());

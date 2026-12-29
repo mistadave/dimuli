@@ -1185,11 +1185,10 @@ fn changed_span<K: PartialEq>(old: &[K], new: &[K]) -> (usize, usize, usize) {
 }
 
 /// Like [`sync_model`], but rows are inserted and removed where the list changed, so it does not
-/// jump when a continent opens or a country moves to the installed ones.
+/// jump when a continent opens or the list changes.
 fn sync_by_key(model: &VecModel<PlacePackRow>, items: Vec<PlacePackRow>) {
-    let identity = |row: &PlacePackRow| (row.key.clone(), row.nested);
-    let old: Vec<_> = model.iter().map(|row| identity(&row)).collect();
-    let new: Vec<_> = items.iter().map(identity).collect();
+    let old: Vec<_> = model.iter().map(|row| row.key).collect();
+    let new: Vec<_> = items.iter().map(|row| row.key.clone()).collect();
     let (start, removed, inserted) = changed_span(&old, &new);
     for _ in 0..removed {
         model.remove(start);

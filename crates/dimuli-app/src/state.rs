@@ -1431,7 +1431,6 @@ impl AppState {
             photos: gallery.snapshot(),
             today,
             params: SuggestParams::default(),
-            places: None,
             place_packs: None,
         })
     }

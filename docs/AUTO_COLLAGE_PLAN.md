@@ -50,7 +50,7 @@ erscheint als **Mini-Vorschau**, also als kleine, fertig gesetzte Collage. Antip
 |---|---|---|
 | O1 | **Play-Store-Regel:** Google erlaubt `READ_MEDIA_IMAGES` nur Apps mit Galerie-Kernfunktion; Ablehnung möglich. | **Entschieden (Besitzer, 15.12.2026): nur eine Variante**, Auto-Collage und die drei Berechtigungen immer drin; keine Flavors. Store-Ablehnung wird in Kauf genommen bzw. in der Store-Phase gelöst. |
 | O2 | Erlaubt die Abwägung eine neue Crate für EXIF auf dem Desktop (z. B. `kamadak-exif`)? | Nein, der Desktop nutzt nur das Dateidatum. Die GPS-Logik ist über Unit-Tests mit synthetischen Daten abgedeckt. |
-| O3 | Ortsnamen? | Phase 10.4 ergänzt die Titel der Standortkriterien über eine lokale Suche in OpenStreetMap-Daten. Die Schweiz ist mitgeliefert. Optionale Länderpakete werden über das Menü verwaltet. |
+| O3 | Ortsnamen? | Phase 10.4 ergänzt die Titel der Standortkriterien über eine lokale Suche in OpenStreetMap-Daten. Die App liefert keine Ortsdaten mit: Länderpakete, auch die Schweiz, werden über das Menü geladen. |
 | O4 | Feiertagsliste | Schweiz: Neujahr, Ostern (Karfreitag–Ostermontag), Auffahrt, Pfingsten, 1. August, Weihnachten, Silvester. |
 | O5 | Sollen Analyse-Ergebnisse zwischen Starts gespeichert werden? Leitentscheidung 8 lautet „keine Persistenz“. | Überholt durch Phase 10.2 (D-16): Die Ergebnisse werden nach Zustimmung auf dem Gerät gespeichert, siehe „Was gespeichert wird“. |
 

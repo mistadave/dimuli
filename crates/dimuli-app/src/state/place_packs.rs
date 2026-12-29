@@ -460,15 +460,13 @@ mod tests {
         assert_eq!(act(state, root, server, Action::Refresh), None);
     }
 
-    /// The country rows of the list: the installed ones, then those of Europe.
+    /// The country rows of the list with Europe open.
     fn listed(state: &AppState) -> Vec<Row> {
         let inventory = &state.place_packs.inventory;
         let mut all = rows(inventory);
         inventory.unfold(&mut all, &BTreeSet::from(["EU"]));
-        let mut seen = BTreeSet::new();
         all.into_iter()
             .filter(|row| matches!(row.area, Some(Area::Country(_))))
-            .filter(|row| seen.insert(row.name.clone()))
             .collect()
     }
 
@@ -515,7 +513,7 @@ mod tests {
             .next()
             .expect("installed pack")
             .read_directory(&root.0)?;
-        let mut lookup = crate::place_data::Lookup::new(None, Some(&root.0));
+        let mut lookup = crate::place_data::Lookup::new(Some(&root.0));
         let paris = GeoPoint {
             lat: 48.856,
             lon: 2.352,
@@ -617,17 +615,18 @@ mod tests {
         assert_eq!(
             seen,
             [
-                ("FR".to_owned(), true, true),
-                ("IT".to_owned(), false, true),
                 ("AT".to_owned(), true, false),
+                ("FR".to_owned(), true, true),
+                // Gone from the catalogue, so below no continent.
+                ("IT".to_owned(), false, true),
             ]
         );
-        assert!(
-            listed(&state)
-                .iter()
-                .take(2)
-                .all(|row| row.detail.starts_with(texts::PLACES_BROKEN))
-        );
+        let broken: Vec<_> = listed(&state)
+            .iter()
+            .filter(|row| row.detail.starts_with(texts::PLACES_BROKEN))
+            .map(key)
+            .collect();
+        assert_eq!(broken, ["country:FR", "country:IT"]);
         assert_eq!(
             state.place_pack_action("country:IT", PackRequest::Load),
             None
@@ -998,11 +997,16 @@ mod tests {
         // Only France has its file on the server.
         let lines = [pack_line("AT", 'a'), pack_line("FR", 'a')];
         for (name, key, text, succeeds) in [
-            ("announce", "country:FR", "1 von 1 geladen.", true),
+            (
+                "announce",
+                "country:FR",
+                "Ortsdaten installiert: 1 Land.",
+                true,
+            ),
             (
                 "announce-failed",
                 "country:AT",
-                "0 von 1 geladen, AT fehlgeschlagen.",
+                "Ortsdaten: 0 von 1 geladen, AT fehlgeschlagen.",
                 false,
             ),
         ] {
@@ -1026,7 +1030,7 @@ mod tests {
         download(&mut state, &root, &server, &control);
         assert!(state.message.is_none());
         let report = state.place_packs.report.as_ref().expect("a report");
-        assert_eq!(report.text, "1 von 1 geladen.");
+        assert_eq!(report.text, "Ortsdaten installiert: 1 Land.");
         assert!(state.place_retry_codes().is_empty());
         assert_eq!(state.place_retry(), None);
         // Opening the screen again drops the report.
@@ -1050,7 +1054,7 @@ mod tests {
         assert_eq!(state.place_packs.notice, "");
         assert_eq!(
             state.place_packs.report.as_ref().map(|r| r.text.as_str()),
-            Some("1 von 2 geladen, AT fehlgeschlagen.")
+            Some("Ortsdaten: 1 von 2 geladen, AT fehlgeschlagen.")
         );
         assert_eq!(state.place_retry_codes(), ["AT"]);
 

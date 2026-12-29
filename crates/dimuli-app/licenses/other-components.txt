@@ -1189,7 +1189,7 @@ SOFTWARE.
     =======================================================================================
 
 @@@@ LICENSE Open Database License 1.0
-@@@@ PACKAGES Swiss place names (OpenStreetMap via Geoapify)
+@@@@ PACKAGES Downloadable place names (OpenStreetMap via Geoapify)
 @@@@ TEXT
 © OpenStreetMap contributors
 https://www.openstreetmap.org/copyright
