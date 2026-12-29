@@ -1,0 +1,110 @@
+import { Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { CardFrame } from "card-frame.slint";
+
+// Building blocks of the settings screens: a titled card and the rows inside it.
+
+// Secondary text below or between the controls of a group.
+export component SettingsHint inherits Text {
+    font-size: Theme.font-s;
+    color: Theme.on-surface-muted;
+    wrap: word-wrap;
+}
+
+// A heading with its controls in one card.
+export component SettingsGroup inherits VerticalLayout {
+    in property <string> title;
+
+    spacing: Theme.spacing-s;
+    Text {
+        text: root.title;
+        wrap: word-wrap;
+        font-size: Theme.font-l;
+        font-weight: 700;
+        color: Theme.on-surface;
+    }
+    CardFrame {
+        VerticalLayout {
+            padding: Theme.spacing-m;
+            spacing: Theme.spacing-s;
+            @children
+        }
+    }
+}
+
+// A tappable row that leads somewhere else: title, optional subtitle and a chevron.
+export component NavigationRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    callback clicked();
+
+    min-height: Theme.touch-target;
+    border-radius: Theme.radius-s;
+    background: area.pressed ? Theme.surface-raised : transparent;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.subtitle;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    HorizontalLayout {
+        spacing: Theme.spacing-s;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: Theme.spacing-xs;
+            Text {
+                text: root.title;
+                wrap: word-wrap;
+                font-size: Theme.font-m;
+                color: Theme.on-surface;
+                accessible-role: none;
+            }
+            if root.subtitle != "": SettingsHint {
+                text: root.subtitle;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: "›";
+            font-size: Theme.font-l;
+            color: Theme.on-surface-muted;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    area := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A label with a switch. One-way data flow: `checked` is what Rust decided, not what was tapped.
+export component SwitchRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <bool> checked;
+    callback toggled(bool);
+
+    spacing: Theme.spacing-s;
+    Text {
+        text: root.title;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+        font-size: Theme.font-m;
+        color: Theme.on-surface;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Switch {
+        min-height: Theme.touch-target;
+        accessible-label: root.title;
+        checked: root.checked;
+        toggled => {
+            root.toggled(self.checked);
+            // Show the stored value again; Rust may have refused or only opened an explainer.
+            self.checked = root.checked;
+        }
+    }
+}

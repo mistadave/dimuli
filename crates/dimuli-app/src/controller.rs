@@ -361,6 +361,9 @@ impl Controller {
             .update(AppState::cancel_place_question));
         on!(on_place_pack_toggled, |c, key| c
             .update(|s| s.toggle_place_group(&key)));
+        on!(on_collage_defaults_requested, |c| c.update(|s| {
+            s.open_collage_defaults();
+        }));
         on!(on_about_requested, |c| {
             if let Some(window) = c.window.upgrade() {
                 c.models.ensure_licenses(&window);
@@ -536,7 +539,7 @@ impl Controller {
     }
 
     /// Applies a settings change from a slider drag without saving: the save happens once on release
-    /// ([`Controller::commit_settings`]) or when the settings screen is left, not on every drag step.
+    /// ([`Controller::commit_settings`]) or when the collage defaults screen is left, not on every drag step.
     fn edit_settings(&self, change: impl FnOnce(&mut AppState) -> bool) {
         change(&mut self.state.borrow_mut());
         self.refresh();
