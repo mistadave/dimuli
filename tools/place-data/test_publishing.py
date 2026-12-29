@@ -170,7 +170,7 @@ class CatalogueRuleTest(TemporaryDirectoryTest):
             check(self.directory, self.catalogue)
 
     def test_invalid_country_code_is_rejected(self):
-        for code in ("CH", "aa", "A", "AAA", "A1", "\u00c4A", ""):
+        for code in ("aa", "A", "AAA", "A1", "\u00c4A", ""):
             with self.subTest(code=code):
                 self.assert_rejected(self.with_field(0, code), "invalid country code")
 
@@ -227,9 +227,11 @@ class CatalogueRuleTest(TemporaryDirectoryTest):
         with self.assertRaisesRegex(ValueError, f"{package.name}: invalid record"):
             check(self.directory, self.catalogue)
 
-    def test_switzerland_is_rejected_with_a_complete_package(self):
+    def test_switzerland_is_accepted_like_any_country(self):
         row, _ = add_package(self.directory, "CH", "Schweiz")
-        self.assert_rejected(row, "CH: invalid country code")
+        write_catalogue(self.catalogue, self.row, row)
+        self.assertEqual([entry[0] for entry in check(self.directory, self.catalogue)], ["AA", "CH"])
+        check_publishable(self.directory)
 
 
 class PackageRuleTest(TemporaryDirectoryTest):

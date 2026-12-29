@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # APK gate: 16 KB zip/ELF alignment, exact permissions, SDK levels, label, the model assets,
-# only the bundled Swiss place data, and for a release APK the production place pack address
+# no place data, and for a release APK the production place pack address
 # and the size.
 # Usage: android/scripts/check-apk.sh [APK]
 # MAX_RELEASE_BYTES_OVERRIDE=<bytes> lowers the release size limit (never raises it).
@@ -122,11 +122,11 @@ for index in "${!model_hashes[@]}"; do
     [ "${sum%% *}" = "${model_hashes[index]}" ] || fail "checksum mismatch for $name"
 done
 
-# (f) the only place data is the bundled Swiss file; the published packs never ship with the app.
+# (f) the app ships no place data; every country is a pack that is downloaded.
 place_files="$(grep -E '^assets/places/|\.[Dd][Aa][Tt]$|(^|/)catalog\.tsv$' <<<"$entries" || true)"
-if [ "$place_files" != "assets/places/CH.dat" ]; then
-    printf 'Actual place files:\n%s\n' "${place_files:-<none>}"
-    fail "place data in the APK differs from the bundled Swiss file"
+if [ -n "$place_files" ]; then
+    printf 'Actual place files:\n%s\n' "$place_files"
+    fail "the APK contains place data"
 fi
 
 # (g) a release (not debuggable) APK carries the production address, not a test address.

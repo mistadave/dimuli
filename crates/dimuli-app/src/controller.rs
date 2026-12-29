@@ -1044,13 +1044,11 @@ impl Controller {
         let today = today_from(now_ms(), self.platform.local_utc_offset_min());
         let job = self.state.borrow_mut().begin_suggest(today);
         let Some(mut job) = job else { return };
-        let read_places = self.platform.swiss_place_asset();
         let place_packs = crate::place_packages::storage(self.platform.data_dir());
         if let Err(error) = std::thread::Builder::new()
             .name("suggest".into())
             .spawn(move || {
                 if job.photos.iter().any(|photo| photo.gps.is_some()) {
-                    job.places = crate::gallery::read_swiss_places(read_places);
                     job.place_packs = place_packs;
                 }
                 let result = run_suggest(job);

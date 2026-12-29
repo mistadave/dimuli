@@ -1,5 +1,5 @@
-//! The list of the place data screen: installed countries, the world, the continents and the
-//! countries below an open continent, with the sizes of what is missing or outdated.
+//! The list of the place data screen: the world, the continents and the countries below an open
+//! continent, with the sizes of what is missing or outdated.
 
 use std::collections::BTreeSet;
 
@@ -77,15 +77,11 @@ pub(crate) struct Row {
     pub(crate) can_remove: bool,
 }
 
-/// The list with every continent closed: the countries on the device, then all areas. Countries
-/// are in German dictionary order. [`Inventory::unfold`] opens continents.
+/// The list with every continent closed: all areas, then the countries on the device that belong
+/// to no continent (damaged and gone from the catalogue), which could not be deleted on their own
+/// otherwise. Countries are in German dictionary order. [`Inventory::unfold`] opens continents.
 pub(crate) fn rows(inventory: &Inventory) -> Vec<Row> {
     let mut rows = Vec::new();
-    let present = inventory.present_codes(&inventory.codes_in(&Area::World));
-    if !present.is_empty() {
-        rows.push(heading(texts::PLACES_INSTALLED_HEADING));
-        rows.extend(inventory.country_rows(&present, false));
-    }
     let areas = std::iter::once(Area::World)
         .chain(GROUPS.iter().map(|(id, _)| Area::Continent(id)))
         .filter_map(|area| inventory.area_row(area));
@@ -94,6 +90,7 @@ pub(crate) fn rows(inventory: &Inventory) -> Vec<Row> {
         rows.push(heading(texts::PLACES_ALL_AREAS));
         rows.extend(areas);
     }
+    rows.extend(inventory.country_rows(&inventory.ungrouped_codes(), false));
     rows
 }
 
@@ -137,6 +134,17 @@ impl Inventory {
             })
             .cloned()
             .collect()
+    }
+
+    /// The countries on the device that no continent lists.
+    fn ungrouped_codes(&self) -> Vec<String> {
+        let grouped: BTreeSet<String> = GROUPS
+            .iter()
+            .flat_map(|(id, _)| self.codes_in(&Area::Continent(id)))
+            .collect();
+        filtered(&self.present_codes(&self.codes_in(&Area::World)), |code| {
+            !grouped.contains(code)
+        })
     }
 
     /// Installed or damaged: there is something to delete.
@@ -414,7 +422,7 @@ mod tests {
         let europe = inventory.area_row(Area::Continent("EU")).expect("Europe");
         assert_eq!(
             europe.detail,
-            "2 von 4 Ländern · fehlend 8 MB · Updates 4 MB"
+            "Teilweise installiert · 2 von 4 Ländern · fehlend 8 MB · Updates 4 MB"
         );
         assert!(europe.can_load && europe.can_remove && europe.has_update);
         assert!(!europe.can_update);
@@ -422,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn place_rows_list_installed_then_world_then_continents() -> io::Result<()> {
+    fn place_rows_list_world_then_continents() -> io::Result<()> {
         let available = [
             sized("FR", "EU", "Frankreich", 'a', 8)?,
             sized("IT", "EU", "Italien", 'a', 8)?,
@@ -434,13 +442,11 @@ mod tests {
         ];
         let old = sized("IT", "EU", "Italien", 'b', 8)?;
         let inventory = inventory(&available, &[old]);
-        let listed = rows(&inventory);
+        let mut listed = rows(&inventory);
         let names: Vec<_> = listed.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(
             names,
             [
-                "Installierte Länder",
-                "Italien",
                 "Alle Gebiete",
                 "Ganze Welt",
                 "Afrika",
@@ -451,8 +457,13 @@ mod tests {
                 "Südamerika",
             ]
         );
+        // An installed country is listed once, below its open continent.
+        inventory.unfold(&mut listed, &BTreeSet::from(["EU"]));
+        let italy: Vec<_> = listed.iter().filter(|row| row.name == "Italien").collect();
+        assert_eq!(italy.len(), 1);
+        assert!(italy.iter().all(|row| row.nested));
         assert_eq!(
-            listed.get(1).map(summary),
+            italy.first().map(|row| summary(row)),
             Some((
                 "Italien",
                 "Update verfügbar · unter 0,1 MB",
@@ -463,11 +474,24 @@ mod tests {
         );
         let none = super::rows(&Inventory::default());
         assert!(none.is_empty());
-        let fresh = rows(&self::inventory(&available, &[]));
-        assert_eq!(
-            fresh.first().map(|row| row.name.as_str()),
-            Some("Alle Gebiete")
-        );
+        Ok(())
+    }
+
+    #[test]
+    fn place_rows_keep_countries_of_no_continent_deletable() -> io::Result<()> {
+        let france = sized("FR", "EU", "Frankreich", 'a', 8)?;
+        let mut inventory = inventory(std::slice::from_ref(&france), &[]);
+        // Damaged: one country is still in the catalogue, the other has left it.
+        inventory.broken.extend(["FR".into(), "XK".into()]);
+        let mut listed = rows(&inventory);
+        inventory.unfold(&mut listed, &BTreeSet::from(["EU"]));
+        let countries: Vec<_> = listed
+            .iter()
+            .filter(|row| matches!(row.area, Some(Area::Country(_))))
+            .map(|row| (row.name.as_str(), row.nested, row.can_remove))
+            .collect();
+        assert_eq!(countries, [("Frankreich", true, true), ("XK", false, true)]);
+        assert_eq!(listed.last().map(|row| row.name.as_str()), Some("XK"));
         Ok(())
     }
 
@@ -478,6 +502,7 @@ mod tests {
             (Area::Continent("AF"), "continent:AF"),
             (Area::Country("AF".into()), "country:AF"),
             (Area::Country("NA".into()), "country:NA"),
+            (Area::Country("CH".into()), "country:CH"),
         ] {
             assert_eq!(area.key(), key);
             assert_eq!(Area::from_key(key), Some(area));
@@ -491,7 +516,6 @@ mod tests {
             "FR",
             "country:",
             "country:fr",
-            "country:CH",
             "country:../",
         ] {
             assert_eq!(Area::from_key(key), None, "{key}");

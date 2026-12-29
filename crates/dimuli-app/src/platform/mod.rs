@@ -12,7 +12,7 @@ mod large_event;
 #[cfg(any(target_os = "android", test))]
 mod native_events;
 
-use std::{io, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use crate::place_packages::Fetch;
 use collage_core::suggest::{ColorStats, FaceInfo, GeoPoint, SceneInfo};
@@ -139,22 +139,6 @@ pub trait Platform {
     /// Cuts the connection of a running place-pack download so that a blocked read ends; the job's
     /// control says that it was cancelled. Returns at once.
     fn cancel_place_pack(&self) {}
-    /// Returns a worker-side reader of the bundled Swiss place names.
-    fn swiss_place_asset(&self) -> Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send> {
-        #[cfg(not(target_os = "android"))]
-        {
-            Box::new(|| {
-                Ok(
-                    include_bytes!("../../../../android/app/src/main/assets/places/CH.dat")
-                        .to_vec(),
-                )
-            })
-        }
-        #[cfg(target_os = "android")]
-        {
-            Box::new(|| Err(io::Error::from(io::ErrorKind::Unsupported)))
-        }
-    }
     /// Lets the user choose images; `max` is a hint for the picker's selection limit. Answers with
     /// [`PlatformEvent::ImagesPicked`] (an empty list means "cancelled") or [`PlatformEvent::PickFailed`].
     /// The answer may contain more than `max` paths: the controller cuts the list and tells the user.

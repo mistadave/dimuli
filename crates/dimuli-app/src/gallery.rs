@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use collage_core::suggest::{
     ColorStats, Date, PhotoInfo, SuggestParams, Suggestion, color_stats, fill_start, local_day,
@@ -15,7 +15,7 @@ use collage_core::{
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 use crate::analysis_cache::AnalysisCache;
-use crate::place_data::{Directory, Lookup};
+use crate::place_data::Lookup;
 use crate::platform::{AccessFacts, BatchKind, GalleryBatch, ScanWindow};
 
 pub(crate) const ANALYSIS_DAYS: i64 = 730;
@@ -142,23 +142,7 @@ pub(crate) struct SuggestJob {
     pub(crate) photos: Arc<[PhotoInfo]>,
     pub(crate) today: Date,
     pub(crate) params: SuggestParams,
-    pub(crate) places: Option<&'static Directory>,
     pub(crate) place_packs: Option<PathBuf>,
-}
-
-pub(crate) fn read_swiss_places(
-    read: impl FnOnce() -> std::io::Result<Vec<u8>>,
-) -> Option<&'static Directory> {
-    static SWISS_PLACES: OnceLock<Option<Directory>> = OnceLock::new();
-    SWISS_PLACES
-        .get_or_init(|| match read().and_then(|bytes| Directory::parse(&bytes)) {
-            Ok(directory) => Some(directory),
-            Err(error) => {
-                log::error!("could not open Swiss place directory: {error}");
-                None
-            }
-        })
-        .as_ref()
 }
 
 pub(crate) struct SuggestResult {
@@ -183,7 +167,7 @@ pub(crate) fn run_suggest(job: SuggestJob) -> SuggestResult {
 }
 
 fn compute_suggestions(job: &SuggestJob) -> SuggestResult {
-    let mut lookup = Lookup::new(job.places, job.place_packs.as_deref());
+    let mut lookup = Lookup::new(job.place_packs.as_deref());
     let suggestions = suggest_with_place_names(&job.photos, job.today, &job.params, |groups| {
         lookup.names_of(groups)
     });
@@ -725,6 +709,7 @@ impl GalleryState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::place_packages::tests::{Root, pack_line, swiss_root};
     use crate::platform::PhotoRecord;
     use collage_core::suggest::{Criterion, FaceInfo, GeoPoint, SuggestionTitle};
     use std::path::PathBuf;
@@ -764,15 +749,14 @@ mod tests {
             photos: Arc::from(Vec::new()),
             today: today_from(1_700_000_000_000, 0),
             params: SuggestParams::default(),
-            places: None,
             place_packs: None,
         });
         assert_eq!(result.seq, 4);
         assert!(result.suggestions.is_empty() && result.start.is_empty());
     }
 
-    #[test]
-    fn swiss_photos_get_a_name_in_both_card_titles() {
+    /// Six photos on six days, all in Grindelwald.
+    fn grindelwald_gallery() -> GalleryState {
         let point = GeoPoint {
             lat: 46.62427,
             lon: 8.03675,
@@ -795,15 +779,24 @@ mod tests {
             })
             .collect();
         gallery.merge(batch(BatchKind::Locations, locations), true);
-        let data = include_bytes!("../../../android/app/src/main/assets/places/CH.dat");
-        let result = run_suggest(SuggestJob {
+        gallery
+    }
+
+    fn suggest_places(gallery: &GalleryState, place_packs: PathBuf) -> SuggestResult {
+        run_suggest(SuggestJob {
             seq: 0,
             photos: gallery.snapshot(),
             today: today_from(1_700_000_000_000 + 30 * UTC_DAY, 0),
             params: SuggestParams::default(),
-            places: read_swiss_places(|| Ok(data.to_vec())),
-            place_packs: None,
-        });
+            place_packs: Some(place_packs),
+        })
+    }
+
+    #[test]
+    fn swiss_photos_get_a_name_in_both_card_titles() -> std::io::Result<()> {
+        let root = swiss_root("card-titles")?;
+        let mut gallery = grindelwald_gallery();
+        let result = suggest_places(&gallery, root.0.clone());
         let place = result
             .suggestions
             .iter()
@@ -824,6 +817,26 @@ mod tests {
                 !matches!(suggestion.title, SuggestionTitle::NamedPlace { .. })
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn without_an_installed_pack_places_stay_unnamed() -> std::io::Result<()> {
+        let root = Root::new("no-places", &[pack_line("FR", 'a')])?;
+        let result = suggest_places(&grindelwald_gallery(), root.0.clone());
+        assert!(
+            result
+                .suggestions
+                .iter()
+                .any(|item| item.criterion == Criterion::SamePlace)
+        );
+        assert!(
+            result
+                .suggestions
+                .iter()
+                .all(|item| !matches!(item.title, SuggestionTitle::NamedPlace { .. }))
+        );
+        Ok(())
     }
 
     #[test]

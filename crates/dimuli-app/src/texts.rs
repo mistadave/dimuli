@@ -30,7 +30,6 @@ pub(crate) const STORE_DELETE_FAILED: &str = "Die gespeicherten Daten konnten ni
 pub(crate) const SAVED: &str = "Collage als Bild in der Galerie gespeichert.";
 
 // Place data screen.
-pub(crate) const PLACES_INSTALLED_HEADING: &str = "Installierte Länder";
 pub(crate) const PLACES_ALL_AREAS: &str = "Alle Gebiete";
 pub(crate) const PLACES_WORLD: &str = "Ganze Welt";
 pub(crate) const PLACES_ALL_UPDATES: &str = "Alle Updates";
@@ -60,6 +59,7 @@ pub(crate) const PLACES_LIST_FAILED: &str = "Paketliste konnte nicht geladen wer
 pub(crate) const PLACES_NONE_AVAILABLE: &str = "Zurzeit sind keine Ortsdaten verfügbar.";
 pub(crate) const PLACES_INSTALLED: &str = "Installiert";
 pub(crate) const PLACES_NOT_LOADED: &str = "Nicht geladen";
+pub(crate) const PLACES_PARTIAL: &str = "Teilweise installiert";
 pub(crate) const PLACES_UPDATE: &str = "Update verfügbar";
 pub(crate) const PLACES_BROKEN: &str = "Beschädigt";
 
@@ -83,7 +83,14 @@ pub(crate) fn place_area_detail(
     updates: Option<usize>,
 ) -> String {
     let of = if total == 1 { "Land" } else { "Ländern" };
-    let mut detail = format!("{installed} von {total} {of}");
+    let state = if installed == 0 {
+        PLACES_NOT_LOADED
+    } else if installed < total {
+        PLACES_PARTIAL
+    } else {
+        PLACES_INSTALLED
+    };
+    let mut detail = format!("{state} · {installed} von {total} {of}");
     for (label, bytes) in [("fehlend", missing), ("Updates", updates)] {
         if let Some(bytes) = bytes {
             detail = format!("{detail} · {label} {}", place_size(bytes));
@@ -124,9 +131,31 @@ pub(crate) fn place_progress(
     format!("{label}: {loaded} von {total} {of}, {amount}")
 }
 
+/// The report of a job that loaded everything it had to.
+fn place_success(loaded: usize, updated: usize) -> String {
+    let installed = loaded.saturating_sub(updated);
+    let changes = match (installed, updated) {
+        (_, 0) => format!("installiert: {}", countries(installed)),
+        (0, _) => format!("aktualisiert: {}", countries(updated)),
+        _ => format!(
+            "installiert: {}, aktualisiert: {}",
+            countries(installed),
+            countries(updated)
+        ),
+    };
+    format!("Ortsdaten {changes}.")
+}
+
 /// What a finished download did.
 pub(crate) fn place_report(report: &Report) -> String {
-    let mut text = format!("{} von {} geladen", report.loaded, report.requested);
+    let complete = report.loaded > 0 && report.loaded == report.requested;
+    if complete && report.failed.is_empty() && report.stop.is_none() {
+        return place_success(report.loaded, report.updated);
+    }
+    let mut text = format!(
+        "Ortsdaten: {} von {} geladen",
+        report.loaded, report.requested
+    );
     let names: Vec<&str> = report.failed.iter().map(|f| f.name.as_str()).collect();
     if !names.is_empty() {
         let shown = if names.len() < PLACES_SHORTENED_FROM {
@@ -599,6 +628,26 @@ mod tests {
     }
 
     #[test]
+    fn place_area_detail_names_the_state_of_an_area() {
+        assert_eq!(
+            place_area_detail(0, 57, Some(7_000_000), None),
+            "Nicht geladen · 0 von 57 Ländern · fehlend 7 MB"
+        );
+        assert_eq!(
+            place_area_detail(1, 18, Some(400_000), None),
+            "Teilweise installiert · 1 von 18 Ländern · fehlend 0,4 MB"
+        );
+        assert_eq!(
+            place_area_detail(18, 18, None, None),
+            "Installiert · 18 von 18 Ländern"
+        );
+        assert_eq!(
+            place_area_detail(1, 1, None, Some(400_000)),
+            "Installiert · 1 von 1 Land · Updates 0,4 MB"
+        );
+    }
+
+    #[test]
     fn place_report_names_failed_countries() {
         let report = |loaded, names: &[&str], stop| {
             let failed: Vec<_> = names
@@ -611,30 +660,31 @@ mod tests {
             place_report(&Report {
                 requested: 48,
                 loaded,
+                updated: 0,
                 failed,
                 stop,
             })
         };
-        assert_eq!(report(48, &[], None), "48 von 48 geladen.");
+        assert_eq!(report(48, &[], None), "Ortsdaten installiert: 48 Länder.");
         assert_eq!(
             report(47, &["Italien"], None),
-            "47 von 48 geladen, Italien fehlgeschlagen."
+            "Ortsdaten: 47 von 48 geladen, Italien fehlgeschlagen."
         );
         assert_eq!(
             report(45, &["Italien", "Malta", "Polen"], None),
-            "45 von 48 geladen, Italien, Malta und Polen fehlgeschlagen."
+            "Ortsdaten: 45 von 48 geladen, Italien, Malta und Polen fehlgeschlagen."
         );
         assert_eq!(
             report(44, &["A", "B", "C", "D"], None),
-            "44 von 48 geladen, A, B, C und 1 weiteres fehlgeschlagen."
+            "Ortsdaten: 44 von 48 geladen, A, B, C und 1 weiteres fehlgeschlagen."
         );
         assert_eq!(
             report(40, &["A", "B", "C", "D", "E", "F", "G", "H"], None),
-            "40 von 48 geladen, A, B, C und 5 weitere fehlgeschlagen."
+            "Ortsdaten: 40 von 48 geladen, A, B, C und 5 weitere fehlgeschlagen."
         );
         assert_eq!(
             report(12, &[], Some(Stop::Cancelled)),
-            "12 von 48 geladen. Der Download wurde abgebrochen."
+            "Ortsdaten: 12 von 48 geladen. Der Download wurde abgebrochen."
         );
         for (stop, sentence) in [
             (Stop::ConnectionLost, PLACES_CONNECTION_LOST),
@@ -643,9 +693,46 @@ mod tests {
         ] {
             assert_eq!(
                 report(1, &["Malta"], Some(stop)),
-                format!("1 von 48 geladen, Malta fehlgeschlagen. {sentence}")
+                format!("Ortsdaten: 1 von 48 geladen, Malta fehlgeschlagen. {sentence}")
             );
         }
+    }
+
+    #[test]
+    fn place_report_says_whether_data_was_installed_or_updated() {
+        let report = |requested, loaded, updated, stop| {
+            place_report(&Report {
+                requested,
+                loaded,
+                updated,
+                failed: Vec::new(),
+                stop,
+            })
+        };
+        for (loaded, updated, text) in [
+            (1, 0, "Ortsdaten installiert: 1 Land."),
+            (16, 0, "Ortsdaten installiert: 16 Länder."),
+            (1, 1, "Ortsdaten aktualisiert: 1 Land."),
+            (3, 3, "Ortsdaten aktualisiert: 3 Länder."),
+            (
+                4,
+                1,
+                "Ortsdaten installiert: 3 Länder, aktualisiert: 1 Land.",
+            ),
+            (
+                3,
+                2,
+                "Ortsdaten installiert: 1 Land, aktualisiert: 2 Länder.",
+            ),
+        ] {
+            assert_eq!(report(loaded, loaded, updated, None), text);
+        }
+        // An incomplete job only says how far it got, also with updates in it.
+        assert_eq!(report(4, 2, 1, None), "Ortsdaten: 2 von 4 geladen.");
+        assert_eq!(
+            report(4, 2, 2, Some(Stop::Cancelled)),
+            "Ortsdaten: 2 von 4 geladen. Der Download wurde abgebrochen."
+        );
     }
 
     #[test]

@@ -170,8 +170,7 @@ impl Candidates {
 /// Points are resolved pack by pack, not photo by photo: coarse bounding boxes of large countries
 /// make several packs match one point, and each must be read only once. Only one decoded pack is
 /// held at a time, which bounds memory when a gallery spans many countries.
-pub(crate) struct Lookup<'a> {
-    swiss: Option<&'a Directory>,
+pub(crate) struct Lookup {
     root: Option<PathBuf>,
     packs: Vec<Pack>,
     /// One answer per distinct coordinate, misses included.
@@ -184,8 +183,9 @@ fn key(point: GeoPoint) -> (u64, u64) {
     (point.lat.to_bits(), point.lon.to_bits())
 }
 
-impl<'a> Lookup<'a> {
-    pub(crate) fn new(swiss: Option<&'a Directory>, root: Option<&Path>) -> Self {
+impl Lookup {
+    /// Names come from the packs installed below `root`; without any, no point gets a name.
+    pub(crate) fn new(root: Option<&Path>) -> Self {
         let packs = root
             .and_then(|path| match read_inventory(path) {
                 Ok(inventory) => Some(inventory.installed().cloned().collect()),
@@ -196,7 +196,6 @@ impl<'a> Lookup<'a> {
             })
             .unwrap_or_default();
         Self {
-            swiss,
             root: root.map(Path::to_owned),
             packs,
             names: HashMap::new(),
@@ -229,11 +228,7 @@ impl<'a> Lookup<'a> {
         for point in points {
             if let Entry::Vacant(slot) = self.names.entry(key(point)) {
                 slot.insert(None);
-                let mut candidates = Candidates::default();
-                if let Some(directory) = self.swiss {
-                    candidates.add(directory, point);
-                }
-                fresh.push((point, candidates));
+                fresh.push((point, Candidates::default()));
             }
         }
         self.add_packs(&mut fresh);
@@ -280,12 +275,11 @@ impl<'a> Lookup<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const DATA: &[u8] = include_bytes!("../../../android/app/src/main/assets/places/CH.dat");
+    use crate::place_packages::tests::swiss_pack;
 
     #[test]
     fn swiss_directory_contains_grindelwald_and_hamlets() -> io::Result<()> {
-        let directory = Directory::parse(DATA)?;
+        let directory = Directory::parse(&swiss_pack()?.1)?;
         assert!(
             directory
                 .0
@@ -297,16 +291,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_truncated_and_corrupt_place_directories() {
-        assert!(Directory::parse(&DATA[..DATA.len() - 1]).is_err());
+    fn rejects_truncated_and_corrupt_place_directories() -> io::Result<()> {
+        let data = swiss_pack()?.1;
+        assert!(Directory::parse(&data).is_ok());
+        assert!(Directory::parse(&data[..data.len() - 1]).is_err());
         for (index, value) in [(0, 0), (4, 255), (11, 127), (16, 0), (18, 255)] {
-            let mut corrupt = DATA.to_vec();
+            let mut corrupt = data.clone();
             corrupt[index] = value;
             assert!(
                 Directory::parse(&corrupt).is_err(),
                 "accepted corruption at {index}"
             );
         }
+        Ok(())
     }
 
     #[test]
@@ -413,7 +410,7 @@ mod tests {
         }
     }
 
-    fn names(lookup: &mut Lookup<'_>, groups: &[&[&PhotoInfo]]) -> Vec<Option<String>> {
+    fn names(lookup: &mut Lookup, groups: &[&[&PhotoInfo]]) -> Vec<Option<String>> {
         lookup
             .names_of(groups)
             .into_iter()
@@ -437,7 +434,7 @@ mod tests {
             &[&a, &a, &b],
             &[&tie, &tie],
         ];
-        let mut lookup = Lookup::new(None, Some(&root.0));
+        let mut lookup = Lookup::new(Some(&root.0));
         let expected = ["Alpha", "Beta", "Gamma", "Alpha", "Tie C"];
         let expected: Vec<_> = expected.map(|name| Some(name.to_owned())).into();
         assert_eq!(names(&mut lookup, &groups), expected);
@@ -455,7 +452,7 @@ mod tests {
         }
         let nowhere = photo(50.0, 12.0);
         let group: [&PhotoInfo; 2] = [&nowhere, &nowhere];
-        let mut lookup = Lookup::new(None, Some(&root.0));
+        let mut lookup = Lookup::new(Some(&root.0));
         assert_eq!(names(&mut lookup, &[&group, &group]), [None, None]);
         assert_eq!(lookup.reads, 3);
         assert_eq!(names(&mut lookup, &[&group]), [None]);
@@ -473,7 +470,7 @@ mod tests {
         let size = std::fs::read(&file)?.len();
         std::fs::write(file, vec![0; size])?;
         let a = photo(46.0, 8.001);
-        let mut lookup = Lookup::new(None, Some(&root.0));
+        let mut lookup = Lookup::new(Some(&root.0));
         assert_eq!(names(&mut lookup, &[&[&a, &a]]), [Some("Alpha".to_owned())]);
         assert_eq!(lookup.reads, 2);
         Ok(())
@@ -488,7 +485,7 @@ mod tests {
             ..photo(0.0, 0.0)
         };
         let outside = photo(-30.0, 150.0);
-        let mut lookup = Lookup::new(None, Some(&root.0));
+        let mut lookup = Lookup::new(Some(&root.0));
         assert!(names(&mut lookup, &[]).is_empty());
         assert_eq!(
             names(&mut lookup, &[&[&unlocated], &[&outside, &outside]]),
@@ -512,7 +509,7 @@ mod tests {
                 .collect();
             root.install_kinds(code, &places)?;
         }
-        let name = Lookup::new(None, Some(&root.0)).name_at(GeoPoint {
+        let name = Lookup::new(Some(&root.0)).name_at(GeoPoint {
             lat: 46.0,
             lon: 8.0,
         });

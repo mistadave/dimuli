@@ -268,15 +268,6 @@ impl Platform for AndroidPlatform {
         // Kotlin: `cancelPlacePack()`, returns at once.
         self.call_void(jni_str!("cancelPlacePack"));
     }
-    fn swiss_place_asset(&self) -> Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send> {
-        let assets = self.app.asset_manager();
-        Box::new(move || {
-            let asset = assets
-                .open(c"places/CH.dat")
-                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-            read_limited(asset, crate::place_data::MAX_BYTES as u64)
-        })
-    }
     fn pick_images(&self, max: usize) {
         let max = i32::try_from(max).unwrap_or(i32::MAX);
         let result = self.with_activity(|env, activity| {

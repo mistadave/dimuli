@@ -6,11 +6,14 @@ See the [OpenStreetMap copyright notice](https://www.openstreetmap.org/copyright
 
 The source of the Swiss directory is the [Geoapify Swiss OSM archive](https://www.geoapify.com/data-share/localities/ch.zip).
 The imported archive has SHA-256 `1cbece6fdc4143bbbc99405a57a921cf93cb759dc4ff7fca7e44d08fe8d65ed9`.
-The adapted database is available in `android/app/src/main/assets/places/CH.dat`,
-under the same license.
+The adapted database is published as the Swiss package in `data/places`
+(`CH-<sha256>.dat`), under the same license. Switzerland is a normal country
+package like the others and is not shipped with the app.
+
+A single archive can be exported on its own:
 
 ```sh
-python3 tools/place-data/export.py ch.zip android/app/src/main/assets/places/CH.dat
+python3 -B tools/place-data/export.py ch.zip ./CH.dat
 ```
 
 The export keeps named cities, towns, villages and hamlets. It merges nearby
@@ -23,9 +26,9 @@ Rows are sorted by latitude, then longitude, type and name.
 ## Optional packages
 
 `countries.tsv` is the country list of the full catalogue: country code,
-continent code (AF, AS, EU, NA, OC or SA) and German display name. Switzerland
-is bundled and therefore not listed. The names come from the CLDR data in the
-JDK (German locale); the continents follow UN M49.
+continent code (AF, AS, EU, NA, OC or SA) and German display name. The names
+come from the CLDR data in the JDK (German locale); the continents follow UN
+M49.
 
 Fetch the source archives from
 `https://www.geoapify.com/data-share/localities/<cc>.zip` into a directory
