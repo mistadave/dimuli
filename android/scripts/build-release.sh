@@ -37,6 +37,9 @@ for name in ANDROID_HOME ANDROID_NDK_HOME; do
     [ -d "${!name}" ] || fail "$name is not a directory: ${!name}"
 done
 
+# A release carries the built-in place pack address, never a test override.
+unset DIMULI_PLACE_PACK_URL
+
 # Gradle resolves relative paths against android/, not against the caller's directory.
 [[ "$store_file" == /* ]] || store_file="$PWD/$store_file"
 [ -f "$store_file" ] || fail "keystore missing: $store_file"

@@ -54,19 +54,68 @@ files, so these sums are the download sizes of the groups.
 
 ## Publishing and rollback
 
-Set `DIMULI_PLACE_PACK_URL` to the HTTPS directory URL without a trailing slash
-when building the Android app. A build with no configured URL still provides
-its Swiss directory. The URL is compiled into the app and the app does not
-follow redirects, so the files have to be served directly and the URL has to
-stay stable across catalogue updates.
+The published files are the ones under `data/places`: the packages,
+`catalog.tsv`, optionally `catalog.prev.tsv`, `NOTICE.txt`, `sources.tsv` and
+`skipped.tsv`. GitHub Pages serves them at
+`https://dimuli.dstaeheli.ch/places`. This address is compiled into the app and
+the app does not follow redirects, so the files have to be served directly and
+the address has to stay stable.
 
-1. Upload the new package files, `NOTICE.txt` and `sources.tsv`. Package names
-   contain their hash, so this overwrites nothing that is in use.
-2. Keep a copy of the published `catalog.tsv`, then replace it as a whole (upload
-   under another name and rename, where the host allows it).
-3. To roll back, restore the previous `catalog.tsv`. No new export is needed as
-   long as its package files are still on the host.
+Nothing is published without the owner's approval. Publishing means pushing a
+tag `maps-YYYY-MM-DD` (exactly this form, with a real date). The workflow
+`.github/workflows/publish-places.yml` then runs, on the files of that tag:
 
-Keep at least the preceding catalogue and its package files available.
-`verify.py ./host-copy --catalogue ./host-copy/catalog.prev.tsv` checks that an
-older catalogue is still complete.
+```sh
+python3 -B tools/place-data/test_publishing.py
+python3 -B tools/place-data/build_site.py --tag "$GITHUB_REF_NAME" data/places site/places
+```
+
+`build_site.py` rejects a tag of another form, a missing package, a catalogue
+without entries, any file no catalogue refers to, symbolic links and
+subdirectories, and checks every package as `verify.py --strict` does. Only then
+is the site deployed, all files at once. Each deployment replaces the whole site.
+
+After the deployment, compare every published file with the folder:
+
+```sh
+python3 -B tools/place-data/check_host.py https://dimuli.dstaeheli.ch/places data/places
+```
+
+Any other answer than 200 (also a redirect) or a different checksum makes it
+fail; it stops at once if the host throttles requests.
+
+To refresh the data:
+
+1. Export into a directory outside the repository (see above).
+2. In `data/places`, rename `catalog.tsv` to `catalog.prev.tsv` and keep the
+   packages it refers to. Delete the previous `catalog.prev.tsv` and the
+   packages that only it referred to.
+3. Copy the new export into `data/places`. Package names contain their hash, so
+   this overwrites no package that is in use.
+4. `python3 -B tools/place-data/verify.py --strict data/places`
+5. Commit, get the owner's approval and push a new `maps-` tag.
+
+To roll back, push a new `maps-` tag on the earlier commit, or run that commit's
+workflow run again. There is one tag per day. Repeat a failed run in the web
+interface; never move a tag that has been pushed.
+
+One-time repository settings: "GitHub Actions" as the Pages source, the custom
+domain, and a deployment rule of the environment `github-pages` that allows tags
+`maps-*`.
+
+The app build needs no `DIMULI_PLACE_PACK_URL`. The variable only overrides the
+built-in address for tests; `android/scripts/build-release.sh` ignores it, and
+`android/scripts/check-apk.sh` rejects a release APK without the built-in
+address.
+
+## Test server
+
+`test_server.py` serves a directory over HTTPS on `127.0.0.1` for tests:
+
+```sh
+python3 -B tools/place-data/test_server.py ./packages cert.pem key.pem mode.txt server.log 8443
+```
+
+`mode.txt` is read for every request and selects `ok`, `fail`, `truncate`,
+`corrupt`, `redirect`, `ratelimit`, `stall:<bytes>`, `slow:<bytes per second>`
+or `slowfail:<bytes per second>`, optionally followed by a file name prefix.

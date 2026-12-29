@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 import hashlib
 from pathlib import Path
+import re
 import struct
 
 from catalog import GROUPS, MAX_CATALOG_BYTES, MAX_ENTRIES
@@ -12,6 +13,10 @@ from export import SCALE
 
 MAX_PACK_BYTES = 12 * 1024 * 1024
 MAX_RECORDS = 500_000
+# The current catalogue and the preceding one, which older app sessions may still use.
+CATALOGUES = ("catalog.tsv", "catalog.prev.tsv")
+METADATA_FILES = CATALOGUES + ("NOTICE.txt", "sources.tsv", "skipped.tsv")
+PACKAGE_NAME = re.compile(r"[A-Z]{2}-[0-9a-f]{64}\.dat")
 
 
 def read_package(path):
@@ -61,11 +66,59 @@ def check(directory, catalogue):
     return entries
 
 
+def listed_packages(catalogue):
+    """Return the package file names the catalogue refers to."""
+    names = set()
+    for line in catalogue.read_text(encoding="utf-8").splitlines()[1:]:
+        fields = line.split("\t")
+        name = f"{fields[0]}-{fields[4]}.dat" if len(fields) > 4 else ""
+        if not PACKAGE_NAME.fullmatch(name):
+            raise ValueError(f"{catalogue.name}: invalid row")
+        names.add(name)
+    return names
+
+
+def check_publishable(directory):
+    """Check that the directory holds complete catalogues and nothing that must not go online."""
+    if directory.is_symlink():
+        raise ValueError(f"{directory.name}: symbolic link")
+    present = set()
+    for path in sorted(directory.iterdir()):
+        # The Pages upload resolves links, so a link could publish any file of the runner.
+        if path.is_symlink():
+            raise ValueError(f"{path.name}: symbolic link")
+        if not path.is_file():
+            raise ValueError(f"{path.name}: not a regular file")
+        present.add(path.name)
+    for name in ("catalog.tsv", "NOTICE.txt"):
+        if name not in present:
+            raise ValueError(f"{name} is missing")
+    allowed = set(METADATA_FILES)
+    for name in CATALOGUES:
+        if name not in present:
+            continue
+        packages = listed_packages(directory / name)
+        if not packages:
+            raise ValueError(f"{name}: no entries")
+        missing = sorted(packages - present)
+        if missing:
+            raise ValueError(f"{name}: package is missing: {missing[0]}")
+        check(directory, directory / name)
+        allowed |= packages
+    unexpected = sorted(present - allowed)
+    if unexpected:
+        raise ValueError(f"{unexpected[0]}: unexpected file")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--catalogue", type=Path, help="default: catalog.tsv in the directory")
+    parser.add_argument("--strict", action="store_true",
+                        help="also require that the directory can be published as it is")
     args = parser.parse_args()
+    if args.strict:
+        check_publishable(args.directory)
     entries = check(args.directory, args.catalogue or args.directory / "catalog.tsv")
     print("group\tpackages\tbytes\trecords")
     for group in GROUPS + ("world",):

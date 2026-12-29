@@ -1,0 +1,6 @@
+Place names (c) OpenStreetMap contributors, available under the
+Open Database License 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+Copyright notice: https://www.openstreetmap.org/copyright
+
+The .dat files next to this notice are the adapted database, offered under the
+same license. sources.tsv lists the hash of every source archive and package.
