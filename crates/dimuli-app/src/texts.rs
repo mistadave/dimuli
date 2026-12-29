@@ -29,6 +29,10 @@ pub(crate) const STORE_DELETE_FAILED: &str = "Die gespeicherten Daten konnten ni
 pub(crate) const SAVED: &str = "Collage als Bild in der Galerie gespeichert.";
 
 // Place data screen.
+pub(crate) const PLACES_INSTALLED_HEADING: &str = "Installierte Länder";
+pub(crate) const PLACES_ALL_AREAS: &str = "Alle Gebiete";
+pub(crate) const PLACES_WORLD: &str = "Ganze Welt";
+pub(crate) const PLACES_ALL_UPDATES: &str = "Alle Updates";
 pub(crate) const PLACES_AFRICA: &str = "Afrika";
 pub(crate) const PLACES_ASIA: &str = "Asien";
 pub(crate) const PLACES_EUROPE: &str = "Europa";
@@ -58,8 +62,48 @@ pub(crate) fn place_detail(state: &str, bytes: Option<usize>) -> String {
     }
 }
 
+fn countries(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "Land" } else { "Länder" })
+}
+
+/// The second line of a continent or the world. Sizes without any country are left out.
+pub(crate) fn place_area_detail(
+    installed: usize,
+    total: usize,
+    missing: Option<usize>,
+    updates: Option<usize>,
+) -> String {
+    let of = if total == 1 { "Land" } else { "Ländern" };
+    let mut detail = format!("{installed} von {total} {of}");
+    for (label, bytes) in [("fehlend", missing), ("Updates", updates)] {
+        if let Some(bytes) = bytes {
+            detail = format!("{detail} · {label} {}", place_size(bytes));
+        }
+    }
+    detail
+}
+
+/// The button that updates every outdated country.
+pub(crate) fn place_update_all(count: usize, bytes: usize) -> String {
+    format!(
+        "Alle aktualisieren ({}, {})",
+        countries(count),
+        place_size(bytes)
+    )
+}
+
+/// What a confirmation is about. Deleting only damaged data has no known size.
+pub(crate) fn place_question(area: &str, count: usize, bytes: usize) -> String {
+    let question = format!("{area}: {}", countries(count));
+    if bytes == 0 {
+        question
+    } else {
+        format!("{question}, {}", place_size(bytes))
+    }
+}
+
 /// Megabytes of 1 000 000 bytes, with one decimal below 10 MB.
-fn place_size(bytes: usize) -> String {
+pub(crate) fn place_size(bytes: usize) -> String {
     if bytes < 100_000 {
         return "unter 0,1 MB".to_owned();
     }
@@ -449,6 +493,32 @@ pub(crate) fn export_error(error: &collage_core::CoreError) -> &'static str {
 mod tests {
     use super::*;
     use collage_core::{CoreError, ImageId};
+
+    #[test]
+    fn place_size_text_uses_megabytes() {
+        for (bytes, text) in [
+            (0, "unter 0,1 MB"),
+            (99_999, "unter 0,1 MB"),
+            (100_000, "0,1 MB"),
+            (3_100_000, "3,1 MB"),
+            (4_000_000, "4 MB"),
+            (9_949_999, "9,9 MB"),
+            (9_950_000, "10 MB"),
+            (24_000_000, "24 MB"),
+            (68_400_000, "68 MB"),
+        ] {
+            assert_eq!(place_size(bytes), text, "{bytes}");
+        }
+        assert!(place_size(usize::MAX).ends_with(" MB"));
+        assert_eq!(
+            place_update_all(1, 4_000_000),
+            "Alle aktualisieren (1 Land, 4 MB)"
+        );
+        assert_eq!(
+            place_update_all(3, 4_000_000),
+            "Alle aktualisieren (3 Länder, 4 MB)"
+        );
+    }
 
     #[test]
     fn unreadable_sources_get_a_specific_export_message() {

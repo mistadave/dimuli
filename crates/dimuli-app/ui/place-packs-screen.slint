@@ -3,6 +3,8 @@ import { Theme } from "theme.slint";
 import { Texts } from "texts.slint";
 import { Backend } from "backend.slint";
 import { AppButton } from "app-button.slint";
+import { ConfirmDialog } from "confirm-dialog.slint";
+import { PlacePackRowView } from "place-pack-row.slint";
 import { BackBar } from "back-bar.slint";
 
 component Hint inherits Text {
@@ -11,19 +13,7 @@ component Hint inherits Text {
     wrap: word-wrap;
 }
 
-// A button of a country row; its spoken label names the country.
-component RowButton inherits AppButton {
-    in property <string> label;
-
-    compact: true;
-    horizontal-stretch: 0;
-    enabled: !Backend.place-packs-busy;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-enabled: self.enabled;
-}
-
-// Loading and deleting place data, country by country.
+// Loading, updating and deleting place data, by country, continent or all at once.
 export component PlacePacksScreen inherits Rectangle {
     VerticalLayout {
         BackBar {
@@ -46,56 +36,48 @@ export component PlacePacksScreen inherits Rectangle {
                     Backend.place-packs-refresh();
                 }
             }
+            if Backend.place-update-all != "": AppButton {
+                text: Backend.place-update-all;
+                wrap: true;
+                primary: true;
+                enabled: !Backend.place-packs-busy;
+                accessible-role: button;
+                accessible-label: self.text;
+                accessible-enabled: self.enabled;
+                accessible-action-default => {
+                    if (self.enabled) {
+                        Backend.place-packs-update-all();
+                    }
+                }
+                clicked => {
+                    Backend.place-packs-update-all();
+                }
+            }
         }
 
         ListView {
             vertical-stretch: 1;
-            for row in Backend.place-rows: Rectangle {
-                HorizontalLayout {
-                    padding-left: Theme.spacing-m;
-                    padding-right: Theme.spacing-m;
-                    padding-top: Theme.spacing-xs;
-                    padding-bottom: Theme.spacing-xs;
-                    spacing: Theme.spacing-s;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        Text {
-                            text: row.name;
-                            wrap: word-wrap;
-                            font-size: Theme.font-m;
-                            color: Theme.on-surface;
-                        }
-                        Hint {
-                            text: row.detail;
-                        }
-                    }
-                    if row.can-load: RowButton {
-                        text: Texts.place-load;
-                        label: Texts.place-load-label(row.name);
-                        accessible-action-default => {
-                            if (self.enabled) {
-                                Backend.place-pack-load(row.key);
-                            }
-                        }
-                        clicked => {
-                            Backend.place-pack-load(row.key);
-                        }
-                    }
-                    if row.can-remove: RowButton {
-                        text: Texts.place-remove;
-                        label: Texts.place-remove-label(row.name);
-                        accessible-action-default => {
-                            if (self.enabled) {
-                                Backend.place-pack-remove(row.key);
-                            }
-                        }
-                        clicked => {
-                            Backend.place-pack-remove(row.key);
-                        }
-                    }
-                }
+            for row in Backend.place-rows: PlacePackRowView {
+                entry: row;
             }
+        }
+    }
+
+    // Tapping outside the dialog cancels.
+    ConfirmDialog {
+        shown: Backend.place-question-visible;
+        title: Backend.place-question-removes ? Texts.place-remove-question : Texts.place-load-question;
+        question: Backend.place-question;
+        cancel-text: Texts.back-cancel;
+        confirm-text: Backend.place-question-removes ? Texts.place-remove : Texts.place-load;
+        cancelled => {
+            Backend.place-packs-cancelled();
+        }
+        confirmed => {
+            Backend.place-packs-confirmed();
+        }
+        dismissed => {
+            Backend.place-packs-cancelled();
         }
     }
 }

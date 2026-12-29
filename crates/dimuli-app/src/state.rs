@@ -35,7 +35,7 @@ use crate::view::{self, BACKGROUND_PRESETS, SwapHighlight};
 mod place_packs;
 mod preview;
 
-pub(crate) use place_packs::PlacePacks;
+pub(crate) use place_packs::{PackRequest, PlacePacks};
 pub(crate) use preview::Viewer;
 #[cfg(test)]
 pub(crate) use preview::{PreviewItem, PreviewOrigin};
@@ -2171,6 +2171,9 @@ impl AppState {
             if self.busy.is_none() {
                 self.close_viewer();
             }
+            BackOutcome::Handled
+        } else if self.screen == Screen::PlacePacks && self.place_packs.question.is_some() {
+            self.cancel_place_question();
             BackOutcome::Handled
         } else if matches!(self.screen, Screen::About | Screen::PlacePacks) {
             // A running place data action goes on.
@@ -8760,7 +8763,7 @@ mod tests {
             "Aufnahmedatum, Bildgröße, Favoriten-Markierung, Album, Kameraangabe und kleine Vorschaubilder für Farben, Motive und Gesichter (nur Anzahl und Größe, keine Personenerkennung).",
             "Was gespeichert wird",
             "Die Ergebnisse dieser Analyse, damit Vorschläge beim nächsten Start schneller da sind. Sie liegen nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen \u{201e}Vorschläge anzeigen\u{201c} aus.",
-            "Deine Fotos und die Ergebnisse verlassen das Gerät nie. Internet nutzt dimuli nur, wenn du in den Einstellungen Ortsdaten lädst.",
+            "Deine Fotos und die Ergebnisse verlassen das Gerät nie. Internet nutzt dimuli nur für Ortsdaten: für die Paketliste, wenn du \u{201e}Ortsdaten verwalten\u{201c} öffnest, und für die Daten, die du lädst.",
             "Die Aufnahmeorte deiner Fotos, nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen \u{201e}Ortsdaten nutzen\u{201c} aus.",
             "Foto-Koordinaten bleiben auf diesem Gerät. dimuli sucht Ortsnamen lokal.",
             "Ausschalten löscht die gespeicherten Daten sofort. Deine Fotos bleiben erhalten.",

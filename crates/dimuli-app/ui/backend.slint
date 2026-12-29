@@ -121,6 +121,12 @@ export global Backend {
     in property <bool> place-packs-busy;
     in property <string> place-packs-notice;
     in property <bool> place-packs-can-refresh;
+    // Label of the button that updates every outdated country; empty without updates.
+    in property <string> place-update-all;
+    // The open confirmation of the place data screen.
+    in property <bool> place-question-visible;
+    in property <bool> place-question-removes;
+    in property <string> place-question;
 
     // --- actions to Rust ---
     callback pick-images();
@@ -237,5 +243,10 @@ export global Backend {
     callback place-packs-refresh();
     // `PlacePackRow.key`.
     callback place-pack-load(string);
+    callback place-pack-update(string);
     callback place-pack-remove(string);
+    callback place-pack-toggled(string);
+    callback place-packs-update-all();
+    callback place-packs-confirmed();
+    callback place-packs-cancelled();
 }

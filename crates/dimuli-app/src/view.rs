@@ -17,14 +17,16 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use crate::gallery::{GalleryAccess, GalleryState, Permission};
 use crate::images::ImageStore;
 use crate::licenses;
+use crate::place_packages::Area;
 use crate::platform::AccessFacts;
 use crate::settings::{LocationConsent, MAX_JPEG_QUALITY, MIN_JPEG_QUALITY, StorageConsent};
 use crate::state::{
     AppState, Busy, ExplainPurpose, FULL_INTENSITY, FilterChoice, Gesture, MessageKind,
 };
+use crate::texts;
 use crate::ui::{
     AppWindow, Backend, CellView, CriterionView, DividerView, FilterSliderView, LicenseEntry,
-    MessageStyle, PlacePackRow, Screen, SuggestionView, TemplateRect, TemplateView,
+    MessageStyle, PlacePackRow, PlaceRowKind, Screen, SuggestionView, TemplateRect, TemplateView,
 };
 
 /// Gap used for template previews, relative to the preview size.
@@ -376,6 +378,10 @@ pub(crate) struct Snapshot {
     place_packs_busy: bool,
     place_packs_notice: String,
     place_packs_can_refresh: bool,
+    /// Empty when there is nothing to update.
+    place_update_all: String,
+    /// The open confirmation: whether it deletes, and what it is about.
+    place_question: Option<(bool, String)>,
     cells: Vec<CellView>,
     dividers: Vec<DividerView>,
     /// Thumbnails of the retained selection in cell order; filled only while the start screen is shown.
@@ -857,6 +863,12 @@ impl Models {
             place_packs_busy: state.place_packs.running.is_some(),
             place_packs_notice: state.place_packs.notice.clone(),
             place_packs_can_refresh: state.place_packs.retry,
+            place_update_all: place_update_all(state),
+            place_question: state
+                .place_packs
+                .question
+                .as_ref()
+                .map(|question| (question.removes, question.text.clone())),
             cells,
             dividers,
             selection,
@@ -1049,7 +1061,14 @@ impl Models {
         backend.set_place_packs_busy(snapshot.place_packs_busy);
         backend.set_place_packs_notice(snapshot.place_packs_notice.into());
         backend.set_place_packs_can_refresh(snapshot.place_packs_can_refresh);
-        sync_in_place(&self.place_rows, snapshot.place_rows);
+        backend.set_place_update_all(snapshot.place_update_all.into());
+        backend.set_place_question_visible(snapshot.place_question.is_some());
+        // The texts stay while the hidden dialog has none.
+        if let Some((removes, text)) = snapshot.place_question {
+            backend.set_place_question_removes(removes);
+            backend.set_place_question(text.into());
+        }
+        sync_by_key(&self.place_rows, snapshot.place_rows);
 
         // Canvas size and rows change in the same apply, so no frame mixes old cells with a new canvas.
         backend.set_canvas_width(snapshot.canvas_width);
@@ -1079,17 +1098,81 @@ fn place_rows(state: &AppState) -> Vec<PlacePackRow> {
     if state.screen != crate::state::Screen::PlacePacks {
         return Vec::new();
     }
-    let online = state.place_packs.online;
-    crate::place_packages::rows(&state.place_packs.inventory)
-        .into_iter()
-        .map(|row| PlacePackRow {
-            key: row.area.key().into(),
-            name: row.name.into(),
-            detail: row.detail.into(),
-            can_load: row.can_load && online,
-            can_remove: row.can_remove,
+    let packs = &state.place_packs;
+    let mut rows = crate::place_packages::rows(&packs.inventory);
+    packs.inventory.unfold(&mut rows, &packs.expanded);
+    rows.into_iter()
+        .map(|row| {
+            let (kind, key) = match &row.area {
+                None => (PlaceRowKind::Header, format!("header:{}", row.name)),
+                Some(area @ Area::Country(_)) => (PlaceRowKind::Country, area.key()),
+                Some(area) => (PlaceRowKind::Area, area.key()),
+            };
+            PlacePackRow {
+                key: key.into(),
+                kind,
+                name: row.name.into(),
+                detail: row.detail.into(),
+                nested: row.nested,
+                expandable: row.expandable,
+                expanded: row.expanded,
+                has_update: row.has_update,
+                can_load: row.can_load && packs.online,
+                can_update: row.can_update && packs.online,
+                can_remove: row.can_remove,
+            }
         })
         .collect()
+}
+
+/// The label of the button that updates everything, empty without anything to update.
+fn place_update_all(state: &AppState) -> String {
+    let packs = &state.place_packs;
+    if state.screen != crate::state::Screen::PlacePacks || !packs.online {
+        return String::new();
+    }
+    let amount = packs
+        .inventory
+        .update_amount(&packs.inventory.codes_in(&Area::World));
+    if amount.countries == 0 {
+        String::new()
+    } else {
+        texts::place_update_all(amount.countries, amount.bytes)
+    }
+}
+
+/// The span that differs between two lists of row identities: the number of equal rows at the
+/// start, then how many rows of `old` give way to how many of `new`.
+fn changed_span<K: PartialEq>(old: &[K], new: &[K]) -> (usize, usize, usize) {
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let old = old.get(start..).unwrap_or_default();
+    let new = new.get(start..).unwrap_or_default();
+    let end = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (start, old.len() - end, new.len() - end)
+}
+
+/// Like [`sync_model`], but rows are inserted and removed where the list changed, so it does not
+/// jump when a continent opens or a country moves to the installed ones.
+fn sync_by_key(model: &VecModel<PlacePackRow>, items: Vec<PlacePackRow>) {
+    let identity = |row: &PlacePackRow| (row.key.clone(), row.nested);
+    let old: Vec<_> = model.iter().map(|row| identity(&row)).collect();
+    let new: Vec<_> = items.iter().map(identity).collect();
+    let (start, removed, inserted) = changed_span(&old, &new);
+    for _ in 0..removed {
+        model.remove(start);
+    }
+    for (row, item) in items.into_iter().enumerate() {
+        if (start..start + inserted).contains(&row) {
+            model.insert(row, item);
+        } else if model.row_data(row).as_ref() != Some(&item) {
+            model.set_row_data(row, item);
+        }
+    }
 }
 
 /// Like [`sync_model`], but a changed row count only appends or removes trailing rows: the
@@ -1132,6 +1215,56 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < EPS
+    }
+
+    #[test]
+    fn place_rows_expand_a_continent_in_place() -> std::io::Result<()> {
+        use crate::place_packages::tests::{Root, pack_line};
+
+        let root = Root::new("expand", &[pack_line("FR", 'a'), pack_line("IT", 'a')])?;
+        let mut state = AppState::new();
+        state.open_settings();
+        state.open_place_packs();
+        state.place_packs.inventory = crate::place_packages::run(
+            &root.0,
+            crate::place_packages::ROOT,
+            &crate::place_packages::Action::Read,
+            None,
+        )
+        .inventory?;
+
+        let model = VecModel::default();
+        sync_by_key(&model, place_rows(&state));
+        let closed: Vec<_> = model.iter().collect();
+        assert_eq!(closed.len(), 3, "heading, world, Europe");
+
+        state.toggle_place_group("continent:EU");
+        let open = place_rows(&state);
+        let keys = |rows: &[PlacePackRow]| -> Vec<_> {
+            rows.iter().map(|row| row.key.to_string()).collect()
+        };
+        assert_eq!(changed_span(&keys(&closed), &keys(&open)), (3, 0, 2));
+        sync_by_key(&model, open.clone());
+        assert_eq!(model.iter().collect::<Vec<_>>(), open);
+        assert_eq!(
+            keys(&open).get(2..),
+            Some(
+                &[
+                    "continent:EU".into(),
+                    "country:FR".into(),
+                    "country:IT".into()
+                ][..]
+            )
+        );
+        assert!(open.iter().skip(3).all(|row| row.nested));
+
+        state.toggle_place_group("continent:EU");
+        sync_by_key(&model, place_rows(&state));
+        assert_eq!(model.iter().collect::<Vec<_>>(), closed);
+        assert_eq!(changed_span(&[1, 2, 3], &[0, 1, 2, 3]), (0, 0, 1));
+        assert_eq!(changed_span(&[1, 2, 3], &[1, 3]), (1, 1, 0));
+        assert_eq!(changed_span::<u8>(&[], &[]), (0, 0, 0));
+        Ok(())
     }
 
     fn store_with(count: usize, preview: (u32, u32)) -> (ImageStore, Vec<ImageMeta>) {

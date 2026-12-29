@@ -9,7 +9,7 @@ die offizielle Play-Console-Hilfe prüfen.
 |---|---|---|
 | `applicationId` | `ch.staeheli.dimuli` | bleibt für immer die Store-Identität |
 | `targetSdk` / `minSdk` | 37 / 33 | Play verlangt seit 31.08.2026 mindestens API 36 → erfüllt |
-| Berechtigungen | Drei Medienberechtigungen auf Wunsch (`READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION`) plus `INTERNET` für optionale Ortsdatenpakete. `check-apk.sh` prüft die genaue Menge. | Erklärung zur Foto-Berechtigung in der Play Console nötig. Angaben zum Paketserver vor Veröffentlichung prüfen (S4). |
+| Berechtigungen | Drei Medienberechtigungen auf Wunsch (`READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION`) plus `INTERNET` für optionale Ortsdatenpakete von GitHub Pages unter `dimuli.dstaeheli.ch`; die Paketliste wird beim Öffnen von „Ortsdaten verwalten“ abgerufen. `check-apk.sh` prüft die genaue Menge. | Erklärung zur Foto-Berechtigung in der Play Console nötig. Angaben zum Paketserver vor Veröffentlichung prüfen (S4). |
 | 16-KB-Seiten | erfüllt (`check-apk.sh`) | Pflicht für native Bibliotheken |
 | Build | Debug-APK sowie signierte Release-APK und AAB mit eigenem Upload-Schlüssel (lokal gebaut am 24.12.2026) | Release-**AAB**, eigener Upload-Schlüssel |
 | Version | `versionCode 9`, `versionName 0.5.0` | jede Store-Version braucht einen höheren `versionCode` |
@@ -101,7 +101,7 @@ die offizielle Play-Console-Hilfe prüfen.
 - Abschließender Gerätetest auf API 33/34/36/37 (Emulator) und auf dem OnePlus; Speicher mit 36 Bildern.
 
 ### S4. Rechtliches und Formulare in der Play Console
-- **Datenschutzerklärung** (öffentliche URL, Pflicht für alle Apps): Bilder und Koordinaten bleiben auf dem Gerät. Bei optionalen Ortsdaten-Downloads erhält der Paketserver die Anfrage für die Paketliste oder die ausgewählten Länderdateien. Betreiber, technische Verbindungsdaten und deren Verarbeitung vor Veröffentlichung dokumentieren. Die Anfragen enthalten die IP-Adresse und den Android-Standard-`User-Agent` (Android-Version, Gerätemodell, Build), sonst keine Angaben zu Fotos oder Orten. Die Datenschutzerklärung muss zum Text der Foto-Erklärung in der App passen: Fotos und Ergebnisse verlassen das Gerät nie, Internet nutzt die App nur beim Laden von Ortsdaten in den Einstellungen.
+- **Datenschutzerklärung** (öffentliche URL, Pflicht für alle Apps): Bilder und Koordinaten bleiben auf dem Gerät. Paketserver ist GitHub Pages unter `dimuli.dstaeheli.ch`. Er erhält die Anfrage für die Paketliste beim Öffnen von „Ortsdaten verwalten“ und die Anfragen für die Länderdateien, die der Nutzer lädt. GitHub speichert die IP-Adresse; die Anfrage zeigt den Android-Standard-`User-Agent` (Android-Version, Gerätemodell, Build) und, welche Länder geladen werden, sonst keine Angaben zu Fotos oder Orten. Die Verarbeitung durch GitHub vor Veröffentlichung in der Datenschutzerklärung dokumentieren. Die Datenschutzerklärung muss zum Text der Foto-Erklärung in der App passen: Fotos und Ergebnisse verlassen das Gerät nie, Internet nutzt die App nur für Ortsdaten: für die Paketliste beim Öffnen von „Ortsdaten verwalten“ und für die Daten, die der Nutzer lädt.
 - **Datensicherheit** (Data safety): Die Angaben anhand der Konfiguration des Paketservers vor Veröffentlichung prüfen.
 - **Fakten zur Auto-Collage** für Datenschutzerklärung und Formular:
   - Vorschläge und Ortsnamensuche werden auf dem Gerät verarbeitet. Die Internetverbindung dient der Paketliste und den vom Nutzer gewählten Ortsdaten-Downloads und Updates.

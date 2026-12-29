@@ -27,7 +27,7 @@ use crate::platform::{BatchKind, Platform, PlatformEvent};
 use crate::settings;
 use crate::state::{
     AfterSave, AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult,
-    Screen, ThumbnailJob, ThumbnailResult,
+    PackRequest, Screen, ThumbnailJob, ThumbnailResult,
 };
 use crate::texts;
 use crate::ui::{AppWindow, Backend, Theme};
@@ -331,10 +331,23 @@ impl Controller {
         on!(on_place_packs_requested, |c| c.open_place_packs());
         on!(on_place_packs_refresh, |c| c
             .start_place_action(PackAction::Refresh));
-        on!(on_place_pack_load, |c, key| c
-            .place_pack_tapped(&key, false));
-        on!(on_place_pack_remove, |c, key| c
-            .place_pack_tapped(&key, true));
+        on!(on_place_pack_load, |c, key| c.place_pack_tapped(
+            |s| s.place_pack_action(&key, PackRequest::Load)
+        ));
+        on!(on_place_pack_update, |c, key| c.place_pack_tapped(
+            |s| s.place_pack_action(&key, PackRequest::Update)
+        ));
+        on!(on_place_pack_remove, |c, key| c.place_pack_tapped(
+            |s| s.place_pack_action(&key, PackRequest::Remove)
+        ));
+        on!(on_place_packs_update_all, |c| c
+            .place_pack_tapped(AppState::place_update_all));
+        on!(on_place_packs_confirmed, |c| c
+            .place_pack_tapped(AppState::confirm_place_question));
+        on!(on_place_packs_cancelled, |c| c
+            .update(AppState::cancel_place_question));
+        on!(on_place_pack_toggled, |c, key| c
+            .update(|s| s.toggle_place_group(&key)));
         on!(on_about_requested, |c| {
             if let Some(window) = c.window.upgrade() {
                 c.models.ensure_licenses(&window);
@@ -1045,11 +1058,13 @@ impl Controller {
         }
     }
 
-    fn place_pack_tapped(&self, key: &str, remove: bool) {
+    /// Starts what the tap leads to; without an action it may have opened a question.
+    fn place_pack_tapped(&self, tap: impl FnOnce(&mut AppState) -> Option<PackAction>) {
         // The borrow ends with this statement; the action borrows again.
-        let action = self.state.borrow().place_pack_action(key, remove);
-        if let Some(action) = action {
-            self.start_place_action(action);
+        let action = tap(&mut self.state.borrow_mut());
+        match action {
+            Some(action) => self.start_place_action(action),
+            None => self.refresh(),
         }
     }
 

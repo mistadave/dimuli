@@ -76,7 +76,8 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
        sind. Sie liegen nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen
        „Vorschläge anzeigen“ aus.“
      - **Was nicht passiert:** „Deine Fotos und die Ergebnisse verlassen das Gerät nie. Internet nutzt
-       dimuli nur, wenn du in den Einstellungen Ortsdaten lädst.“
+       dimuli nur für Ortsdaten: für die Paketliste, wenn du „Ortsdaten verwalten“ öffnest, und für die Daten, die du
+       lädst.“
      - **Hinweis zum nächsten Schritt:** „Android fragt dich gleich nach dem Zugriff auf Fotos. Du kannst auch nur
        ausgewählte Fotos freigeben.“
    - **„Weiter“** öffnet das Systemfenster für `READ_MEDIA_IMAGES` (mit „Alle erlauben“, „Nur ausgewählte Fotos“ ab

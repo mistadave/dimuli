@@ -1,0 +1,139 @@
+import { Theme } from "theme.slint";
+import { Texts } from "texts.slint";
+import { Backend } from "backend.slint";
+import { PlacePackRow, PlaceRowKind } from "types.slint";
+import { AppButton } from "app-button.slint";
+
+// A button of a row; its spoken label names the area.
+component RowButton inherits AppButton {
+    in property <string> label;
+
+    compact: true;
+    horizontal-stretch: 0;
+    enabled: !Backend.place-packs-busy;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: self.enabled;
+}
+
+// A heading, an area or a country of the place data screen. The buttons have their own line, so
+// that they fit side by side on narrow screens.
+export component PlacePackRowView inherits VerticalLayout {
+    in property <PlacePackRow> entry;
+
+    padding-left: Theme.spacing-m + (root.entry.nested ? Theme.spacing-l : 0px);
+    padding-right: Theme.spacing-m;
+    padding-top: Theme.spacing-xs;
+    padding-bottom: Theme.spacing-xs;
+    spacing: Theme.spacing-xs;
+
+    if root.entry.kind == PlaceRowKind.header: Text {
+        text: root.entry.name;
+        wrap: word-wrap;
+        font-size: Theme.font-s;
+        font-weight: 700;
+        color: Theme.primary;
+    }
+
+    // The head of a continent opens and closes it.
+    if root.entry.kind != PlaceRowKind.header: Rectangle {
+        height: max(head.preferred-height, root.entry.expandable ? Theme.touch-target : 0px);
+        head := HorizontalLayout {
+            spacing: Theme.spacing-s;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text {
+                    text: root.entry.name;
+                    wrap: word-wrap;
+                    font-size: Theme.font-m;
+                    color: Theme.on-surface;
+                }
+                Text {
+                    text: root.entry.detail;
+                    wrap: word-wrap;
+                    font-size: Theme.font-s;
+                    color: Theme.on-surface-muted;
+                }
+            }
+            // Mark of a row with an update.
+            if root.entry.has-update: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Theme.spacing-s;
+                    height: Theme.spacing-s;
+                    border-radius: self.width / 2;
+                    background: Theme.swap-source;
+                }
+            }
+            // Drawn chevron, as the system font lacks such glyphs on Android.
+            if root.entry.expandable: VerticalLayout {
+                alignment: center;
+                Path {
+                    width: Theme.chevron-size;
+                    height: Theme.chevron-size;
+                    viewbox-width: 12;
+                    viewbox-height: 12;
+                    commands: root.entry.expanded ? "M 1 8 L 6 3 L 11 8" : "M 1 4 L 6 9 L 11 4";
+                    stroke: Theme.on-surface;
+                    stroke-width: Theme.border-medium;
+                    stroke-line-cap: round;
+                }
+            }
+        }
+
+        if root.entry.expandable: TouchArea {
+            accessible-role: button;
+            accessible-label: root.entry.name + ", " + root.entry.detail;
+            accessible-expandable: true;
+            accessible-expanded: root.entry.expanded;
+            accessible-action-default => {
+                Backend.place-pack-toggled(root.entry.key);
+            }
+            clicked => {
+                Backend.place-pack-toggled(root.entry.key);
+            }
+        }
+    }
+
+    if root.entry.can-load || root.entry.can-update || root.entry.can-remove: HorizontalLayout {
+        alignment: end;
+        spacing: Theme.spacing-s;
+        if root.entry.can-load: RowButton {
+            text: Texts.place-load;
+            label: Texts.place-load-label(root.entry.name);
+            accessible-action-default => {
+                if (self.enabled) {
+                    Backend.place-pack-load(root.entry.key);
+                }
+            }
+            clicked => {
+                Backend.place-pack-load(root.entry.key);
+            }
+        }
+        if root.entry.can-update: RowButton {
+            text: Texts.place-update;
+            label: Texts.place-update-label(root.entry.name);
+            accessible-action-default => {
+                if (self.enabled) {
+                    Backend.place-pack-update(root.entry.key);
+                }
+            }
+            clicked => {
+                Backend.place-pack-update(root.entry.key);
+            }
+        }
+        if root.entry.can-remove: RowButton {
+            text: Texts.place-remove;
+            label: Texts.place-remove-label(root.entry.name);
+            accessible-action-default => {
+                if (self.enabled) {
+                    Backend.place-pack-remove(root.entry.key);
+                }
+            }
+            clicked => {
+                Backend.place-pack-remove(root.entry.key);
+            }
+        }
+    }
+}
