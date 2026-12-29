@@ -5,6 +5,7 @@ import { Texts } from "texts.slint";
 import { Screen } from "types.slint";
 import { StartScreen } from "start-screen.slint";
 import { SettingsScreen } from "settings-screen.slint";
+import { CollageDefaultsScreen } from "collage-defaults-screen.slint";
 import { AboutScreen } from "about-screen.slint";
 import { PlacePacksScreen } from "place-packs-screen.slint";
 import { PermissionExplainer } from "permission-explainer.slint";
@@ -42,6 +43,7 @@ export component AppWindow inherits Window {
         if Backend.screen == Screen.start: StartScreen { }
         if Backend.screen == Screen.editor: EditorScreen { }
         if Backend.screen == Screen.settings: SettingsScreen { }
+        if Backend.screen == Screen.collage-defaults: CollageDefaultsScreen { }
         if Backend.screen == Screen.about: AboutScreen { }
         if Backend.screen == Screen.place-packs: PlacePacksScreen { }
         if Backend.screen == Screen.catalog: CatalogScreen { }

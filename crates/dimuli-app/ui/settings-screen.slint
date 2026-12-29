@@ -1,32 +1,14 @@
-import { ScrollView, Switch } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Texts } from "texts.slint";
 import { Backend } from "backend.slint";
 import { AppButton } from "app-button.slint";
 import { BackBar } from "back-bar.slint";
-import { SliderRow } from "slider-row.slint";
-import { ChoiceRow } from "choice-row.slint";
-import { SwatchRow } from "swatch-row.slint";
-import { Separator } from "separator.slint";
 import { ScanStatus } from "scan-status.slint";
-import { ValueSlider } from "value-slider.slint";
+import { NavigationRow, SettingsGroup, SettingsHint, SwitchRow } from "settings-widgets.slint";
 
-component Heading inherits Text {
-    font-size: Theme.font-l;
-    font-weight: 700;
-    color: Theme.on-surface;
-}
-
-component Label inherits Text {
-    font-size: Theme.font-s;
-    color: Theme.on-surface-muted;
-}
-
-// App defaults: apply to new collages and to every export. Sliders save on release, buttons at once.
+// The settings overview, in groups. The collage and export defaults have their own screen.
 export component SettingsScreen inherits Rectangle {
-    // Presentation-only state: the reset button asks once before it acts.
-    property <bool> confirm-reset: false;
-
     VerticalLayout {
         BackBar {
             title: Texts.settings;
@@ -35,201 +17,34 @@ export component SettingsScreen inherits Rectangle {
         ScrollView {
             VerticalLayout {
                 padding: Theme.spacing-m;
-                spacing: Theme.spacing-s;
+                spacing: Theme.spacing-m;
 
-                Heading {
-                    text: Texts.defaults-heading;
-                }
-                Label {
-                    text: Texts.format;
-                }
-                ChoiceRow {
-                    labels: Texts.aspect-labels;
-                    selected: Backend.default-aspect-index;
-                    choose(index) => {
-                        Backend.default-aspect-selected(index);
-                    }
-                }
-                Separator { }
-                SliderRow {
-                    label: Texts.spacing;
-                    value: Backend.default-spacing;
-                    maximum: Backend.max-spacing;
-                    changed(v) => {
-                        Backend.default-spacing-changed(v);
-                    }
-                    released => {
-                        Backend.settings-committed();
-                    }
-                }
-                SliderRow {
-                    label: Texts.padding;
-                    value: Backend.default-padding;
-                    maximum: Backend.max-padding;
-                    changed(v) => {
-                        Backend.default-padding-changed(v);
-                    }
-                    released => {
-                        Backend.settings-committed();
-                    }
-                }
-                SliderRow {
-                    label: Texts.corner-radius;
-                    value: Backend.default-corner-radius;
-                    maximum: Backend.max-corner-radius;
-                    changed(v) => {
-                        Backend.default-corner-radius-changed(v);
-                    }
-                    released => {
-                        Backend.settings-committed();
-                    }
-                }
-                Separator { }
-                Label {
-                    text: Texts.background;
-                }
-                SwatchRow {
-                    colors: Backend.background-presets;
-                    selected: Backend.default-background-index;
-                    custom-index: Backend.custom-background-index;
-                    current: Backend.default-background-color;
-                    choose(index) => {
-                        Backend.default-background-selected(index);
-                    }
-                    custom-requested => {
-                        Backend.color-picker-requested();
-                    }
-                }
-
-                Separator { }
-                Heading {
-                    text: Texts.export-heading;
-                }
-                Label {
-                    text: Texts.export-size;
-                }
-                ChoiceRow {
-                    labels: Texts.export-size-labels;
-                    selected: Backend.export-size-index;
-                    choose(index) => {
-                        Backend.export-size-selected(index);
-                    }
-                }
-                Separator { }
-                Label {
-                    text: Texts.export-quality;
-                }
-                ChoiceRow {
-                    labels: Texts.export-quality-labels;
-                    columns: 2;
-                    selected: Backend.export-quality-index;
-                    choose(index) => {
-                        // "Eigene" only opens the slider; a preset sets the value.
-                        if (index == Backend.custom-quality-index) {
-                            Backend.export-quality-custom-selected();
-                        } else {
-                            Backend.export-quality-selected(index);
-                        }
-                    }
-                }
-                if Backend.export-quality-index == Backend.custom-quality-index: HorizontalLayout {
-                    spacing: Theme.spacing-s;
-                    AppButton {
-                        max-width: Theme.touch-target;
-                        text: "-";
+                SettingsGroup {
+                    title: Texts.collages-heading;
+                    NavigationRow {
+                        title: Texts.collage-defaults-title;
+                        subtitle: Texts.collage-defaults-hint;
                         clicked => {
-                            Backend.export-quality-stepped(-1);
+                            Backend.collage-defaults-requested();
                         }
-                    }
-                    ValueSlider {
-                        horizontal-stretch: 1;
-                        value: Backend.export-quality - Backend.min-export-quality;
-                        maximum: Backend.max-export-quality - Backend.min-export-quality;
-                        changed(v) => {
-                            Backend.export-quality-changed(v + Backend.min-export-quality);
-                        }
-                        released => {
-                            Backend.settings-committed();
-                        }
-                    }
-                    AppButton {
-                        max-width: Theme.touch-target;
-                        text: "+";
-                        clicked => {
-                            Backend.export-quality-stepped(1);
-                        }
-                    }
-                    Text {
-                        width: Theme.value-label-width;
-                        text: Backend.export-quality;
-                        font-size: Theme.font-m;
-                        color: Theme.on-surface;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
                     }
                 }
 
-                Separator { }
-                Heading {
-                    text: Texts.gallery-settings-heading;
-                }
-                HorizontalLayout {
-                    spacing: Theme.spacing-s;
-                    Text {
-                        text: Texts.suggestions-switch;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                        font-size: Theme.font-m;
-                        color: Theme.on-surface;
-                        vertical-alignment: center;
-                    }
-                    Switch {
-                        min-height: Theme.touch-target;
+                SettingsGroup {
+                    title: Texts.suggestions-heading;
+                    SwitchRow {
+                        title: Texts.suggestions-switch;
                         checked: Backend.suggestions-enabled;
-                        toggled => {
-                            Backend.suggestions-toggled(self.checked);
-                            // One-way data flow: show what Rust decided.
-                            self.checked = Backend.suggestions-enabled;
+                        toggled(on) => {
+                            Backend.suggestions-toggled(on);
                         }
                     }
-                }
-                HorizontalLayout {
-                    spacing: Theme.spacing-s;
-                    Text {
-                        text: Texts.location-switch;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                        font-size: Theme.font-m;
-                        color: Theme.on-surface;
-                        vertical-alignment: center;
+                    SettingsHint {
+                        text: Texts.settings-delete-note;
                     }
-                    Switch {
-                        min-height: Theme.touch-target;
-                        checked: Backend.location-enabled;
-                        toggled => {
-                            Backend.location-toggled(self.checked);
-                            // Switching on only opens the explainer; the switch shows the stored consent.
-                            self.checked = Backend.location-enabled;
-                        }
-                    }
-                }
-                Label {
-                    text: Texts.settings-delete-note;
-                    wrap: word-wrap;
-                }
-                AppButton {
-                    text: Texts.place-packs-manage;
-                    clicked => {
-                        Backend.place-packs-requested();
-                    }
-                }
-                if Backend.place-progress != "": Label {
-                    text: Backend.place-progress;
-                    wrap: word-wrap;
-                }
-                if Backend.reanalyse-visible: VerticalLayout {
-                    spacing: Theme.spacing-xs;
-                    AppButton {
+                    // Each element has its own `if` and sits directly in the card: nested in a conditional
+                    // layout, the height of a wrapping hint does not reach the card.
+                    if Backend.reanalyse-visible: AppButton {
                         text: Texts.reanalyse;
                         enabled: Backend.reanalyse-enabled;
                         accessible-role: button;
@@ -245,70 +60,59 @@ export component SettingsScreen inherits Rectangle {
                             Backend.reanalyse();
                         }
                     }
-                    Label {
+                    if Backend.reanalyse-visible: SettingsHint {
                         text: Texts.reanalyse-hint;
-                        wrap: word-wrap;
                     }
-                    ScanStatus { }
-                }
-                if Backend.storage-declined: VerticalLayout {
-                    spacing: Theme.spacing-s;
-                    Label {
+                    if Backend.reanalyse-visible: ScanStatus { }
+                    if Backend.storage-declined: SettingsHint {
                         text: Texts.explain-storage-hint;
-                        wrap: word-wrap;
                     }
-                    AppButton {
+                    if Backend.storage-declined: AppButton {
                         text: Texts.allow-storage;
                         clicked => {
                             Backend.allow-storage();
                         }
                     }
                 }
-                AppButton {
-                    text: Texts.open-permissions;
-                    clicked => {
-                        Backend.open-permissions();
+
+                SettingsGroup {
+                    title: Texts.location-heading;
+                    // Switching on only opens the explainer; the switch shows the stored consent.
+                    SwitchRow {
+                        title: Texts.location-switch;
+                        checked: Backend.location-enabled;
+                        toggled(on) => {
+                            Backend.location-toggled(on);
+                        }
+                    }
+                    SettingsHint {
+                        text: Texts.settings-delete-note;
+                    }
+                    NavigationRow {
+                        title: Texts.place-packs-manage;
+                        clicked => {
+                            Backend.place-packs-requested();
+                        }
+                    }
+                    if Backend.place-progress != "": SettingsHint {
+                        text: Backend.place-progress;
                     }
                 }
 
-                Separator { }
-                if !root.confirm-reset: AppButton {
-                    text: Texts.reset-defaults;
-                    clicked => {
-                        root.confirm-reset = true;
-                    }
-                }
-                if root.confirm-reset: VerticalLayout {
-                    spacing: Theme.spacing-s;
-                    Label {
-                        text: Texts.reset-question;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout {
-                        spacing: Theme.spacing-s;
-                        AppButton {
-                            compact: true;
-                            text: Texts.back-cancel;
-                            clicked => {
-                                root.confirm-reset = false;
-                            }
-                        }
-                        AppButton {
-                            compact: true;
-                            text: Texts.reset-confirm;
-                            primary: true;
-                            clicked => {
-                                root.confirm-reset = false;
-                                Backend.settings-reset();
-                            }
+                SettingsGroup {
+                    title: Texts.app-heading;
+                    NavigationRow {
+                        title: Texts.open-permissions;
+                        clicked => {
+                            Backend.open-permissions();
                         }
                     }
-                }
-
-                AppButton {
-                    text: Texts.info;
-                    clicked => {
-                        Backend.about-requested();
+                    NavigationRow {
+                        title: Texts.info;
+                        subtitle: Texts.version + " " + Backend.app-version;
+                        clicked => {
+                            Backend.about-requested();
+                        }
                     }
                 }
             }

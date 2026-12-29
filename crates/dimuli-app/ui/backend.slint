@@ -140,6 +140,7 @@ export global Backend {
     callback pick-images();
     callback settings-requested();
     callback about-requested();
+    callback collage-defaults-requested();
     callback back-requested();
     callback new-collage-confirmed();
     callback new-collage-cancelled();
@@ -205,7 +206,7 @@ export global Backend {
     in property <int> min-export-quality: 50;
     in property <int> max-export-quality: 100;
 
-    // App defaults (Part B adds the settings screen).
+    // App defaults (collage defaults screen).
     callback default-aspect-selected(int);
     callback default-spacing-changed(float);
     callback default-padding-changed(float);

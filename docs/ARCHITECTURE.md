@@ -315,15 +315,23 @@ bewusst hingenommen, D-07): dort funktionieren Pinch-Zoom und das Ablegen beim T
    - **Einstellungen:** „Vorschläge anzeigen“, „Ortsdaten nutzen“, „App-Berechtigungen öffnen“ und, nach abgelehnter Speicherung,
      „Speicherung erlauben“. Die Einwilligungen stehen in `settings.txt` (siehe „Einstellungen“); „Zurücksetzen“ behält sie.
    - **Zurück** (Geste und Knopf, `AppState::request_back`): zuerst offene Dialoge (während Export und Speichern wirkungslos),
-     dann große Vorschau → Herkunft (Start oder Kriterien-Raster), Info → Einstellungen → Start, Erklärbildschirm = „Nicht jetzt“,
+     dann große Vorschau → Herkunft (Start oder Kriterien-Raster), Standard für Collagen, Info und Ortsdaten verwalten → Einstellungen → Start, Erklärbildschirm = „Nicht jetzt“,
      Raster → Katalog → Start, Editor → große Vorschau (falls von dort geöffnet) bzw. Start.
 1. **Start:** Button „Bilder wählen“ und oben rechts ein Zahnrad (aus Formen gezeichnet, `gear-button.slint`; 48 px Touch-Ziel). Bei erhaltener Auswahl zeigt der Start stattdessen die Übersicht (`selection-grid.slint`, D-11): Vorschaubilder mit Entfernen-Knopf (48 px), „Bilder hinzufügen“ (Picker für die freien Plätze, danach Editor), „Collage bearbeiten“ und „Neue Collage“ (Rückfrage, verwirft alles). Die Rückfrage-Dialoge stapeln sich ohne Bindungsschleife; Zurück schließt zuerst den obersten.
-2. **Einstellungen (`Screen::Settings`):** feste Leiste (`back-bar.slint`: „‹ Zurück“, Titel), darunter eine `ScrollView`:
-   „Standard für neue Collagen“ (Format, Abstand/Rand/Ecken, Hintergrund), „Export“ (Größe, Qualität), Zurücksetzen
-   (einmalige Rückfrage, reiner UI-Zustand) und „Info“. Geteilte Komponenten mit dem Editor-Panel: `SliderRow`,
-   `ChoiceRow`, `SwatchRow`. Buttons speichern sofort; Schieberegler melden `settings-committed` erst beim Loslassen
-   (`ValueSlider.released`), der Controller (`edit_settings`/`commit_settings`) speichert dann einmal. Ausstehende Änderungen (`AppState.settings_unsaved`) werden auch beim Verlassen des Einstellungsbildschirms gespeichert (`refresh`), falls ein Loslassen nie ankam.
+2. **Einstellungen (`Screen::Settings`):** feste Leiste (`back-bar.slint`: „‹ Zurück“, Titel), darunter eine `ScrollView`
+   mit vier Gruppen aus Überschrift und Karte (`settings-widgets.slint`: `SettingsGroup`, `NavigationRow`, `SwitchRow`,
+   `SettingsHint`): „Collagen“ (Zeile „Standard für Collagen“ → Unterseite), „Vorschläge“ (Schalter, Löschhinweis, „Fotos neu
+   analysieren“ mit Scan-Status, „Speicherung erlauben“), „Ortsdaten“ (Schalter, Löschhinweis, „Ortsdaten verwalten“, Fortschritt
+   des Downloads) und „App“ („App-Berechtigungen öffnen“, „Info“ mit der App-Version als Unterzeile).
    Erreichbar nur vom Start ohne laufende Arbeit (`AppState::open_settings`); Zurück → Start (`Handled`).
+   - **Standard für Collagen (`Screen::CollageDefaults`, `collage-defaults-screen.slint`):** Karten „Neue Collagen“ (Format,
+     Abstand/Rand/Ecken, Hintergrund) und „Export“ (Größe, Qualität), darunter „Zurücksetzen“ (einmalige Rückfrage, reiner
+     UI-Zustand; betrifft nur diese Werte, die Galerie-Einwilligungen und -Schalter bleiben). Geteilte Komponenten mit dem
+     Editor-Panel: `SliderRow`, `ChoiceRow`, `SwatchRow`. Buttons speichern sofort; Schieberegler melden
+     `settings-committed` erst beim Loslassen (`ValueSlider.released`), der Controller (`edit_settings`/`commit_settings`)
+     speichert dann einmal. Ausstehende Änderungen (`AppState.settings_unsaved`) werden auch beim Verlassen der Unterseite
+     gespeichert (`refresh`), falls ein Loslassen nie ankam.
+     Erreichbar nur von den Einstellungen ohne laufende Arbeit (`AppState::open_collage_defaults`); Zurück → Einstellungen.
 3. **Info (`Screen::About`):** Zurück-Leiste, App-Name und Version, Kurzbeschreibung, das `AboutSlint`-Widget
    (Pflicht der Slint-Lizenz: erreichbar über Start → Zahnrad → Einstellungen → Info), Überschrift „Open-Source-Lizenzen“ und die
    Lizenzkarten; alles unter der festen Zurück-Leiste scrollt als eine `ScrollView` (Tippen klappt den vollen Text auf; welcher Eintrag offen ist, ist reiner UI-Zustand in
@@ -495,14 +503,14 @@ Sind nach einer manuellen Regleränderung alle Regler wieder neutral, gilt „Or
 
 - **Doppeltipp auf einen Regler** (setzt ihn auf neutral): `ValueSlider` erkennt ihn selbst, weil `TouchArea.double-clicked` bei Touch auf Android nie auslöst (jedes Antippen endet mit einem Pointer-Exit, der den Klickzähler zurücksetzt). Im `pointer-event` zählen zwei
   Linksdrücke innerhalb von `Theme.double-tap-time` (500 ms, gemessen mit `animation-tick()`) und `Theme.double-tap-slop` (10 px) als Doppeltipp; der zweite löst `reset` statt eines Werts aus, `gesture-reset` unterdrückt den Rest der Geste (`moved`).
-  Nur Regler mit `reset-on-double-tap: true` (die 9 Filterregler) tun das, die Regler im Stil-Panel und in den Einstellungen bleiben unverändert und melden bei jedem Drücken einen Wert. Der Reset setzt die Wahl nur dann auf „Benutzerdefiniert“, wenn sich ein Wert wirklich ändert.
+  Nur Regler mit `reset-on-double-tap: true` (die 9 Filterregler) tun das, die Regler im Stil-Panel und auf „Standard für Collagen“ bleiben unverändert und melden bei jedem Drücken einen Wert. Der Reset setzt die Wahl nur dann auf „Benutzerdefiniert“, wenn sich ein Wert wirklich ändert.
 - **Touch-Muster 36/48:** Kompakte Knöpfe („Stil | Filter“ über `ChoiceRow.button-height`, „Vorher“ als `CompareButton`) sind nur `Theme.compact-button-height` = 36 px hoch gezeichnet, ihre Zelle und `TouchArea` aber `Theme.touch-target` = 48 px hoch; der gezeichnete Knopf sitzt mittig darin (Layout je Reihe 12 px höher).
   So bleibt die Richtlinie (Touch-Ziele ≥ 48 px) eingehalten.
 
 ### Formate
 
-`AspectRatio::ALL` (Anzeigereihenfolge, in Zeilen zu je vier Buttons über `ChoiceRow`, im Editor-Panel und in den
-Einstellungen): 1:1, 4:5, 3:4, 2:3 | 9:16, 4:3, 3:2, 16:9. Hochformate von quadratnah bis hoch, dann Querformate von
+`AspectRatio::ALL` (Anzeigereihenfolge, in Zeilen zu je vier Buttons über `ChoiceRow`, im Editor-Panel und auf
+„Standard für Collagen“): 1:1, 4:5, 3:4, 2:3 | 9:16, 4:3, 3:2, 16:9. Hochformate von quadratnah bis hoch, dann Querformate von
 quadratnah bis breit; die zweite Zeile beginnt mit dem höchsten Format. Bei 3:2 und 16:9 mit maximalem Stil und
 36 Bildern können Felder knapp unter `MIN_CELL_SIZE` starten (3:2: 0,049).
 
@@ -510,11 +518,11 @@ quadratnah bis breit; die zweite Zeile beginnt mit dem höchsten Format. Bei 3:2
 
 Nach den 6 Presets zeigt `SwatchRow` eine siebte Fläche (Farbkreis; mit aktiver eigener Farbe diese Farbe mit Ring,
 `selected == colors.length`). Tippen → `Backend.color-picker-requested` → `AppState::open_color_picker` (nur Editor
-mit Collage oder Einstellungen, nicht `busy`, nicht bei offener Rückfrage) setzt `color_picker: Option<ColorTarget>`
+mit Collage oder „Standard für Collagen“, nicht `busy`, nicht bei offener Rückfrage) setzt `color_picker: Option<ColorTarget>`
 (`Collage` = geöffnete Collage, `Default` = Standardfarbe). `ColorPickerDialog` (`color-picker-dialog.slint`, nur
 instanziiert, solange `color-picker-visible`) hält Farbton/Sättigung/Wert als reinen UI-Zustand (Slint
 `Colors.hsv` / `to-hsv()`, keine HSV-Rust-Logik); „Übernehmen“ → `apply_picker_color(r, g, b)` (Editor: `update_style`,
-Einstellungen: `set_background_color` + Speichern), „Abbrechen“ → `close_color_picker`. `request_back` schließt den
+Standard für Collagen: `set_background_color` + Speichern), „Abbrechen“ → `close_color_picker`. `request_back` schließt den
 Dialog zuerst (`Handled`), ohne den Bildschirm zu verlassen. Im Settings-File steht eine Preset-Farbe immer als Index,
 jede andere als `#RRGGBB`.
 
@@ -550,7 +558,7 @@ nie durch geänderte Einstellungen; Änderungen sind während `busy` gesperrt.
 
   Unbekannte Schlüssel werden ignoriert; ungültige oder außerhalb des Bereichs liegende Werte fallen je Schlüssel
   auf die Werkseinstellung zurück (kein Klemmen).
-- **Schnittstelle für die Einstellungsseite:** `AppState::set_default_aspect/_spacing/_padding/_corner_radius/
+- **Schnittstelle für die Seite „Standard für Collagen“:** `AppState::set_default_aspect/_spacing/_padding/_corner_radius/
   _background`, `set_export_size`, `set_export_quality` (Index in den Presets) und für „Eigene“ Qualität
   `select_custom_quality` (Modus `custom_quality_mode`, ohne Wertänderung; ein Preset und der Reset beenden ihn),
   `set_export_quality_value` (Schieberegler, speichert beim Loslassen) und `step_export_quality` (−/+, speichert

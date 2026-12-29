@@ -853,6 +853,7 @@ impl Models {
                 crate::state::Screen::Editor => Screen::Editor,
                 crate::state::Screen::Settings => Screen::Settings,
                 crate::state::Screen::About => Screen::About,
+                crate::state::Screen::CollageDefaults => Screen::CollageDefaults,
                 crate::state::Screen::PlacePacks => Screen::PlacePacks,
                 crate::state::Screen::Catalog => Screen::Catalog,
                 crate::state::Screen::CatalogCriterion(_) => Screen::Criterion,

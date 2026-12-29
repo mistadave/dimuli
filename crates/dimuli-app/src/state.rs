@@ -50,8 +50,10 @@ const CANVAS_RESET_TOLERANCE: f32 = 1.0;
 pub(crate) enum Screen {
     Start,
     Editor,
-    /// App defaults; reached from the start screen (gear icon).
+    /// Settings overview; reached from the start screen (gear icon).
     Settings,
+    /// Collage and export defaults; reached from the settings screen.
+    CollageDefaults,
     /// Info screen with version and open-source licenses; reached from the settings screen.
     About,
     /// Loading and deleting place data; reached from the settings screen.
@@ -2148,8 +2150,18 @@ impl AppState {
         true
     }
 
-    /// The back button or system back gesture: closes the open dialog, returns from the info screen to the
-    /// settings and from there to the start screen. In the editor it returns to the start screen and keeps
+    /// Opens the collage and export defaults. Only from the settings screen while nothing is busy; `false`
+    /// (nothing changed) otherwise.
+    pub(crate) fn open_collage_defaults(&mut self) -> bool {
+        if self.busy.is_some() || self.screen != Screen::Settings {
+            return false;
+        }
+        self.screen = Screen::CollageDefaults;
+        true
+    }
+
+    /// The back button or system back gesture: closes the open dialog, returns from a sub screen of the
+    /// settings to the settings and from there to the start screen. In the editor it returns to the start screen and keeps
     /// everything (collage, images, filter, cache copies); nothing is discarded and no dialog opens.
     /// On the start screen (also while loading) there is nothing to go back to.
     /// While exporting, back is swallowed: neither the app closes nor the editor is left mid-render.
@@ -2174,7 +2186,10 @@ impl AppState {
         } else if self.screen == Screen::PlacePacks && self.place_packs.question.is_some() {
             self.cancel_place_question();
             BackOutcome::Handled
-        } else if matches!(self.screen, Screen::About | Screen::PlacePacks) {
+        } else if matches!(
+            self.screen,
+            Screen::About | Screen::PlacePacks | Screen::CollageDefaults
+        ) {
             // A running place data action goes on.
             self.screen = Screen::Settings;
             BackOutcome::Handled
@@ -2882,10 +2897,10 @@ impl AppState {
         std::mem::take(&mut self.settings_unsaved)
     }
 
-    /// Whether the settings need saving because the user left the settings screen (a slider may not have
-    /// reported its release).
+    /// Whether the settings need saving because the user left the screen with the default sliders (a slider
+    /// may not have reported its release).
     pub(crate) fn unsaved_settings_after_leaving(&self) -> bool {
-        self.settings_unsaved && self.screen != Screen::Settings
+        self.settings_unsaved && self.screen != Screen::CollageDefaults
     }
 
     /// Default format by index into [`AspectRatio::ALL`].
@@ -2961,14 +2976,14 @@ impl AppState {
     // --- colour picker ---
 
     /// Opens the colour picker for the screen in front: the collage background in the editor, the default
-    /// background in the settings. `false` (nothing changed) elsewhere or while busy.
+    /// background on the collage defaults screen. `false` (nothing changed) elsewhere or while busy.
     pub(crate) fn open_color_picker(&mut self) -> bool {
         if self.busy.is_some() || self.confirm_new_collage || self.confirm_share {
             return false;
         }
         self.color_picker = match self.screen {
             Screen::Editor if self.collage.is_some() => Some(ColorTarget::Collage),
-            Screen::Settings => Some(ColorTarget::Default),
+            Screen::CollageDefaults => Some(ColorTarget::Default),
             _ => return false,
         };
         true
@@ -6312,6 +6327,32 @@ mod tests {
     }
 
     #[test]
+    fn collage_defaults_are_reached_through_settings_and_back_returns_step_by_step() {
+        let mut state = AppState::new();
+        assert!(!state.open_collage_defaults());
+        assert!(state.open_settings());
+        assert!(state.open_collage_defaults());
+        assert_eq!(state.screen, Screen::CollageDefaults);
+        // Its siblings are opened from the overview only.
+        assert!(!state.open_about());
+        assert!(!state.open_place_packs());
+        assert!(!state.open_collage_defaults());
+        assert_eq!(state.request_back(), BackOutcome::Handled);
+        assert_eq!(state.screen, Screen::Settings);
+        assert_eq!(state.request_back(), BackOutcome::Handled);
+        assert_eq!(state.screen, Screen::Start);
+    }
+
+    #[test]
+    fn collage_defaults_cannot_be_opened_while_busy() {
+        let mut state = AppState::new();
+        assert!(state.open_settings());
+        state.busy = Some(Busy::Picking);
+        assert!(!state.open_collage_defaults());
+        assert_eq!(state.screen, Screen::Settings);
+    }
+
+    #[test]
     fn settings_and_about_cannot_be_opened_while_busy_or_from_the_editor() {
         let mut state = AppState::new();
         assert!(state.begin_picking());
@@ -6330,6 +6371,9 @@ mod tests {
         assert!(state.open_settings());
         assert!(!state.begin_picking());
         assert!(state.open_about());
+        assert!(!state.begin_picking());
+        state.request_back();
+        assert!(state.open_collage_defaults());
         assert!(!state.begin_picking());
         assert!(state.busy.is_none());
     }
@@ -7280,15 +7324,16 @@ mod tests {
     }
 
     #[test]
-    fn leaving_the_settings_screen_with_pending_edits_needs_a_save() {
+    fn leaving_the_collage_defaults_with_pending_edits_needs_a_save() {
         let mut state = AppState::new();
         assert!(state.open_settings());
+        assert!(state.open_collage_defaults());
         assert!(state.set_default_padding(0.05));
+        // Still dragging: nothing to save yet.
         assert!(!state.unsaved_settings_after_leaving());
-        assert!(state.open_about());
-        assert!(state.unsaved_settings_after_leaving());
         state.request_back();
-        assert!(!state.unsaved_settings_after_leaving());
+        assert_eq!(state.screen, Screen::Settings);
+        assert!(state.unsaved_settings_after_leaving());
         state.request_back();
         assert!(state.unsaved_settings_after_leaving());
         assert!(state.take_unsaved_settings());
@@ -7363,14 +7408,17 @@ mod tests {
     }
 
     #[test]
-    fn color_picker_opens_in_editor_and_settings_only_and_not_while_busy() {
+    fn color_picker_opens_in_editor_and_collage_defaults_only_and_not_while_busy() {
         let mut state = AppState::new();
         assert!(!state.open_color_picker());
         assert!(state.open_settings());
+        assert!(!state.open_color_picker());
+        assert!(state.open_collage_defaults());
         assert!(state.open_color_picker());
         assert_eq!(state.color_picker, Some(ColorTarget::Default));
         assert_eq!(state.color_picker_color(), Some(Rgba::WHITE));
         state.close_color_picker();
+        state.request_back();
         assert!(state.open_about());
         assert!(!state.open_color_picker());
 
@@ -7405,9 +7453,10 @@ mod tests {
     }
 
     #[test]
-    fn applying_in_the_settings_changes_the_default_and_needs_a_save() {
+    fn applying_on_the_collage_defaults_changes_the_default_and_needs_a_save() {
         let mut state = AppState::new();
         assert!(state.open_settings());
+        assert!(state.open_collage_defaults());
         assert!(state.open_color_picker());
         assert!(state.apply_picker_color(1, 2, 3));
         assert_eq!(state.settings.background_color(), Rgba::new(1, 2, 3, 255));
@@ -7416,6 +7465,7 @@ mod tests {
         assert!(!state.apply_picker_color(9, 9, 9));
         assert_eq!(state.settings.background_color(), Rgba::new(1, 2, 3, 255));
         // New collages start with the custom colour.
+        state.request_back();
         state.request_back();
         let request = begin(&mut state);
         state.finish_loading(request, vec![Ok(loaded(40, 30))], 0);
@@ -7426,11 +7476,14 @@ mod tests {
     fn back_cancels_the_picker_first_without_changes_or_leaving_the_screen() {
         let mut state = AppState::new();
         assert!(state.open_settings());
+        assert!(state.open_collage_defaults());
         assert!(state.open_color_picker());
         assert_eq!(state.request_back(), BackOutcome::Handled);
         assert!(state.color_picker.is_none());
-        assert_eq!(state.screen, Screen::Settings);
+        assert_eq!(state.screen, Screen::CollageDefaults);
         assert_eq!(state.settings, AppSettings::default());
+        assert_eq!(state.request_back(), BackOutcome::Handled);
+        assert_eq!(state.screen, Screen::Settings);
         assert_eq!(state.request_back(), BackOutcome::Handled);
         assert_eq!(state.screen, Screen::Start);
 
