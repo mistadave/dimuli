@@ -1,0 +1,142 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Texts } from "texts.slint";
+import { Backend } from "backend.slint";
+import { AppButton } from "app-button.slint";
+import { ConfirmDialog } from "confirm-dialog.slint";
+import { PlacePackRowView } from "place-pack-row.slint";
+import { BackBar } from "back-bar.slint";
+
+component Hint inherits Text {
+    font-size: Theme.font-s;
+    color: Theme.on-surface-muted;
+    wrap: word-wrap;
+}
+
+// Loading, updating and deleting place data, by country, continent or all at once.
+export component PlacePacksScreen inherits Rectangle {
+    VerticalLayout {
+        BackBar {
+            title: Texts.place-packs-manage;
+        }
+
+        VerticalLayout {
+            vertical-stretch: 0;
+            padding: Theme.spacing-m;
+            spacing: Theme.spacing-s;
+            Hint {
+                text: Texts.place-packs-swiss;
+            }
+            if Backend.place-packs-notice != "": Hint {
+                text: Backend.place-packs-notice;
+            }
+            if Backend.place-packs-can-refresh: AppButton {
+                text: Texts.place-list-retry;
+                wrap: true;
+                accessible-role: button;
+                accessible-label: self.text;
+                accessible-enabled: self.enabled;
+                accessible-action-default => {
+                    Backend.place-packs-refresh();
+                }
+                clicked => {
+                    Backend.place-packs-refresh();
+                }
+            }
+            if Backend.place-progress != "": VerticalLayout {
+                spacing: Theme.spacing-s;
+                Text {
+                    text: Backend.place-progress;
+                    wrap: word-wrap;
+                    font-size: Theme.font-s;
+                    color: Theme.on-surface;
+                }
+                Rectangle {
+                    height: Theme.scan-bar-height;
+                    background: Theme.surface-raised;
+                    border-radius: self.height / 2;
+
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(Backend.place-progress-fraction, 0, 1);
+                        height: parent.height;
+                        background: Theme.primary;
+                        border-radius: self.height / 2;
+                    }
+                }
+                AppButton {
+                    text: Backend.place-cancelling ? Texts.place-cancelling : Texts.place-cancel;
+                    enabled: !Backend.place-cancelling;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-enabled: self.enabled;
+                    accessible-action-default => {
+                        if (self.enabled) {
+                            Backend.place-packs-cancel();
+                        }
+                    }
+                    clicked => {
+                        Backend.place-packs-cancel();
+                    }
+                }
+            }
+            if Backend.place-report != "": Hint {
+                text: Backend.place-report;
+            }
+            if Backend.place-can-retry: AppButton {
+                text: Texts.place-retry;
+                accessible-role: button;
+                accessible-label: self.text;
+                accessible-enabled: self.enabled;
+                accessible-action-default => {
+                    Backend.place-packs-retry();
+                }
+                clicked => {
+                    Backend.place-packs-retry();
+                }
+            }
+            if Backend.place-update-all != "": AppButton {
+                text: Backend.place-update-all;
+                wrap: true;
+                primary: true;
+                enabled: !Backend.place-packs-busy;
+                accessible-role: button;
+                accessible-label: self.text;
+                accessible-enabled: self.enabled;
+                accessible-action-default => {
+                    if (self.enabled) {
+                        Backend.place-packs-update-all();
+                    }
+                }
+                clicked => {
+                    Backend.place-packs-update-all();
+                }
+            }
+        }
+
+        ListView {
+            vertical-stretch: 1;
+            for row in Backend.place-rows: PlacePackRowView {
+                entry: row;
+            }
+        }
+    }
+
+    // Tapping outside the dialog cancels.
+    ConfirmDialog {
+        shown: Backend.place-question-visible;
+        title: Backend.place-question-removes ? Texts.place-remove-question : Texts.place-load-question;
+        question: Backend.place-question;
+        cancel-text: Texts.back-cancel;
+        confirm-text: Backend.place-question-removes ? Texts.place-remove : Texts.place-load;
+        cancelled => {
+            Backend.place-packs-cancelled();
+        }
+        confirmed => {
+            Backend.place-packs-confirmed();
+        }
+        dismissed => {
+            Backend.place-packs-cancelled();
+        }
+    }
+}

@@ -1,5 +1,5 @@
 // Data types shared between Rust and the UI. Lengths are in logical pixels.
-export enum Screen { start, editor, settings, about, catalog, criterion, explain, preview }
+export enum Screen { start, editor, settings, about, catalog, criterion, explain, preview, place-packs }
 
 // Look of the message banner.
 export enum MessageStyle { notice, error, success }
@@ -79,4 +79,24 @@ export struct CriterionView {
     enabled: bool,
     symbol: image,
     has-symbol: bool,
+}
+
+export enum PlaceRowKind { header, area, country }
+
+// One row of the place data screen: a heading, an area or a country; `key` names it for Rust.
+export struct PlacePackRow {
+    key: string,
+    kind: PlaceRowKind,
+    name: string,
+    // State and size.
+    detail: string,
+    // A country below its continent.
+    nested: bool,
+    // A continent, which opens to its countries.
+    expandable: bool,
+    expanded: bool,
+    has-update: bool,
+    can-load: bool,
+    can-update: bool,
+    can-remove: bool,
 }

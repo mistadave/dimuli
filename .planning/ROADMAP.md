@@ -177,7 +177,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 10.2. On-Device Image Recognition | 16/16 | Complete | 2026-12-22 |
 | 10.3. Trip and Scene Suggestions | 7/7 | Complete | 2026-12-24 |
 | 10.4. Place Names from OpenStreetMap | 4/4 | Complete | 2026-12-29 |
-| 10.5. Place Pack Downloads in the App | 0/0 | Not started | - |
+| 10.5. Place Pack Downloads in the App | 0/5 | Planned | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -453,15 +453,24 @@ Plans:
 ### Phase 10.5: Place Pack Downloads in the App (INSERTED)
 
 **Goal:** In the shipped app the settings menu offers further OpenStreetMap place data (countries, continents, world) for download, and the user sees what is installed. Owner request of 2026-12-29 for version 0.5.1. Corresponds to milestone 18 in `docs/PLAN.md`.
-**Scope:** Choose a host with the owner (first step, still open: own webspace, GitHub Pages or Cloudflare R2), publish the 216 packs and the catalogue after explicit approval, and set `DIMULI_PLACE_PACK_URL` in local, CI and release builds. Mark installed countries and show the update size separately from missing countries. Ask before large downloads and group deletions, show progress, allow cancelling, and no longer preselect the whole world. Test a wrong checksum and the overall download timeout. Update the privacy information for the host. Prove download, update and delete on the owner's phone.
+**Scope:** Publish the 216 packs and the catalogue on GitHub Pages under `dimuli.dstaeheli.ch` after explicit approval (host settled by the owner on 2026-12-29), and make that address the default in local, CI and release builds. Mark installed countries and show the update size separately from missing countries. Ask before large downloads and group deletions, show progress, allow cancelling, and no longer preselect the whole world. Test a wrong checksum and the overall download timeout. Update the privacy information for the host. Prove download, update and delete on the owner's phone.
 **Out of scope:** Search in the country list, unless planning shows that it is needed.
 **Research:** Cost and limits of the hosts are in `.planning/phases/10.4-place-names-from-openstreetmap/10.4-MEASUREMENTS.md`; open findings in `10.4-REVIEW.md` (WR-06, IN-01, IN-02, IN-04) and `10.4-SECURITY.md` (N-02 to N-05).
 **Requirements**: PLACE-05, PLACE-06, PLACE-07
 **Depends on:** Phase 10.4
-**Plans:** 0 plans
+**Plans:** 5 plans
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 10.5 to break down)
+**Wave 1**
+- [ ] 10.5-01-PLAN.md — Screen "Ortsdaten verwalten", from the settings to an installed country
+- [ ] 10.5-02-PLAN.md — Pack data in the repository, publishing workflow and checks
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 10.5-03-PLAN.md — Areas, separate sizes, row actions, questions and privacy text
+- [ ] 10.5-04-PLAN.md — Transfer with failure causes, cancelling and time limit
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 10.5-05-PLAN.md — Progress and report, bundled checks, publishing and phone test
 
 ### Phase 11: Owner Upload Key
 

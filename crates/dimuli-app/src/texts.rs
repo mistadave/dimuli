@@ -1,6 +1,7 @@
 //! User-visible texts produced by Rust code (German). Texts of the `.slint` files live in `ui/texts.slint`.
 //! Messages say what happened and what the user can do, without technical details.
 
+use crate::place_packages::{Report, Stop};
 use collage_core::suggest::{Criterion, Date, Holiday, Season, SuggestionTitle, days_in_month};
 
 pub(crate) const LOADING: &str = "Bilder werden geladen …";
@@ -28,8 +29,19 @@ pub(crate) const STORE_DELETE_FAILED: &str = "Die gespeicherten Daten konnten ni
      dimuli versucht es beim nächsten Start erneut.";
 pub(crate) const SAVED: &str = "Collage als Bild in der Galerie gespeichert.";
 
-// Place packs in the settings.
+// Place data screen.
+pub(crate) const PLACES_INSTALLED_HEADING: &str = "Installierte Länder";
+pub(crate) const PLACES_ALL_AREAS: &str = "Alle Gebiete";
 pub(crate) const PLACES_WORLD: &str = "Ganze Welt";
+pub(crate) const PLACES_ALL_UPDATES: &str = "Alle Updates";
+pub(crate) const PLACES_UPDATES: &str = "Updates";
+const PLACES_CANCELLED: &str = "Der Download wurde abgebrochen.";
+const PLACES_CONNECTION_LOST: &str = "Die Verbindung wurde unterbrochen.";
+const PLACES_RATE_LIMITED: &str = "Zu viele Anfragen. Versuche es später noch einmal.";
+const PLACES_NO_SPACE: &str =
+    "Die Daten konnten nicht gespeichert werden. Prüfe den freien Speicherplatz.";
+/// From this many failed countries on, only the first ones are named.
+const PLACES_SHORTENED_FROM: usize = 4;
 pub(crate) const PLACES_AFRICA: &str = "Afrika";
 pub(crate) const PLACES_ASIA: &str = "Asien";
 pub(crate) const PLACES_EUROPE: &str = "Europa";
@@ -37,16 +49,147 @@ pub(crate) const PLACES_NORTH_AMERICA: &str = "Nordamerika";
 pub(crate) const PLACES_OCEANIA: &str = "Ozeanien";
 pub(crate) const PLACES_SOUTH_AMERICA: &str = "Südamerika";
 pub(crate) const PLACES_NO_STORAGE: &str = "Kein App-Speicher für Ortsdaten verfügbar.";
+pub(crate) const PLACES_OFFLINE: &str = "Ortsdaten können hier nicht geladen werden.";
 pub(crate) const PLACES_BUSY: &str = "Ortsdaten werden bearbeitet …";
 pub(crate) const PLACES_NOT_OPENED: &str = "Ortsdaten konnten nicht geöffnet werden.";
 pub(crate) const PLACES_FAILED: &str =
     "Vorgang fehlgeschlagen. Bereits installierte Ortsdaten bleiben verfügbar.";
-pub(crate) const PLACES_NO_CATALOG: &str = "Download-Katalog in diesem Build nicht verfügbar.";
-pub(crate) const PLACES_UP_TO_DATE: &str = "Paketliste ist aktuell.";
+pub(crate) const PLACES_REFRESH_FAILED: &str =
+    "Paketliste konnte nicht aktualisiert werden. Es gilt die zuletzt geladene Liste.";
+pub(crate) const PLACES_LIST_FAILED: &str = "Paketliste konnte nicht geladen werden.";
+pub(crate) const PLACES_NONE_AVAILABLE: &str = "Zurzeit sind keine Ortsdaten verfügbar.";
+pub(crate) const PLACES_INSTALLED: &str = "Installiert";
+pub(crate) const PLACES_NOT_LOADED: &str = "Nicht geladen";
+pub(crate) const PLACES_UPDATE: &str = "Update verfügbar";
+pub(crate) const PLACES_BROKEN: &str = "Beschädigt";
 
-/// The size line of the selected area.
-pub(crate) fn place_pack_size(download_kb: usize, installed_kb: usize, updates: usize) -> String {
-    format!("Download {download_kb} KB · installiert {installed_kb} KB · Updates {updates}")
+/// The second line of a country row: its state and, if known, its size.
+pub(crate) fn place_detail(state: &str, bytes: Option<usize>) -> String {
+    match bytes {
+        Some(bytes) => format!("{state} · {}", place_size(bytes)),
+        None => state.to_owned(),
+    }
+}
+
+fn countries(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "Land" } else { "Länder" })
+}
+
+/// The second line of a continent or the world. Sizes without any country are left out.
+pub(crate) fn place_area_detail(
+    installed: usize,
+    total: usize,
+    missing: Option<usize>,
+    updates: Option<usize>,
+) -> String {
+    let of = if total == 1 { "Land" } else { "Ländern" };
+    let mut detail = format!("{installed} von {total} {of}");
+    for (label, bytes) in [("fehlend", missing), ("Updates", updates)] {
+        if let Some(bytes) = bytes {
+            detail = format!("{detail} · {label} {}", place_size(bytes));
+        }
+    }
+    detail
+}
+
+/// The running download: its area, then countries and megabytes so far. Amounts are rounded
+/// down so that they never run ahead.
+pub(crate) fn place_progress(
+    label: &str,
+    loaded: usize,
+    total: usize,
+    loaded_bytes: usize,
+    total_bytes: usize,
+) -> String {
+    let of = if total == 1 { "Land" } else { "Ländern" };
+    let size = place_size(total_bytes);
+    // Too small to count up.
+    let amount = if total_bytes < 100_000 {
+        size
+    } else {
+        let number = size.trim_end_matches(" MB");
+        let done = if loaded_bytes >= total_bytes {
+            number.to_owned()
+        } else {
+            // The same precision as the total.
+            let tenths = loaded_bytes / 100_000;
+            if number.contains(',') && !tenths.is_multiple_of(10) {
+                format!("{},{}", tenths / 10, tenths % 10)
+            } else {
+                (tenths / 10).to_string()
+            }
+        };
+        format!("{done} von {size}")
+    };
+    format!("{label}: {loaded} von {total} {of}, {amount}")
+}
+
+/// What a finished download did.
+pub(crate) fn place_report(report: &Report) -> String {
+    let mut text = format!("{} von {} geladen", report.loaded, report.requested);
+    let names: Vec<&str> = report.failed.iter().map(|f| f.name.as_str()).collect();
+    if !names.is_empty() {
+        let shown = if names.len() < PLACES_SHORTENED_FROM {
+            names.len().saturating_sub(1)
+        } else {
+            PLACES_SHORTENED_FROM - 1
+        };
+        let (first, rest) = names.split_at_checked(shown).unwrap_or((&names, &[]));
+        let last = match rest {
+            [only] if names.len() < PLACES_SHORTENED_FROM => (*only).to_owned(),
+            [_] => "1 weiteres".to_owned(),
+            _ => format!("{} weitere", rest.len()),
+        };
+        let listed = if first.is_empty() {
+            last
+        } else {
+            format!("{} und {last}", first.join(", "))
+        };
+        text = format!("{text}, {listed} fehlgeschlagen");
+    }
+    text.push('.');
+    if let Some(stop) = report.stop {
+        text.push(' ');
+        text.push_str(match stop {
+            Stop::Cancelled => PLACES_CANCELLED,
+            Stop::ConnectionLost => PLACES_CONNECTION_LOST,
+            Stop::RateLimited => PLACES_RATE_LIMITED,
+            Stop::Storage => PLACES_NO_SPACE,
+        });
+    }
+    text
+}
+
+/// The button that updates every outdated country.
+pub(crate) fn place_update_all(count: usize, bytes: usize) -> String {
+    format!(
+        "Alle aktualisieren ({}, {})",
+        countries(count),
+        place_size(bytes)
+    )
+}
+
+/// What a confirmation is about. Deleting only damaged data has no known size.
+pub(crate) fn place_question(area: &str, count: usize, bytes: usize) -> String {
+    let question = format!("{area}: {}", countries(count));
+    if bytes == 0 {
+        question
+    } else {
+        format!("{question}, {}", place_size(bytes))
+    }
+}
+
+/// Megabytes of 1 000 000 bytes, with one decimal below 10 MB.
+pub(crate) fn place_size(bytes: usize) -> String {
+    if bytes < 100_000 {
+        return "unter 0,1 MB".to_owned();
+    }
+    let tenths = bytes.saturating_add(50_000) / 100_000;
+    match (tenths / 10, tenths % 10) {
+        (whole, 0) if whole < 10 => format!("{whole} MB"),
+        (whole, tenth) if whole < 10 => format!("{whole},{tenth} MB"),
+        _ => format!("{} MB", bytes.saturating_add(500_000) / 1_000_000),
+    }
 }
 
 // Reasons why a criterion of the catalogue has no suggestions (used by the catalogue screen).
@@ -426,7 +569,100 @@ pub(crate) fn export_error(error: &collage_core::CoreError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::place_packages::Failed;
     use collage_core::{CoreError, ImageId};
+
+    #[test]
+    fn place_size_text_uses_megabytes() {
+        for (bytes, text) in [
+            (0, "unter 0,1 MB"),
+            (99_999, "unter 0,1 MB"),
+            (100_000, "0,1 MB"),
+            (3_100_000, "3,1 MB"),
+            (4_000_000, "4 MB"),
+            (9_949_999, "9,9 MB"),
+            (9_950_000, "10 MB"),
+            (24_000_000, "24 MB"),
+            (68_400_000, "68 MB"),
+        ] {
+            assert_eq!(place_size(bytes), text, "{bytes}");
+        }
+        assert!(place_size(usize::MAX).ends_with(" MB"));
+        assert_eq!(
+            place_update_all(1, 4_000_000),
+            "Alle aktualisieren (1 Land, 4 MB)"
+        );
+        assert_eq!(
+            place_update_all(3, 4_000_000),
+            "Alle aktualisieren (3 Länder, 4 MB)"
+        );
+    }
+
+    #[test]
+    fn place_report_names_failed_countries() {
+        let report = |loaded, names: &[&str], stop| {
+            let failed: Vec<_> = names
+                .iter()
+                .map(|name| Failed {
+                    code: String::new(),
+                    name: (*name).to_owned(),
+                })
+                .collect();
+            place_report(&Report {
+                requested: 48,
+                loaded,
+                failed,
+                stop,
+            })
+        };
+        assert_eq!(report(48, &[], None), "48 von 48 geladen.");
+        assert_eq!(
+            report(47, &["Italien"], None),
+            "47 von 48 geladen, Italien fehlgeschlagen."
+        );
+        assert_eq!(
+            report(45, &["Italien", "Malta", "Polen"], None),
+            "45 von 48 geladen, Italien, Malta und Polen fehlgeschlagen."
+        );
+        assert_eq!(
+            report(44, &["A", "B", "C", "D"], None),
+            "44 von 48 geladen, A, B, C und 1 weiteres fehlgeschlagen."
+        );
+        assert_eq!(
+            report(40, &["A", "B", "C", "D", "E", "F", "G", "H"], None),
+            "40 von 48 geladen, A, B, C und 5 weitere fehlgeschlagen."
+        );
+        assert_eq!(
+            report(12, &[], Some(Stop::Cancelled)),
+            "12 von 48 geladen. Der Download wurde abgebrochen."
+        );
+        for (stop, sentence) in [
+            (Stop::ConnectionLost, PLACES_CONNECTION_LOST),
+            (Stop::RateLimited, PLACES_RATE_LIMITED),
+            (Stop::Storage, PLACES_NO_SPACE),
+        ] {
+            assert_eq!(
+                report(1, &["Malta"], Some(stop)),
+                format!("1 von 48 geladen, Malta fehlgeschlagen. {sentence}")
+            );
+        }
+    }
+
+    #[test]
+    fn place_progress_amounts_keep_the_precision_of_the_total() {
+        for (loaded, total, amount) in [
+            (0, 8, "unter 0,1 MB"),
+            (99_999, 300_000, "0 von 0,3 MB"),
+            (8_990_000, 24_000_000, "8 von 24 MB"),
+            (3_090_000, 3_100_000, "3 von 3,1 MB"),
+            (24_600_000, 24_600_000, "25 von 25 MB"),
+        ] {
+            assert_eq!(
+                place_progress("X", 0, 2, loaded, total),
+                format!("X: 0 von 2 Ländern, {amount}")
+            );
+        }
+    }
 
     #[test]
     fn unreadable_sources_get_a_specific_export_message() {

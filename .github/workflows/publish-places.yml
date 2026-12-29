@@ -1,0 +1,49 @@
+name: Publish place packs
+
+# Pushing a tag maps-YYYY-MM-DD publishes data/places of that tag on GitHub Pages
+# (see tools/place-data/README.md). A deployment replaces the whole site, so this workflow must
+# always deliver everything the site serves. Catalogue and packages go online together.
+# The environment github-pages must allow tags maps-* to deploy.
+on:
+  push:
+    tags:
+      - 'maps-*'
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test the publication tools
+        run: python3 -B tools/place-data/test_publishing.py
+      # The tag name is free text: it reaches the shell only as an environment variable.
+      - name: Check the tag and the files and build the site
+        run: python3 -B tools/place-data/build_site.py --tag "$GITHUB_REF_NAME" data/places site/places
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

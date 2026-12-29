@@ -6,6 +6,7 @@ import { Screen } from "types.slint";
 import { StartScreen } from "start-screen.slint";
 import { SettingsScreen } from "settings-screen.slint";
 import { AboutScreen } from "about-screen.slint";
+import { PlacePacksScreen } from "place-packs-screen.slint";
 import { PermissionExplainer } from "permission-explainer.slint";
 import { CatalogScreen } from "catalog-screen.slint";
 import { CriterionScreen } from "criterion-screen.slint";
@@ -42,6 +43,7 @@ export component AppWindow inherits Window {
         if Backend.screen == Screen.editor: EditorScreen { }
         if Backend.screen == Screen.settings: SettingsScreen { }
         if Backend.screen == Screen.about: AboutScreen { }
+        if Backend.screen == Screen.place-packs: PlacePacksScreen { }
         if Backend.screen == Screen.catalog: CatalogScreen { }
         if Backend.screen == Screen.criterion: CriterionScreen { }
         if Backend.screen == Screen.explain: PermissionExplainer { }

@@ -32,8 +32,10 @@ use crate::settings::{
 use crate::texts;
 use crate::view::{self, BACKGROUND_PRESETS, SwapHighlight};
 
+mod place_packs;
 mod preview;
 
+pub(crate) use place_packs::{PackRequest, PlacePacks};
 pub(crate) use preview::Viewer;
 #[cfg(test)]
 pub(crate) use preview::{PreviewItem, PreviewOrigin};
@@ -52,6 +54,8 @@ pub(crate) enum Screen {
     Settings,
     /// Info screen with version and open-source licenses; reached from the settings screen.
     About,
+    /// Loading and deleting place data; reached from the settings screen.
+    PlacePacks,
     /// Catalogue of gallery suggestions.
     Catalog,
     /// Gallery suggestions belonging to one criterion.
@@ -305,6 +309,7 @@ fn base_title(title: &SuggestionTitle) -> &SuggestionTitle {
 pub(crate) struct AppState {
     pub(crate) screen: Screen,
     pub(crate) gallery: GalleryState,
+    pub(crate) place_packs: PlacePacks,
     explain_return: Screen,
     /// Meaningful only while an explainer is open.
     pub(crate) explain_purpose: ExplainPurpose,
@@ -388,6 +393,7 @@ impl AppState {
         Self {
             screen: Screen::Start,
             gallery: GalleryState::default(),
+            place_packs: PlacePacks::default(),
             explain_return: Screen::Start,
             explain_purpose: ExplainPurpose::Request,
             collage: None,
@@ -2166,7 +2172,11 @@ impl AppState {
                 self.close_viewer();
             }
             BackOutcome::Handled
-        } else if self.screen == Screen::About {
+        } else if self.screen == Screen::PlacePacks && self.place_packs.question.is_some() {
+            self.cancel_place_question();
+            BackOutcome::Handled
+        } else if matches!(self.screen, Screen::About | Screen::PlacePacks) {
+            // A running place data action goes on.
             self.screen = Screen::Settings;
             BackOutcome::Handled
         } else if self.screen == Screen::Settings {
@@ -8753,7 +8763,7 @@ mod tests {
             "Aufnahmedatum, Bildgröße, Favoriten-Markierung, Album, Kameraangabe und kleine Vorschaubilder für Farben, Motive und Gesichter (nur Anzahl und Größe, keine Personenerkennung).",
             "Was gespeichert wird",
             "Die Ergebnisse dieser Analyse, damit Vorschläge beim nächsten Start schneller da sind. Sie liegen nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen \u{201e}Vorschläge anzeigen\u{201c} aus.",
-            "Deine Fotos und die Ergebnisse verlassen das Gerät nie. Internet nutzt dimuli nur, wenn du in den Einstellungen Ortsdaten lädst.",
+            "Deine Fotos und die Ergebnisse verlassen das Gerät nie. Internet nutzt dimuli nur für Ortsdaten: für die Paketliste, wenn du \u{201e}Ortsdaten verwalten\u{201c} öffnest, und für die Daten, die du lädst.",
             "Die Aufnahmeorte deiner Fotos, nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen \u{201e}Ortsdaten nutzen\u{201c} aus.",
             "Foto-Koordinaten bleiben auf diesem Gerät. dimuli sucht Ortsnamen lokal.",
             "Ausschalten löscht die gespeicherten Daten sofort. Deine Fotos bleiben erhalten.",

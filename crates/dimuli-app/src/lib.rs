@@ -41,6 +41,9 @@ use slint::ComponentHandle;
 /// Creates the window, wires it to the controller and runs the event loop until the window is closed.
 pub fn run(platform: Rc<dyn Platform>) -> Result<(), slint::PlatformError> {
     let window = ui::AppWindow::new()?;
-    let _controller = controller::Controller::install(&window, platform);
-    window.run()
+    let controller = controller::Controller::install(&window, platform);
+    let result = window.run();
+    // A download of this window would keep the next one waiting for the writer lock.
+    controller.cancel_place_packs();
+    result
 }

@@ -36,6 +36,9 @@ class MainActivity : NativeActivity() {
     /** MediaStore URI of the last collage saved by [saveToGallery]; null after a failed save or if none. */
     @Volatile private var lastSavedUri: Uri? = null
 
+    /** The connection of the running place download, so that [cancelPlacePack] can end a blocked read. */
+    @Volatile private var placeConnection: javax.net.ssl.HttpsURLConnection? = null
+
     /** Single worker for file copies; never block the UI thread with I/O. */
     private val io = Executors.newSingleThreadExecutor()
 
@@ -148,6 +151,7 @@ class MainActivity : NativeActivity() {
     override fun onDestroy() {
         backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         backCallback = null
+        cancelPlacePack()
         if (scannerHolder.isInitialized()) scanner.shutdown()
         if (largeHolder.isInitialized()) largeHolder.value.shutdown()
         io.shutdown()
@@ -406,46 +410,91 @@ class MainActivity : NativeActivity() {
     }
 
     /**
-     * Rust: `readPlacePack(address: String, limit: Int, expectedHash: String) -> byte[]` (`place_pack_fetch` in
-     * platform/android.rs), JNI signature `(Ljava/lang/String;ILjava/lang/String;)[B`. Downloads one public place
-     * file over HTTPS and blocks until done, so only the Rust package worker calls it. An empty hash skips the
-     * check (catalogue). Returns null for any failure.
+     * Rust: `readPlacePack(address: String, limit: Int) -> byte[]` (`place_pack_fetch` in platform/android.rs),
+     * JNI signature `(Ljava/lang/String;I)[B`. Downloads one public place file over HTTPS and blocks until done,
+     * so only the Rust package worker calls it. Always returns a frame: one status byte (`PLACE_*`), 32 bytes
+     * SHA-256 of the data, then the data. Rust compares the checksum; a failure has no data.
      */
-    fun readPlacePack(address: String, limit: Int, expectedHash: String): ByteArray? {
-        if (limit !in 1..12 * 1024 * 1024) return null
+    fun readPlacePack(address: String, limit: Int): ByteArray {
+        if (limit !in 1..12 * 1024 * 1024) return placeFailure(PLACE_REJECTED)
         return try {
             val connection = java.net.URI(address).toURL().openConnection() as? javax.net.ssl.HttpsURLConnection
-                ?: return null
+                ?: return placeFailure(PLACE_REJECTED)
+            placeConnection = connection
             try {
-                connection.instanceFollowRedirects = false
-                connection.connectTimeout = 15_000
-                connection.readTimeout = 20_000
-                if (connection.responseCode != 200 || connection.contentLengthLong > limit) return null
-                val data = connection.inputStream.use { stream ->
-                    val output = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val size = stream.read(buffer)
-                        if (size < 0) break
-                        if (size > limit - output.size()) return null
-                        output.write(buffer, 0, size)
-                    }
-                    output.toByteArray()
-                }
-                if (expectedHash.isNotEmpty()) {
-                    val actual = java.security.MessageDigest.getInstance("SHA-256").digest(data)
-                        .joinToString("") { byte -> "%02x".format(java.util.Locale.ROOT, byte) }
-                    if (actual != expectedHash) return null
-                }
-                data
+                // A cancel before the assignment above found no connection to cut.
+                if (!placeProgress(0)) return placeFailure(PLACE_CANCELLED)
+                readPlaceResponse(connection, limit)
             } finally {
+                placeConnection = null
                 connection.disconnect()
             }
         } catch (e: Exception) {
+            // Cutting the connection on purpose is no error. False also means out of time, which Rust tells
+            // apart by itself and reports.
+            if (!placeProgress(0)) return placeFailure(PLACE_CANCELLED)
             Log.e(TAG, "cannot download place pack: ${e.javaClass.simpleName}")
-            null
+            placeFailure(if (e is IOException) PLACE_TRANSPORT else PLACE_REJECTED)
         }
     }
+
+    /**
+     * Rust: `cancelPlacePack() -> void`, JNI signature `()V`. Cuts the running download so that a blocked read
+     * ends. On its own thread: closing a TLS connection may write to the network, which the UI thread must not.
+     */
+    fun cancelPlacePack() {
+        val connection = placeConnection ?: return
+        Thread({
+            try {
+                connection.disconnect()
+            } catch (e: Exception) {
+                Log.w(TAG, "cannot cancel place download: ${e.javaClass.simpleName}")
+            }
+        }, "place-cancel").start()
+    }
+
+    /** The response as a frame, see [readPlacePack]. */
+    private fun readPlaceResponse(connection: javax.net.ssl.HttpsURLConnection, limit: Int): ByteArray {
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 20_000
+        val code = connection.responseCode
+        if (!placeProgress(0)) return placeFailure(PLACE_CANCELLED)
+        when {
+            code == 429 -> return placeFailure(PLACE_RATE_LIMITED)
+            code in 500..599 -> return placeFailure(PLACE_TRANSPORT)
+            code != 200 || connection.contentLengthLong > limit -> return placeFailure(PLACE_REJECTED)
+        }
+        val output = java.io.ByteArrayOutputStream()
+        output.write(ByteArray(PLACE_HEADER)) // status and checksum, filled in at the end
+        connection.inputStream.use { stream ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val size = stream.read(buffer)
+                if (size < 0) break
+                if (size > limit - (output.size() - PLACE_HEADER)) return placeFailure(PLACE_REJECTED)
+                output.write(buffer, 0, size)
+                if (!placeProgress(output.size() - PLACE_HEADER)) return placeFailure(PLACE_CANCELLED)
+            }
+        }
+        val frame = output.toByteArray()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(frame, PLACE_HEADER, frame.size - PLACE_HEADER)
+        digest.digest().copyInto(frame, 1)
+        frame[0] = PLACE_OK
+        return frame
+    }
+
+    private fun placeFailure(status: Byte): ByteArray = ByteArray(PLACE_HEADER).also { it[0] = status }
+
+    /** [nativePlaceProgress] with the same guard as [native]; false ends the download. */
+    private fun placeProgress(received: Int): Boolean =
+        try {
+            nativePlaceProgress(received.toLong())
+        } catch (e: UnsatisfiedLinkError) {
+            Log.w(TAG, "native side not ready", e)
+            false
+        }
 
     /** Rust: `openAppSettings() -> void`, JNI signature `()V`. Opens this app's system settings page. */
     fun openAppSettings() = runOnUiThread {
@@ -605,6 +654,12 @@ class MainActivity : NativeActivity() {
 
     /** Rust: `native_large_runs`, JNI signature `()J`. Calls of the large scene model so far. */
     private external fun nativeLargeRuns(): Long
+
+    /**
+     * Rust: `native_place_progress`, JNI signature `(J)Z`. Runs synchronously on the package worker inside
+     * [readPlacePack]; false means stop: cancelled, out of time or failed.
+     */
+    private external fun nativePlaceProgress(received: Long): Boolean
 
     /**
      * Runs [task] on [io]. After [onDestroy] the executor rejects work; [onRejected] then reports the
@@ -819,5 +874,13 @@ class MainActivity : NativeActivity() {
         const val MAX_EDGE = 16_384
         const val JPEG_QUALITY = 95
         const val MAX_DECODE_RETRIES = 3
+        /** Status byte of a [readPlacePack] frame; mirrors parse_frame in place_packages/transfer.rs. */
+        const val PLACE_OK: Byte = 0
+        const val PLACE_CANCELLED: Byte = 1
+        const val PLACE_REJECTED: Byte = 2
+        const val PLACE_TRANSPORT: Byte = 3
+        const val PLACE_RATE_LIMITED: Byte = 4
+        /** Status byte and SHA-256 in front of the data. */
+        const val PLACE_HEADER = 33
     }
 }

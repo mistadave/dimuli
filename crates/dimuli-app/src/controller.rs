@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use collage_core::suggest::{Criterion, SuggestParams, place_diagnostics};
@@ -22,12 +23,12 @@ use crate::gallery::{
     analysis_window, run_analyze, run_preview, run_suggest, today_from,
 };
 use crate::images;
-use crate::place_packages::{self, Action as PackAction, Inventory, Outcome};
+use crate::place_packages::{self, Action as PackAction, Control, Outcome, Report};
 use crate::platform::{BatchKind, Platform, PlatformEvent};
 use crate::settings;
 use crate::state::{
     AfterSave, AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult,
-    Screen, ThumbnailJob, ThumbnailResult,
+    PackRequest, Screen, ThumbnailJob, ThumbnailResult,
 };
 use crate::texts;
 use crate::ui::{AppWindow, Backend, Theme};
@@ -53,6 +54,9 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const BACKGROUND_SAVE_INTERVAL: Duration = Duration::from_secs(30);
 /// How often the suggestions take in the results of the background analysis.
 const BACKLOG_PUBLISH_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How often the display follows a running place data download.
+const PLACE_PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Stored results are read once, before the first gallery scan of the process.
 #[derive(Debug, Default)]
@@ -193,6 +197,8 @@ pub(crate) struct Controller {
     save_timer: slint::Timer,
     /// Recomputes the suggestions once per [`BACKLOG_PUBLISH_INTERVAL`] of the background analysis.
     publish_timer: slint::Timer,
+    /// Runs while place data is downloaded.
+    place_timer: slint::Timer,
     /// Photos and locations in the files written last, for the log.
     saved_counts: Cell<(usize, usize)>,
     state: RefCell<AppState>,
@@ -208,8 +214,6 @@ pub(crate) struct Controller {
     first_suggestions_started: Cell<Option<Instant>>,
     first_preview_started: Cell<Option<Instant>>,
     suggest_timer: slint::Timer,
-    place_inventory: RefCell<Inventory>,
-    place_packs_busy: Cell<bool>,
 }
 
 impl Controller {
@@ -224,6 +228,7 @@ impl Controller {
             load: RefCell::default(),
             save_timer: slint::Timer::default(),
             publish_timer: slint::Timer::default(),
+            place_timer: slint::Timer::default(),
             saved_counts: Cell::new((0, 0)),
             state: RefCell::new(AppState::new()),
             models: Models::new(),
@@ -235,8 +240,6 @@ impl Controller {
             first_suggestions_started: Cell::new(None),
             first_preview_started: Cell::new(None),
             suggest_timer: slint::Timer::default(),
-            place_inventory: RefCell::default(),
-            place_packs_busy: Cell::default(),
         });
         CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(&controller));
         // One source for the touch-target size: the theme. Rust needs it for divider hit-testing.
@@ -329,19 +332,35 @@ impl Controller {
             .update_gallery(AppState::reanalyse_photos));
         on!(on_open_permissions, |c| c
             .update_gallery(AppState::open_permission_settings));
-        on!(on_settings_requested, |c| {
-            c.update(|s| {
-                s.open_settings();
-            });
-            c.manage_place_packs(PackAction::Read);
+        on!(on_settings_requested, |c| c.update(|s| {
+            s.open_settings();
+        }));
+        on!(on_place_packs_requested, |c| c.open_place_packs());
+        on!(on_place_packs_refresh, |c| c
+            .start_place_action(PackAction::Refresh));
+        on!(on_place_pack_load, |c, key| c.place_pack_tapped(
+            |s| s.place_pack_action(&key, PackRequest::Load)
+        ));
+        on!(on_place_pack_update, |c, key| c.place_pack_tapped(
+            |s| s.place_pack_action(&key, PackRequest::Update)
+        ));
+        on!(on_place_pack_remove, |c, key| c.place_pack_tapped(
+            |s| s.place_pack_action(&key, PackRequest::Remove)
+        ));
+        on!(on_place_packs_update_all, |c| c
+            .place_pack_tapped(AppState::place_update_all));
+        on!(on_place_packs_confirmed, |c| c
+            .place_pack_tapped(AppState::confirm_place_question));
+        on!(on_place_packs_retry, |c| c
+            .place_pack_tapped(AppState::place_retry));
+        on!(on_place_packs_cancel, |c| {
+            c.cancel_place_packs();
+            c.refresh();
         });
-        on!(on_place_pack_refresh, |c| c
-            .manage_place_packs(PackAction::Refresh));
-        on!(on_place_pack_selected, |c| c.sync_place_pack_selection());
-        on!(on_place_pack_install, |c| c
-            .manage_place_packs(PackAction::Install));
-        on!(on_place_pack_remove, |c| c
-            .manage_place_packs(PackAction::Remove));
+        on!(on_place_packs_cancelled, |c| c
+            .update(AppState::cancel_place_question));
+        on!(on_place_pack_toggled, |c, key| c
+            .update(|s| s.toggle_place_group(&key)));
         on!(on_about_requested, |c| {
             if let Some(window) = c.window.upgrade() {
                 c.models.ensure_licenses(&window);
@@ -1043,133 +1062,115 @@ impl Controller {
         }
     }
 
-    fn manage_place_packs(&self, action: PackAction) {
-        if self.place_packs_busy.get() {
+    fn open_place_packs(&self) {
+        let opened = self.state.borrow_mut().open_place_packs();
+        if opened {
+            self.refresh();
+            // The stored list first; the refresh follows it.
+            self.start_place_action(PackAction::Read);
+        }
+    }
+
+    /// Starts what the tap leads to; without an action it may have opened a question.
+    fn place_pack_tapped(&self, tap: impl FnOnce(&mut AppState) -> Option<PackAction>) {
+        // The borrow ends with this statement; the action borrows again.
+        let action = tap(&mut self.state.borrow_mut());
+        match action {
+            Some(action) => self.start_place_action(action),
+            None => self.refresh(),
+        }
+    }
+
+    /// Runs one action on the place packs in a worker thread, unless another one is running.
+    fn start_place_action(&self, action: PackAction) {
+        // The borrow ends with this statement; the platform calls below run without it.
+        let control = self.state.borrow_mut().begin_place_action(action.clone());
+        let Some(control) = control else { return };
+        // Only downloads need the platform's reader.
+        let downloads = matches!(action, PackAction::Refresh | PackAction::Install(_));
+        let fetch = downloads
+            .then(|| self.platform.place_pack_fetch())
+            .flatten();
+        let Some(root) = place_packages::storage(self.platform.data_dir()) else {
+            self.state
+                .borrow_mut()
+                .place_packs_unavailable(texts::PLACES_NO_STORAGE);
+            self.refresh();
+            return;
+        };
+        if downloads && fetch.is_none() {
+            self.state
+                .borrow_mut()
+                .place_packs_unavailable(texts::PLACES_OFFLINE);
+            self.refresh();
             return;
         }
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        let backend = window.global::<Backend>();
-        let fetch = self.platform.place_pack_fetch();
-        let online = fetch.is_some() && place_packages::ROOT.is_some();
-        backend.set_place_pack_online(online);
-        let Some(root) = place_packages::storage(self.platform.data_dir()) else {
-            backend.set_place_pack_status(texts::PLACES_NO_STORAGE.into());
-            return;
-        };
-        let scope = usize::try_from(backend.get_place_pack_index())
-            .ok()
-            .and_then(|index| {
-                self.place_inventory
-                    .borrow()
-                    .scopes()
-                    .into_iter()
-                    .nth(index)
-            });
-        let fetch = fetch.unwrap_or_else(|| {
-            Box::new(|_, _, _| Err(std::io::Error::from(std::io::ErrorKind::Unsupported)))
-        });
-        self.place_packs_busy.set(true);
-        backend.set_place_pack_busy(true);
-        backend.set_place_pack_status(match action {
-            PackAction::Read => "".into(),
-            _ => texts::PLACES_BUSY.into(),
-        });
         let spawned = std::thread::Builder::new()
             .name("place-packs".into())
             .spawn(move || {
-                let outcome = place_packages::run(
+                let (outcome, report) = place_packages::run_controlled(
                     &root,
                     place_packages::ROOT,
-                    action,
-                    scope.as_ref(),
-                    &fetch,
+                    &action,
+                    fetch.as_ref(),
+                    &control,
                 );
-                post(move |controller| controller.place_packs_finished(action, outcome, online));
+                post(move |controller| {
+                    controller.place_packs_finished(&control, outcome, report);
+                });
             });
         if let Err(error) = spawned {
-            self.place_packs_busy.set(false);
-            backend.set_place_pack_busy(false);
-            backend.set_place_pack_status(texts::PLACES_NOT_OPENED.into());
             log::error!("cannot start place pack worker: {error}");
+            self.state.borrow_mut().place_action_not_started();
         }
+        if self.state.borrow().place_packs.job.is_some() {
+            self.watch_place_job();
+        }
+        self.refresh();
     }
 
-    fn place_packs_finished(&self, action: PackAction, outcome: Outcome, online: bool) {
-        self.place_packs_busy.set(false);
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        let backend = window.global::<Backend>();
-        backend.set_place_pack_busy(false);
-        let Outcome {
-            result,
-            inventory,
-            changed,
-        } = outcome;
-        let problem = result.err().or_else(|| {
-            inventory
-                .as_ref()
-                .err()
-                .map(|e| std::io::Error::from(e.kind()))
-        });
-        if let Ok(inventory) = inventory {
-            let previous = self.place_inventory.borrow().scopes();
-            let areas = inventory.scopes();
-            let selected =
-                place_packages::reselect(&previous, backend.get_place_pack_index(), &areas);
-            *self.place_inventory.borrow_mut() = inventory;
-            backend.set_place_pack_regions(slint::ModelRc::new(slint::VecModel::from(
-                areas
-                    .iter()
-                    .map(|scope| slint::SharedString::from(scope.name.as_str()))
-                    .collect::<Vec<_>>(),
-            )));
-            backend.set_place_pack_index(i32::try_from(selected).unwrap_or(0));
+    fn watch_place_job(&self) {
+        self.place_timer
+            .start(slint::TimerMode::Repeated, PLACE_PROGRESS_INTERVAL, || {
+                // The closure holds no `Rc`: it finds the controller through `CURRENT` (UI thread).
+                if let Some(controller) = CURRENT.with(|current| current.borrow().upgrade()) {
+                    let changed = controller.state.borrow_mut().update_place_progress();
+                    if changed {
+                        controller.refresh();
+                    }
+                }
+            });
+    }
+
+    /// Stops the running place data action: the cancel button, and the end of the app, where
+    /// the next start must not wait for the rest of an old download.
+    pub(crate) fn cancel_place_packs(&self) {
+        self.state.borrow_mut().cancel_place_action();
+        self.platform.cancel_place_pack();
+    }
+
+    fn place_packs_finished(
+        &self,
+        control: &Arc<Control>,
+        outcome: Outcome,
+        report: Option<Report>,
+    ) {
+        let changed = outcome.changed;
+        let next = self
+            .state
+            .borrow_mut()
+            .finish_place_action(control, outcome, report);
+        // A result of an earlier window leaves the job of this one running.
+        if self.state.borrow().place_packs.job.is_none() {
+            self.place_timer.stop();
         }
-        self.sync_place_pack_selection();
-        let status = if let Some(error) = problem {
-            log::error!("cannot manage place packs: {error}");
-            texts::PLACES_FAILED
-        } else if !online {
-            texts::PLACES_NO_CATALOG
-        } else if matches!(action, PackAction::Refresh) {
-            texts::PLACES_UP_TO_DATE
-        } else {
-            ""
-        };
-        backend.set_place_pack_status(status.into());
+        self.refresh();
         if changed {
-            self.state.borrow_mut().place_packs_changed();
-            self.refresh();
             self.schedule_suggest();
         }
-    }
-
-    fn sync_place_pack_selection(&self) {
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        let backend = window.global::<Backend>();
-        let inventory = self.place_inventory.borrow();
-        let area = usize::try_from(backend.get_place_pack_index())
-            .ok()
-            .and_then(|index| inventory.scopes().into_iter().nth(index));
-        let (remaining, installed, updates) = area
-            .as_ref()
-            .map_or((0, 0, 0), |area| inventory.sizes(area));
-        backend.set_place_pack_installable(remaining > 0 && backend.get_place_pack_online());
-        backend
-            .set_place_pack_removable(area.as_ref().is_some_and(|area| inventory.removable(area)));
-        backend.set_place_pack_size(
-            texts::place_pack_size(
-                remaining.div_ceil(1_000),
-                installed.div_ceil(1_000),
-                updates,
-            )
-            .into(),
-        );
+        if let Some(next) = next {
+            self.start_place_action(next);
+        }
     }
 
     /// Starts the colour analysis of the next thumbnails: one short-lived thread, one job at a time.
