@@ -4,11 +4,11 @@ current_phase: "10.5"
 current_phase_name: Place Pack Downloads in the App
 current_plan: Not started
 status: planning
-stopped_at: Phase 10.4 complete, ready to plan Phase 10.5
-last_updated: "2026-12-29T14:05:40.067Z"
+stopped_at: Phase 10.5 context gathered
+last_updated: "2026-12-29T14:23:31.480Z"
 last_activity: 2026-12-29
 last_activity_desc: Phase 10.4 complete, transitioned to Phase 10.5
-state_head: 743104ab275af86d3d6a9b4bc0abd38d6af08101
+state_head: 91ae9d6873ca74c656da9cf748e72d9e183ed2fb
 progress:
   total_phases: 17
   completed_phases: 15
@@ -121,7 +121,7 @@ Recent decisions affecting current work:
 - [Phase 10.2]: Owner asked for version 0.3.0 (versionCode 4) before acceptance, to verify the app update on the phone.
 - [Phase 10.3]: Owner accepted all eight motifs by visual inspection, with a 0.80 threshold for food and animals and 0.90 for the other six motifs.
 - [Phase 10.3]: Owner accepted the longer first scan and the one-off 462 MB peak. Verification with the Play upload key is in Phase 11.
-- [Phase 10.4]: Owner accepted on 2026-12-29 after checking on the OnePlus 9 Pro; version 0.5.0. Marking installed countries, large-download confirmation, progress and cancel moved to Phase 10.5. The data source or host is not chosen yet.
+- [Phase 10.4]: Owner accepted on 2026-12-29 after checking on the OnePlus 9 Pro; version 0.5.0. Marking installed countries, large-download confirmation, progress and cancel moved to Phase 10.5. The host was chosen in the Phase 10.5 discussion (GitHub Pages, see 10.5-CONTEXT.md).
 
 ### Pending Todos
 
@@ -148,7 +148,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T11:13:58.472Z
-Stopped at: Phase 10.4 complete, ready to plan Phase 10.5
-Next action: Discuss Phase 10.5 (version 0.5.1), starting with where the app loads the place data from.
-Resume file: None
+Last session: 2026-12-29T14:23:31.061Z
+Stopped at: Phase 10.5 context gathered
+Next action: Plan Phase 10.5 (version 0.5.1) with `/gsd-plan-phase 10.5`.
+Resume file: .planning/phases/10.5-place-pack-downloads-in-the-app/10.5-CONTEXT.md
