@@ -223,6 +223,10 @@ export component SettingsScreen inherits Rectangle {
                         Backend.place-packs-requested();
                     }
                 }
+                if Backend.place-progress != "": Label {
+                    text: Backend.place-progress;
+                    wrap: word-wrap;
+                }
                 if Backend.reanalyse-visible: VerticalLayout {
                     spacing: Theme.spacing-xs;
                     AppButton {

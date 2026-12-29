@@ -378,6 +378,12 @@ pub(crate) struct Snapshot {
     place_packs_busy: bool,
     place_packs_notice: String,
     place_packs_can_refresh: bool,
+    /// Empty without a running download.
+    place_progress: String,
+    place_progress_fraction: f32,
+    place_cancelling: bool,
+    place_report: String,
+    place_can_retry: bool,
     /// Empty when there is nothing to update.
     place_update_all: String,
     /// The open confirmation: whether it deletes, and what it is about.
@@ -863,6 +869,23 @@ impl Models {
             place_packs_busy: state.place_packs.running.is_some(),
             place_packs_notice: state.place_packs.notice.clone(),
             place_packs_can_refresh: state.place_packs.retry,
+            place_progress: state
+                .place_packs
+                .job
+                .as_ref()
+                .map_or_else(String::new, |job| job.text()),
+            place_progress_fraction: state.place_packs.job.as_ref().map_or(0.0, |j| j.fraction()),
+            place_cancelling: state
+                .place_packs
+                .job
+                .as_ref()
+                .is_some_and(|job| job.cancelling()),
+            place_report: state
+                .place_packs
+                .report
+                .as_ref()
+                .map_or_else(String::new, |report| report.text.clone()),
+            place_can_retry: state.place_packs.online && !state.place_retry_codes().is_empty(),
             place_update_all: place_update_all(state),
             place_question: state
                 .place_packs
@@ -1061,6 +1084,11 @@ impl Models {
         backend.set_place_packs_busy(snapshot.place_packs_busy);
         backend.set_place_packs_notice(snapshot.place_packs_notice.into());
         backend.set_place_packs_can_refresh(snapshot.place_packs_can_refresh);
+        backend.set_place_progress(snapshot.place_progress.into());
+        backend.set_place_progress_fraction(snapshot.place_progress_fraction);
+        backend.set_place_cancelling(snapshot.place_cancelling);
+        backend.set_place_report(snapshot.place_report.into());
+        backend.set_place_can_retry(snapshot.place_can_retry);
         backend.set_place_update_all(snapshot.place_update_all.into());
         backend.set_place_question_visible(snapshot.place_question.is_some());
         // The texts stay while the hidden dialog has none.

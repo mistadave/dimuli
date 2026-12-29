@@ -121,6 +121,14 @@ export global Backend {
     in property <bool> place-packs-busy;
     in property <string> place-packs-notice;
     in property <bool> place-packs-can-refresh;
+    // The running download: its line of text (empty without one), the filled part of the bar
+    // and whether it was asked to stop.
+    in property <string> place-progress;
+    in property <float> place-progress-fraction;
+    in property <bool> place-cancelling;
+    // What the last download did, and whether something of it can be loaded again.
+    in property <string> place-report;
+    in property <bool> place-can-retry;
     // Label of the button that updates every outdated country; empty without updates.
     in property <string> place-update-all;
     // The open confirmation of the place data screen.
@@ -249,4 +257,6 @@ export global Backend {
     callback place-packs-update-all();
     callback place-packs-confirmed();
     callback place-packs-cancelled();
+    callback place-packs-cancel();
+    callback place-packs-retry();
 }

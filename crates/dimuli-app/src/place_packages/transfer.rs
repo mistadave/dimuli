@@ -52,6 +52,18 @@ struct Progress {
     received: usize,
     finished: Vec<String>,
     finished_bytes: usize,
+    /// Size of the packs that were given up.
+    skipped_bytes: usize,
+}
+
+/// How far a job is, read in one step so that the numbers fit together.
+pub(crate) struct Snapshot {
+    /// The countries installed so far.
+    pub(crate) finished: Vec<String>,
+    pub(crate) finished_bytes: usize,
+    pub(crate) skipped_bytes: usize,
+    /// Bytes of the running file received so far.
+    pub(crate) received: usize,
 }
 
 /// Shared between the job, its reader and whoever watches or cancels it.
@@ -71,7 +83,6 @@ impl Control {
     }
 
     /// Asks the job to stop; finished packs stay.
-    #[cfg_attr(not(test), expect(dead_code, reason = "called by the cancel button"))]
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
@@ -117,17 +128,21 @@ impl Control {
         }
     }
 
-    /// The countries installed so far and their size in bytes.
-    #[cfg_attr(not(test), expect(dead_code, reason = "shown by the progress display"))]
-    pub(crate) fn finished(&self) -> (Vec<String>, usize) {
-        let progress = self.lock();
-        (progress.finished.clone(), progress.finished_bytes)
+    /// Gives up a pack: it is done without being installed.
+    pub(crate) fn skip_pack(&self, bytes: usize) {
+        let mut progress = self.lock();
+        progress.skipped_bytes = progress.skipped_bytes.saturating_add(bytes);
+        progress.received = 0;
     }
 
-    /// Bytes of the running file received so far; not part of [`Control::finished`].
-    #[cfg_attr(not(test), expect(dead_code, reason = "shown by the progress display"))]
-    pub(crate) fn received(&self) -> usize {
-        self.lock().received
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        let progress = self.lock();
+        Snapshot {
+            finished: progress.finished.clone(),
+            finished_bytes: progress.finished_bytes,
+            skipped_bytes: progress.skipped_bytes,
+            received: progress.received,
+        }
     }
 
     #[cfg(test)]
@@ -224,10 +239,10 @@ mod tests {
             control.progress(2, start + Duration::from_secs(62)),
             Err(FetchError::TimedOut)
         );
-        assert_eq!(control.received(), 1);
+        assert_eq!(control.snapshot().received, 1);
         // The next file gets its own time.
         control.start_pack(20_000, start + Duration::from_secs(62));
-        assert_eq!(control.received(), 0);
+        assert_eq!(control.snapshot().received, 0);
         assert_eq!(control.check(start + Duration::from_secs(120)), Ok(()));
         control.cancel();
         assert_eq!(control.check(start), Err(FetchError::Cancelled));

@@ -8,7 +8,6 @@ import { AppButton } from "app-button.slint";
 component RowButton inherits AppButton {
     in property <string> label;
 
-    compact: true;
     horizontal-stretch: 0;
     enabled: !Backend.place-packs-busy;
     accessible-role: button;
@@ -16,10 +15,56 @@ component RowButton inherits AppButton {
     accessible-enabled: self.enabled;
 }
 
-// A heading, an area or a country of the place data screen. The buttons have their own line, so
-// that they fit side by side on narrow screens.
+// The buttons of a row, side by side.
+component RowActions inherits HorizontalLayout {
+    in property <PlacePackRow> entry;
+
+    alignment: end;
+    spacing: Theme.spacing-s;
+
+    if root.entry.can-load: RowButton {
+        text: Texts.place-load;
+        label: Texts.place-load-label(root.entry.name);
+        accessible-action-default => {
+            if (self.enabled) {
+                Backend.place-pack-load(root.entry.key);
+            }
+        }
+        clicked => {
+            Backend.place-pack-load(root.entry.key);
+        }
+    }
+    if root.entry.can-update: RowButton {
+        text: Texts.place-update;
+        label: Texts.place-update-label(root.entry.name);
+        accessible-action-default => {
+            if (self.enabled) {
+                Backend.place-pack-update(root.entry.key);
+            }
+        }
+        clicked => {
+            Backend.place-pack-update(root.entry.key);
+        }
+    }
+    if root.entry.can-remove: RowButton {
+        text: Texts.place-remove;
+        label: Texts.place-remove-label(root.entry.name);
+        accessible-action-default => {
+            if (self.enabled) {
+                Backend.place-pack-remove(root.entry.key);
+            }
+        }
+        clicked => {
+            Backend.place-pack-remove(root.entry.key);
+        }
+    }
+}
+
+// A heading, an area or a country of the place data screen. A single button stands beside the
+// text; several get their own line, so that they fit side by side on narrow screens.
 export component PlacePackRowView inherits VerticalLayout {
     in property <PlacePackRow> entry;
+    property <int> actions: (root.entry.can-load ? 1 : 0) + (root.entry.can-update ? 1 : 0) + (root.entry.can-remove ? 1 : 0);
 
     padding-left: Theme.spacing-m + (root.entry.nested ? Theme.spacing-l : 0px);
     padding-right: Theme.spacing-m;
@@ -38,6 +83,19 @@ export component PlacePackRowView inherits VerticalLayout {
     // The head of a continent opens and closes it.
     if root.entry.kind != PlaceRowKind.header: Rectangle {
         height: max(head.preferred-height, root.entry.expandable ? Theme.touch-target : 0px);
+        if root.entry.expandable: TouchArea {
+            accessible-role: button;
+            accessible-label: root.entry.name + ", " + root.entry.detail;
+            accessible-expandable: true;
+            accessible-expanded: root.entry.expanded;
+            accessible-action-default => {
+                Backend.place-pack-toggled(root.entry.key);
+            }
+            clicked => {
+                Backend.place-pack-toggled(root.entry.key);
+            }
+        }
+
         head := HorizontalLayout {
             spacing: Theme.spacing-s;
             VerticalLayout {
@@ -66,6 +124,13 @@ export component PlacePackRowView inherits VerticalLayout {
                     background: Theme.swap-source;
                 }
             }
+            if root.actions == 1: VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                RowActions {
+                    entry: root.entry;
+                }
+            }
             // Drawn chevron, as the system font lacks such glyphs on Android.
             if root.entry.expandable: VerticalLayout {
                 alignment: center;
@@ -81,59 +146,9 @@ export component PlacePackRowView inherits VerticalLayout {
                 }
             }
         }
-
-        if root.entry.expandable: TouchArea {
-            accessible-role: button;
-            accessible-label: root.entry.name + ", " + root.entry.detail;
-            accessible-expandable: true;
-            accessible-expanded: root.entry.expanded;
-            accessible-action-default => {
-                Backend.place-pack-toggled(root.entry.key);
-            }
-            clicked => {
-                Backend.place-pack-toggled(root.entry.key);
-            }
-        }
     }
 
-    if root.entry.can-load || root.entry.can-update || root.entry.can-remove: HorizontalLayout {
-        alignment: end;
-        spacing: Theme.spacing-s;
-        if root.entry.can-load: RowButton {
-            text: Texts.place-load;
-            label: Texts.place-load-label(root.entry.name);
-            accessible-action-default => {
-                if (self.enabled) {
-                    Backend.place-pack-load(root.entry.key);
-                }
-            }
-            clicked => {
-                Backend.place-pack-load(root.entry.key);
-            }
-        }
-        if root.entry.can-update: RowButton {
-            text: Texts.place-update;
-            label: Texts.place-update-label(root.entry.name);
-            accessible-action-default => {
-                if (self.enabled) {
-                    Backend.place-pack-update(root.entry.key);
-                }
-            }
-            clicked => {
-                Backend.place-pack-update(root.entry.key);
-            }
-        }
-        if root.entry.can-remove: RowButton {
-            text: Texts.place-remove;
-            label: Texts.place-remove-label(root.entry.name);
-            accessible-action-default => {
-                if (self.enabled) {
-                    Backend.place-pack-remove(root.entry.key);
-                }
-            }
-            clicked => {
-                Backend.place-pack-remove(root.entry.key);
-            }
-        }
+    if root.actions > 1: RowActions {
+        entry: root.entry;
     }
 }

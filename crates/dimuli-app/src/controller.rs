@@ -22,7 +22,7 @@ use crate::gallery::{
     analysis_window, run_analyze, run_preview, run_suggest, today_from,
 };
 use crate::images;
-use crate::place_packages::{self, Action as PackAction, Outcome};
+use crate::place_packages::{self, Action as PackAction, Outcome, Report};
 use crate::platform::{BatchKind, Platform, PlatformEvent};
 use crate::settings;
 use crate::state::{
@@ -53,6 +53,9 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const BACKGROUND_SAVE_INTERVAL: Duration = Duration::from_secs(30);
 /// How often the suggestions take in the results of the background analysis.
 const BACKLOG_PUBLISH_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How often the display follows a running place data download.
+const PLACE_PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Stored results are read once, before the first gallery scan of the process.
 #[derive(Debug, Default)]
@@ -193,6 +196,8 @@ pub(crate) struct Controller {
     save_timer: slint::Timer,
     /// Recomputes the suggestions once per [`BACKLOG_PUBLISH_INTERVAL`] of the background analysis.
     publish_timer: slint::Timer,
+    /// Runs while place data is downloaded.
+    place_timer: slint::Timer,
     /// Photos and locations in the files written last, for the log.
     saved_counts: Cell<(usize, usize)>,
     state: RefCell<AppState>,
@@ -222,6 +227,7 @@ impl Controller {
             load: RefCell::default(),
             save_timer: slint::Timer::default(),
             publish_timer: slint::Timer::default(),
+            place_timer: slint::Timer::default(),
             saved_counts: Cell::new((0, 0)),
             state: RefCell::new(AppState::new()),
             models: Models::new(),
@@ -344,6 +350,12 @@ impl Controller {
             .place_pack_tapped(AppState::place_update_all));
         on!(on_place_packs_confirmed, |c| c
             .place_pack_tapped(AppState::confirm_place_question));
+        on!(on_place_packs_retry, |c| c
+            .place_pack_tapped(AppState::place_retry));
+        on!(on_place_packs_cancel, |c| {
+            c.cancel_place_packs();
+            c.refresh();
+        });
         on!(on_place_packs_cancelled, |c| c
             .update(AppState::cancel_place_question));
         on!(on_place_pack_toggled, |c, key| c
@@ -1070,9 +1082,9 @@ impl Controller {
 
     /// Runs one action on the place packs in a worker thread, unless another one is running.
     fn start_place_action(&self, action: PackAction) {
-        if !self.state.borrow_mut().begin_place_action(action.clone()) {
-            return;
-        }
+        // The borrow ends with this statement; the platform calls below run without it.
+        let control = self.state.borrow_mut().begin_place_action(action.clone());
+        let Some(control) = control else { return };
         // Only downloads need the platform's reader.
         let downloads = matches!(action, PackAction::Refresh | PackAction::Install(_));
         let fetch = downloads
@@ -1095,20 +1107,49 @@ impl Controller {
         let spawned = std::thread::Builder::new()
             .name("place-packs".into())
             .spawn(move || {
-                let outcome =
-                    place_packages::run(&root, place_packages::ROOT, &action, fetch.as_ref());
-                post(move |controller| controller.place_packs_finished(outcome));
+                let (outcome, report) = place_packages::run_controlled(
+                    &root,
+                    place_packages::ROOT,
+                    &action,
+                    fetch.as_ref(),
+                    &control,
+                );
+                post(move |controller| controller.place_packs_finished(outcome, report));
             });
         if let Err(error) = spawned {
             log::error!("cannot start place pack worker: {error}");
             self.state.borrow_mut().place_action_not_started();
         }
+        if self.state.borrow().place_packs.job.is_some() {
+            self.watch_place_job();
+        }
         self.refresh();
     }
 
-    fn place_packs_finished(&self, outcome: Outcome) {
+    fn watch_place_job(&self) {
+        self.place_timer
+            .start(slint::TimerMode::Repeated, PLACE_PROGRESS_INTERVAL, || {
+                // The closure holds no `Rc`: it finds the controller through `CURRENT` (UI thread).
+                if let Some(controller) = CURRENT.with(|current| current.borrow().upgrade()) {
+                    let changed = controller.state.borrow_mut().update_place_progress();
+                    if changed {
+                        controller.refresh();
+                    }
+                }
+            });
+    }
+
+    /// Stops the running place data action: the cancel button, and the end of the app, where
+    /// the next start must not wait for the rest of an old download.
+    pub(crate) fn cancel_place_packs(&self) {
+        self.state.borrow_mut().cancel_place_action();
+        self.platform.cancel_place_pack();
+    }
+
+    fn place_packs_finished(&self, outcome: Outcome, report: Option<Report>) {
+        self.place_timer.stop();
         let changed = outcome.changed;
-        let next = self.state.borrow_mut().finish_place_action(outcome);
+        let next = self.state.borrow_mut().finish_place_action(outcome, report);
         self.refresh();
         if changed {
             self.schedule_suggest();

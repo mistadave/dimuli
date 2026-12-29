@@ -287,6 +287,24 @@ impl Inventory {
         })
     }
 
+    /// The countries of `codes` that a download would load, missing or outdated, and the size of
+    /// their data according to the catalogue.
+    pub(crate) fn pending(&self, codes: &[String]) -> (Vec<String>, usize) {
+        let bytes = self
+            .missing(codes)
+            .fold(0usize, |sum, pack| sum.saturating_add(pack.bytes));
+        let codes = self.missing(codes).map(|pack| pack.code.clone()).collect();
+        (codes, bytes)
+    }
+
+    /// Shows a country as installed before the directory is read again at the end of a job.
+    pub(crate) fn mark_installed(&mut self, code: &str) {
+        if let Some(pack) = self.available.get(code) {
+            self.installed.insert(pack.code.clone(), pack.clone());
+            self.broken.remove(code);
+        }
+    }
+
     fn installed_hashes(&self) -> BTreeMap<&str, &str> {
         self.installed
             .values()
@@ -360,13 +378,14 @@ impl Report {
     }
 }
 
-/// Runs an action and reports what it left behind, also after a partial failure.
+/// [`run_controlled`] for tests that neither watch nor cancel.
+#[cfg(test)]
 pub(crate) fn run(root: &Path, server: &str, action: &Action, fetch: Option<&Fetch>) -> Outcome {
     run_controlled(root, server, action, fetch, &Arc::default()).0
 }
 
-/// Like [`run`], but the job can be watched and cancelled through `control`. A download also
-/// returns its report.
+/// Runs an action and reports what it left behind, also after a partial failure. The job can be
+/// watched and cancelled through `control`. A download also returns its report.
 pub(crate) fn run_controlled(
     root: &Path,
     server: &str,
@@ -552,6 +571,7 @@ fn install(
                 }
             }
         }
+        control.skip_pack(pack.bytes);
         report.failed.push(Failed {
             code: pack.code.clone(),
             name: pack.name.clone(),
@@ -1059,7 +1079,11 @@ pub(crate) mod tests {
         assert_eq!((job.report.requested, job.report.loaded), (4, 1));
         assert!(job.report.failed.is_empty());
         assert_eq!(*asked.lock().expect("record"), ["FR"]);
-        assert_eq!(control.finished(), (vec!["FR".to_owned()], 23));
+        let done = control.snapshot();
+        assert_eq!(
+            (done.finished, done.finished_bytes),
+            (vec!["FR".to_owned()], 23)
+        );
         Ok(())
     }
 

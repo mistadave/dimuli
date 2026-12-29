@@ -2,9 +2,10 @@
 //! hint for the user.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use super::{AppState, Screen};
-use crate::place_packages::{Action, Area, Inventory, Outcome};
+use crate::place_packages::{Action, Area, Control, Inventory, Outcome, Report};
 use crate::texts;
 
 /// A download of this size or more is confirmed first.
@@ -22,6 +23,8 @@ pub(crate) enum PackRequest {
 enum Target {
     Area(Area, PackRequest),
     AllUpdates,
+    /// What the last download left open.
+    Retry,
 }
 
 /// A confirmation the user has not answered yet.
@@ -32,11 +35,69 @@ pub(crate) struct Question {
     target: Target,
 }
 
+/// How far the display of a job is; it only ever grows.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct Shown {
+    countries: usize,
+    /// Bytes that arrived.
+    loaded: usize,
+    /// Bytes the job is through with, including skipped packs.
+    done: usize,
+}
+
+/// The running download.
+pub(crate) struct Job {
+    /// The area, the country or the updates.
+    label: String,
+    /// The countries to load.
+    codes: Vec<String>,
+    /// Their size according to the catalogue.
+    bytes: usize,
+    control: Arc<Control>,
+    shown: Shown,
+}
+
+impl Job {
+    pub(crate) fn text(&self) -> String {
+        texts::place_progress(
+            &self.label,
+            self.shown.countries,
+            self.codes.len(),
+            self.shown.loaded,
+            self.bytes,
+        )
+    }
+
+    /// The part of the bar that is filled, 0 to 1.
+    pub(crate) fn fraction(&self) -> f32 {
+        (self.shown.done as f64 / self.bytes.max(1) as f64) as f32
+    }
+
+    pub(crate) fn cancelling(&self) -> bool {
+        self.control.is_cancelled()
+    }
+}
+
+/// What a finished download says on the screen.
+pub(crate) struct Finished {
+    pub(crate) text: String,
+    label: String,
+    codes: Vec<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct PlacePacks {
     pub(crate) inventory: Inventory,
     /// Only one action at a time, also across leaving and reopening the screen.
     pub(crate) running: Option<Action>,
+    /// Watches and cancels the running action.
+    control: Arc<Control>,
+    /// Set while the running action downloads countries.
+    pub(crate) job: Option<Job>,
+    /// Stays until the next action or until the screen is opened again.
+    pub(crate) report: Option<Finished>,
+    /// Names the download that the last request leads to.
+    next_label: Option<String>,
     /// Whether packs can be downloaded at all.
     pub(crate) online: bool,
     pub(crate) notice: String,
@@ -57,6 +118,7 @@ impl AppState {
         self.screen = Screen::PlacePacks;
         let packs = &mut self.place_packs;
         packs.question = None;
+        packs.report = None;
         if packs.running.is_none() {
             // Assumed until the platform turns out to have no download.
             packs.online = true;
@@ -66,19 +128,75 @@ impl AppState {
         true
     }
 
-    /// Claims the only action slot; `false` while another action runs.
-    pub(crate) fn begin_place_action(&mut self, action: Action) -> bool {
+    /// Claims the only action slot and returns what watches and cancels the action; `None` while
+    /// another action runs.
+    pub(crate) fn begin_place_action(&mut self, action: Action) -> Option<Arc<Control>> {
         let packs = &mut self.place_packs;
         if packs.running.is_some() {
-            return false;
+            return None;
         }
         packs.retry = false;
+        packs.report = None;
         packs.notice.clear();
-        if action != Action::Read {
+        packs.control = Arc::default();
+        let label = packs.next_label.take().unwrap_or_default();
+        if let Action::Install(codes) = &action {
+            let (codes, bytes) = packs.inventory.pending(codes);
+            packs.job = (!codes.is_empty()).then(|| Job {
+                label,
+                codes,
+                bytes,
+                control: packs.control.clone(),
+                shown: Shown::default(),
+            });
+        }
+        // A download shows its progress instead.
+        if action != Action::Read && packs.job.is_none() {
             packs.notice.push_str(texts::PLACES_BUSY);
         }
         packs.running = Some(action);
-        true
+        Some(packs.control.clone())
+    }
+
+    /// Asks the running action to stop. Countries that are finished stay.
+    pub(crate) fn cancel_place_action(&mut self) {
+        self.place_packs.control.cancel();
+    }
+
+    /// Takes over how far the running download is; `true` if the display changes.
+    pub(crate) fn update_place_progress(&mut self) -> bool {
+        let PlacePacks { job, inventory, .. } = &mut self.place_packs;
+        let Some(job) = job else {
+            return false;
+        };
+        let now = job.control.snapshot();
+        for code in now.finished.iter().skip(job.shown.countries) {
+            inventory.mark_installed(code);
+        }
+        let loaded = now.finished_bytes.saturating_add(now.received);
+        let done = loaded.saturating_add(now.skipped_bytes);
+        let shown = Shown {
+            countries: job.shown.countries.max(now.finished.len()),
+            loaded: job.shown.loaded.max(loaded.min(job.bytes)),
+            done: job.shown.done.max(done.min(job.bytes)),
+        };
+        let changed = shown != job.shown;
+        job.shown = shown;
+        changed
+    }
+
+    /// The countries the "try again" button would load; none without a report.
+    pub(crate) fn place_retry_codes(&self) -> Vec<String> {
+        let packs = &self.place_packs;
+        packs
+            .report
+            .as_ref()
+            .map_or_else(Vec::new, |report| packs.inventory.pending(&report.codes).0)
+    }
+
+    /// The action of the "try again" button; see [`AppState::place_pack_action`].
+    pub(crate) fn place_retry(&mut self) -> Option<Action> {
+        self.place_request(Target::Retry, false)
     }
 
     /// The claimed action cannot download or has nowhere to store: nothing is offered for
@@ -86,6 +204,7 @@ impl AppState {
     pub(crate) fn place_packs_unavailable(&mut self, notice: &str) {
         let packs = &mut self.place_packs;
         packs.running = None;
+        packs.job = None;
         packs.online = false;
         packs.notice = notice.to_owned();
     }
@@ -93,11 +212,16 @@ impl AppState {
     /// The worker of the claimed action did not start.
     pub(crate) fn place_action_not_started(&mut self) {
         self.place_packs.running = None;
+        self.place_packs.job = None;
         self.place_packs.notice = texts::PLACES_NOT_OPENED.to_owned();
     }
 
     /// Takes over what an action left behind and returns the action that follows it.
-    pub(crate) fn finish_place_action(&mut self, outcome: Outcome) -> Option<Action> {
+    pub(crate) fn finish_place_action(
+        &mut self,
+        outcome: Outcome,
+        report: Option<Report>,
+    ) -> Option<Action> {
         let Outcome {
             result,
             inventory,
@@ -105,10 +229,13 @@ impl AppState {
         } = outcome;
         let packs = &mut self.place_packs;
         let action = packs.running.take();
+        let job = packs.job.take();
+        let report = report.filter(|report| report.requested > 0);
         let mut failed = false;
         if let Err(error) = result {
             log::error!("cannot manage place packs: {error}");
-            failed = true;
+            // A report says more than the general notice.
+            failed = report.is_none();
         }
         match inventory {
             Ok(inventory) => packs.inventory = inventory,
@@ -132,6 +259,24 @@ impl AppState {
             ""
         };
         packs.notice = notice.to_owned();
+        let elsewhere = self.screen != Screen::PlacePacks;
+        if let (Some(job), Some(report)) = (job, report) {
+            let text = texts::place_report(&report);
+            if !elsewhere {
+                self.place_packs.report = Some(Finished {
+                    text,
+                    label: job.label,
+                    codes: job.codes,
+                });
+            } else if report.loaded == report.requested {
+                self.show_success(text);
+            } else {
+                self.show_notice(text);
+            }
+        } else if elsewhere && failed && matches!(action, Some(Action::Install(_))) {
+            self.show_notice(texts::PLACES_FAILED);
+        }
+        let packs = &self.place_packs;
         let next = (action == Some(Action::Read) && packs.online).then_some(Action::Refresh);
         if changed {
             self.place_packs_changed();
@@ -176,34 +321,66 @@ impl AppState {
         if !on_screen || packs.running.is_some() {
             return None;
         }
-        let (area, request) = target.parts();
-        // Single countries are updated; groups only all at once.
-        let group_update = matches!(target, Target::Area(Area::World | Area::Continent(_), _))
-            && request == PackRequest::Update;
-        if group_update || (request != PackRequest::Remove && !packs.online) {
+        let request = target.request();
+        if request != PackRequest::Remove && !packs.online {
             return None;
         }
-        let (codes, bytes) = selection(&packs.inventory, &area, request);
+        let inventory = &packs.inventory;
+        let (codes, bytes, label, group_removal) = match &target {
+            // Single countries are updated; groups only all at once.
+            Target::Area(Area::World | Area::Continent(_), PackRequest::Update) => return None,
+            Target::Area(area, request) => {
+                let (codes, bytes) = selection(inventory, area, *request);
+                let group = !matches!(area, Area::Country(_));
+                (codes, bytes, inventory.area_name(area), group)
+            }
+            Target::AllUpdates => {
+                let (codes, bytes) = selection(inventory, &Area::World, PackRequest::Update);
+                (codes, bytes, texts::PLACES_UPDATES.to_owned(), false)
+            }
+            Target::Retry => {
+                let report = packs.report.as_ref()?;
+                let (codes, bytes) = inventory.pending(&report.codes);
+                (codes, bytes, report.label.clone(), false)
+            }
+        };
         if codes.is_empty() {
             return None;
         }
-        if !confirmed && needs_confirmation(&area, request, bytes) {
-            packs.question = Some(question(&packs.inventory, target, codes.len(), bytes));
+        // Deleting more than one country and large downloads are confirmed first.
+        let removes = request == PackRequest::Remove;
+        let ask = if removes {
+            group_removal
+        } else {
+            bytes >= CONFIRM_DOWNLOAD_BYTES
+        };
+        if ask && !confirmed {
+            let name = match target {
+                Target::AllUpdates => texts::PLACES_ALL_UPDATES,
+                _ => &label,
+            };
+            packs.question = Some(Question {
+                removes,
+                text: texts::place_question(name, codes.len(), bytes),
+                target,
+            });
             return None;
         }
-        Some(if request == PackRequest::Remove {
+        Some(if removes {
             Action::Remove(codes)
         } else {
+            packs.next_label = Some(label);
             Action::Install(codes)
         })
     }
 }
 
 impl Target {
-    fn parts(&self) -> (Area, PackRequest) {
+    fn request(&self) -> PackRequest {
         match self {
-            Target::Area(area, request) => (area.clone(), *request),
-            Target::AllUpdates => (Area::World, PackRequest::Update),
+            Target::Area(_, request) => *request,
+            Target::AllUpdates => PackRequest::Update,
+            Target::Retry => PackRequest::Load,
         }
     }
 }
@@ -225,32 +402,11 @@ fn selection(inventory: &Inventory, area: &Area, request: PackRequest) -> (Vec<S
     (codes, amount.bytes)
 }
 
-/// Deleting more than one country and large downloads are confirmed first.
-fn needs_confirmation(area: &Area, request: PackRequest, bytes: usize) -> bool {
-    if request == PackRequest::Remove {
-        !matches!(area, Area::Country(_))
-    } else {
-        bytes >= CONFIRM_DOWNLOAD_BYTES
-    }
-}
-
-fn question(inventory: &Inventory, target: Target, countries: usize, bytes: usize) -> Question {
-    let (area, request) = target.parts();
-    let name = match target {
-        Target::Area(..) => inventory.area_name(&area),
-        Target::AllUpdates => texts::PLACES_ALL_UPDATES.to_owned(),
-    };
-    Question {
-        removes: request == PackRequest::Remove,
-        text: texts::place_question(&name, countries, bytes),
-        target,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::io;
+    use std::time::Instant;
 
     use collage_core::suggest::GeoPoint;
 
@@ -268,10 +424,16 @@ mod tests {
 
     /// Does what the controller and its worker do for `action`; returns the follow-up.
     fn act(state: &mut AppState, root: &Root, server: &Root, action: Action) -> Option<Action> {
-        assert!(state.begin_place_action(action.clone()));
+        let control = state.begin_place_action(action.clone()).expect("idle");
         let fetch = directory_fetch(server.0.clone());
-        let outcome = place_packages::run(&root.0, place_packages::ROOT, &action, Some(&fetch));
-        state.finish_place_action(outcome)
+        let (outcome, report) = place_packages::run_controlled(
+            &root.0,
+            place_packages::ROOT,
+            &action,
+            Some(&fetch),
+            &control,
+        );
+        state.finish_place_action(outcome, report)
     }
 
     /// The actions of opening the screen.
@@ -363,11 +525,11 @@ mod tests {
     fn place_packs_reopen_does_not_start_a_second_action() {
         let mut state = opened();
         let install = Action::Install(vec!["FR".into()]);
-        assert!(state.begin_place_action(install.clone()));
+        assert!(state.begin_place_action(install.clone()).is_some());
         state.request_back();
         assert!(state.open_place_packs());
         assert_eq!(state.place_packs.notice, texts::PLACES_BUSY);
-        assert!(!state.begin_place_action(Action::Read));
+        assert!(state.begin_place_action(Action::Read).is_none());
         assert_eq!(state.place_packs.running, Some(install));
     }
 
@@ -484,7 +646,7 @@ mod tests {
             Action::Install(vec!["FR".into()]),
         );
 
-        assert!(state.begin_place_action(Action::Refresh));
+        assert!(state.begin_place_action(Action::Refresh).is_some());
         state.place_packs_unavailable(texts::PLACES_OFFLINE);
         assert_eq!(
             state.place_pack_action("country:IT", PackRequest::Load),
@@ -688,7 +850,7 @@ mod tests {
         assert_eq!(state.confirm_place_question(), None);
 
         state.place_pack_action("world", PackRequest::Remove);
-        assert!(state.begin_place_action(Action::Read));
+        assert!(state.begin_place_action(Action::Read).is_some());
         assert_eq!(state.confirm_place_question(), None);
         assert_eq!(
             state.place_pack_action("country:FR", PackRequest::Remove),
@@ -708,5 +870,203 @@ mod tests {
         assert_eq!(state.request_back(), BackOutcome::Handled);
         assert_eq!(state.screen, Screen::Settings);
         Ok(())
+    }
+
+    /// Starts the download behind `action` and returns its control.
+    fn start(state: &mut AppState, action: Option<Action>) -> Arc<Control> {
+        state
+            .begin_place_action(action.expect("an action"))
+            .expect("idle")
+    }
+
+    /// Runs a started download against `server`.
+    fn download(state: &mut AppState, root: &Root, server: &Root, control: &Arc<Control>) {
+        let action = state.place_packs.running.clone().expect("a running action");
+        let fetch = directory_fetch(server.0.clone());
+        let (outcome, report) = place_packages::run_controlled(
+            &root.0,
+            place_packages::ROOT,
+            &action,
+            Some(&fetch),
+            control,
+        );
+        state.finish_place_action(outcome, report);
+    }
+
+    fn job(state: &AppState) -> &Job {
+        state.place_packs.job.as_ref().expect("a job")
+    }
+
+    #[test]
+    fn place_progress_text_names_area_countries_and_amount() -> io::Result<()> {
+        let lines = [
+            sized_line("AT", "EU", 'a', 4_000_000),
+            sized_line("FR", "EU", 'a', 5_900_000),
+        ];
+        let (mut state, _root, _server) = with_list("progress-text", &lines, &[])?;
+        let action = state.place_pack_action("continent:EU", PackRequest::Load);
+        let control = start(&mut state, action);
+        assert_eq!(job(&state).text(), "Europa: 0 von 2 Ländern, 0 von 9,9 MB");
+        assert_eq!(state.place_packs.notice, "");
+        control.start_pack(4_000_000, Instant::now());
+        control.finish_pack("AT", 4_000_000);
+        control.start_pack(5_900_000, Instant::now());
+        assert_eq!(control.progress(1_090_000, Instant::now()), Ok(()));
+        assert!(state.update_place_progress());
+        assert!(!state.update_place_progress());
+        // Rounded down.
+        assert_eq!(job(&state).text(), "Europa: 1 von 2 Ländern, 5 von 9,9 MB");
+        assert!(listed(&state).iter().any(|row| {
+            key(row) == "country:AT" && row.detail.starts_with(texts::PLACES_INSTALLED)
+        }));
+
+        let (mut state, _root, _server) = with_list("progress-one", &lines, &[])?;
+        let action = state.place_pack_action("country:FR", PackRequest::Load);
+        start(&mut state, action);
+        assert_eq!(job(&state).text(), "FR: 0 von 1 Land, 0 von 5,9 MB");
+        Ok(())
+    }
+
+    #[test]
+    fn place_progress_never_runs_backwards() -> io::Result<()> {
+        let lines = [pack_line("AT", 'a'), pack_line("FR", 'a')];
+        let (mut state, _root, _server) = with_list("forwards", &lines, &[])?;
+        let action = state.place_pack_action("world", PackRequest::Load);
+        let control = start(&mut state, action);
+        control.start_pack(23, Instant::now());
+        assert_eq!(control.progress(20, Instant::now()), Ok(()));
+        state.update_place_progress();
+        assert_eq!(job(&state).shown.loaded, 20);
+
+        // The next file starts at zero again.
+        control.start_pack(23, Instant::now());
+        state.update_place_progress();
+        assert_eq!(job(&state).shown.loaded, 20);
+
+        // A skipped pack fills the bar but does not count as loaded.
+        control.skip_pack(23);
+        state.update_place_progress();
+        assert!((job(&state).fraction() - 0.5).abs() < 1e-6);
+        assert_eq!(job(&state).shown.countries, 0);
+
+        control.finish_pack("FR", 23);
+        state.update_place_progress();
+        assert!((job(&state).fraction() - 1.0).abs() < 1e-6);
+        assert_eq!(job(&state).shown.countries, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn place_download_continues_on_other_screens() -> io::Result<()> {
+        let lines = [pack_line("FR", 'a')];
+        let (mut state, root, server) = with_list("elsewhere", &lines, &[])?;
+        let action = state.place_pack_action("country:FR", PackRequest::Load);
+        let control = start(&mut state, action);
+        assert_eq!(state.request_back(), BackOutcome::Handled);
+        assert_eq!(state.request_back(), BackOutcome::Handled);
+        assert_eq!(state.screen, Screen::Start);
+        assert!(state.busy.is_none() && !control.is_cancelled());
+        assert!(state.open_settings());
+        assert!(state.open_place_packs());
+        assert!(!job(&state).cancelling());
+        download(&mut state, &root, &server, &control);
+        assert!(state.place_packs.job.is_none());
+        assert_eq!(state.place_packs.inventory.installed().count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn place_finished_download_is_announced_elsewhere() -> io::Result<()> {
+        // Only France has its file on the server.
+        let lines = [pack_line("AT", 'a'), pack_line("FR", 'a')];
+        for (name, key, text, succeeds) in [
+            ("announce", "country:FR", "1 von 1 geladen.", true),
+            (
+                "announce-failed",
+                "country:AT",
+                "0 von 1 geladen, AT fehlgeschlagen.",
+                false,
+            ),
+        ] {
+            let server = server(&format!("{name}-server"), &lines)?;
+            let root = device(&format!("{name}-device"))?;
+            let mut state = opened();
+            load_list(&mut state, &root, &server);
+            let action = state.place_pack_action(key, PackRequest::Load);
+            let control = start(&mut state, action);
+            state.request_back();
+            download(&mut state, &root, &server, &control);
+            let message = state.message.as_ref().expect("a message");
+            assert_eq!(message.text, text);
+            assert_eq!(state.success_seq().is_some(), succeeds);
+            assert!(state.place_packs.report.is_none());
+        }
+
+        let (mut state, root, server) = with_list("announce-here", &lines, &[])?;
+        let action = state.place_pack_action("country:FR", PackRequest::Load);
+        let control = start(&mut state, action);
+        download(&mut state, &root, &server, &control);
+        assert!(state.message.is_none());
+        let report = state.place_packs.report.as_ref().expect("a report");
+        assert_eq!(report.text, "1 von 1 geladen.");
+        assert!(state.place_retry_codes().is_empty());
+        assert_eq!(state.place_retry(), None);
+        // Opening the screen again drops the report.
+        state.request_back();
+        assert!(state.open_place_packs());
+        assert!(state.place_packs.report.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn place_retry_loads_only_what_is_missing() -> io::Result<()> {
+        let lines = [pack_line("AT", 'a'), pack_line("FR", 'a')];
+        // Only France has its file on the server.
+        let server = server("retry-server", &lines)?;
+        let root = device("retry-device")?;
+        let mut state = opened();
+        load_list(&mut state, &root, &server);
+        let action = state.place_pack_action("continent:EU", PackRequest::Load);
+        let control = start(&mut state, action);
+        download(&mut state, &root, &server, &control);
+        assert_eq!(state.place_packs.notice, "");
+        assert_eq!(
+            state.place_packs.report.as_ref().map(|r| r.text.as_str()),
+            Some("1 von 2 geladen, AT fehlgeschlagen.")
+        );
+        assert_eq!(state.place_retry_codes(), ["AT"]);
+
+        let action = state.place_retry();
+        assert_eq!(action, install(&["AT"]));
+        fs::write(server.0.join(format!("AT-{}.dat", "a".repeat(64))), paris())?;
+        let control = start(&mut state, action);
+        assert!(state.place_packs.report.is_none());
+        assert!(job(&state).text().starts_with("Europa: 0 von 1 Land"));
+        download(&mut state, &root, &server, &control);
+        assert!(state.place_retry_codes().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn place_retry_asks_from_ten_megabytes() -> io::Result<()> {
+        let lines = [sized_line("FR", "EU", 'a', 10_000_000)];
+        let (mut state, root, server) = with_list("retry-size", &lines, &[])?;
+        state.place_pack_action("country:FR", PackRequest::Load);
+        let action = state.confirm_place_question();
+        let control = start(&mut state, action);
+        download(&mut state, &root, &server, &control);
+        assert_eq!(state.place_retry(), None);
+        let question = state.place_packs.question.as_ref().expect("a question");
+        assert_eq!(question.text, "FR: 1 Land, 10 MB");
+        assert_eq!(state.confirm_place_question(), install(&["FR"]));
+        Ok(())
+    }
+
+    #[test]
+    fn place_cancel_reaches_any_running_action() {
+        let mut state = opened();
+        let control = start(&mut state, Some(Action::Refresh));
+        state.cancel_place_action();
+        assert!(control.is_cancelled());
     }
 }

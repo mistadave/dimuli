@@ -31,9 +31,56 @@ export component PlacePacksScreen inherits Rectangle {
                 text: Backend.place-packs-notice;
             }
             if Backend.place-packs-can-refresh: AppButton {
-                text: Texts.place-retry;
+                text: Texts.place-list-retry;
+                wrap: true;
                 clicked => {
                     Backend.place-packs-refresh();
+                }
+            }
+            if Backend.place-progress != "": VerticalLayout {
+                spacing: Theme.spacing-s;
+                Text {
+                    text: Backend.place-progress;
+                    wrap: word-wrap;
+                    font-size: Theme.font-s;
+                    color: Theme.on-surface;
+                }
+                Rectangle {
+                    height: Theme.scan-bar-height;
+                    background: Theme.surface-raised;
+                    border-radius: self.height / 2;
+
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(Backend.place-progress-fraction, 0, 1);
+                        height: parent.height;
+                        background: Theme.primary;
+                        border-radius: self.height / 2;
+                    }
+                }
+                AppButton {
+                    text: Backend.place-cancelling ? Texts.place-cancelling : Texts.place-cancel;
+                    enabled: !Backend.place-cancelling;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-enabled: self.enabled;
+                    accessible-action-default => {
+                        if (self.enabled) {
+                            Backend.place-packs-cancel();
+                        }
+                    }
+                    clicked => {
+                        Backend.place-packs-cancel();
+                    }
+                }
+            }
+            if Backend.place-report != "": Hint {
+                text: Backend.place-report;
+            }
+            if Backend.place-can-retry: AppButton {
+                text: Texts.place-retry;
+                clicked => {
+                    Backend.place-packs-retry();
                 }
             }
             if Backend.place-update-all != "": AppButton {

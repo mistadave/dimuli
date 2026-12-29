@@ -1,6 +1,7 @@
 //! User-visible texts produced by Rust code (German). Texts of the `.slint` files live in `ui/texts.slint`.
 //! Messages say what happened and what the user can do, without technical details.
 
+use crate::place_packages::{Report, Stop};
 use collage_core::suggest::{Criterion, Date, Holiday, Season, SuggestionTitle, days_in_month};
 
 pub(crate) const LOADING: &str = "Bilder werden geladen …";
@@ -33,6 +34,14 @@ pub(crate) const PLACES_INSTALLED_HEADING: &str = "Installierte Länder";
 pub(crate) const PLACES_ALL_AREAS: &str = "Alle Gebiete";
 pub(crate) const PLACES_WORLD: &str = "Ganze Welt";
 pub(crate) const PLACES_ALL_UPDATES: &str = "Alle Updates";
+pub(crate) const PLACES_UPDATES: &str = "Updates";
+const PLACES_CANCELLED: &str = "Der Download wurde abgebrochen.";
+const PLACES_CONNECTION_LOST: &str = "Die Verbindung wurde unterbrochen.";
+const PLACES_RATE_LIMITED: &str = "Zu viele Anfragen. Versuche es später noch einmal.";
+const PLACES_NO_SPACE: &str =
+    "Die Daten konnten nicht gespeichert werden. Prüfe den freien Speicherplatz.";
+/// From this many failed countries on, only the first ones are named.
+const PLACES_SHORTENED_FROM: usize = 4;
 pub(crate) const PLACES_AFRICA: &str = "Afrika";
 pub(crate) const PLACES_ASIA: &str = "Asien";
 pub(crate) const PLACES_EUROPE: &str = "Europa";
@@ -81,6 +90,74 @@ pub(crate) fn place_area_detail(
         }
     }
     detail
+}
+
+/// The running download: its area, then countries and megabytes so far. Amounts are rounded
+/// down so that they never run ahead.
+pub(crate) fn place_progress(
+    label: &str,
+    loaded: usize,
+    total: usize,
+    loaded_bytes: usize,
+    total_bytes: usize,
+) -> String {
+    let of = if total == 1 { "Land" } else { "Ländern" };
+    let size = place_size(total_bytes);
+    // Too small to count up.
+    let amount = if total_bytes < 100_000 {
+        size
+    } else {
+        let number = size.trim_end_matches(" MB");
+        let done = if loaded_bytes >= total_bytes {
+            number.to_owned()
+        } else {
+            // The same precision as the total.
+            let tenths = loaded_bytes / 100_000;
+            if number.contains(',') && !tenths.is_multiple_of(10) {
+                format!("{},{}", tenths / 10, tenths % 10)
+            } else {
+                (tenths / 10).to_string()
+            }
+        };
+        format!("{done} von {size}")
+    };
+    format!("{label}: {loaded} von {total} {of}, {amount}")
+}
+
+/// What a finished download did.
+pub(crate) fn place_report(report: &Report) -> String {
+    let mut text = format!("{} von {} geladen", report.loaded, report.requested);
+    let names: Vec<&str> = report.failed.iter().map(|f| f.name.as_str()).collect();
+    if !names.is_empty() {
+        let shown = if names.len() < PLACES_SHORTENED_FROM {
+            names.len().saturating_sub(1)
+        } else {
+            PLACES_SHORTENED_FROM - 1
+        };
+        let (first, rest) = names.split_at_checked(shown).unwrap_or((&names, &[]));
+        let last = match rest {
+            [only] if names.len() < PLACES_SHORTENED_FROM => (*only).to_owned(),
+            [_] => "1 weiteres".to_owned(),
+            _ => format!("{} weitere", rest.len()),
+        };
+        let listed = if first.is_empty() {
+            last
+        } else {
+            format!("{} und {last}", first.join(", "))
+        };
+        text = format!("{text}, {listed} fehlgeschlagen");
+    }
+    text.push('.');
+    if let Some(stop) = report.stop {
+        text.push(' ');
+        text.push_str(match stop {
+            Stop::Cancelled => PLACES_CANCELLED,
+            Stop::ConnectionLost => PLACES_CONNECTION_LOST,
+            Stop::RateLimited => PLACES_RATE_LIMITED,
+            Stop::Storage => PLACES_NO_SPACE,
+        });
+    }
+    text
 }
 
 /// The button that updates every outdated country.
@@ -492,6 +569,7 @@ pub(crate) fn export_error(error: &collage_core::CoreError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::place_packages::Failed;
     use collage_core::{CoreError, ImageId};
 
     #[test]
@@ -518,6 +596,72 @@ mod tests {
             place_update_all(3, 4_000_000),
             "Alle aktualisieren (3 Länder, 4 MB)"
         );
+    }
+
+    #[test]
+    fn place_report_names_failed_countries() {
+        let report = |loaded, names: &[&str], stop| {
+            let failed: Vec<_> = names
+                .iter()
+                .map(|name| Failed {
+                    code: String::new(),
+                    name: (*name).to_owned(),
+                })
+                .collect();
+            place_report(&Report {
+                requested: 48,
+                loaded,
+                failed,
+                stop,
+            })
+        };
+        assert_eq!(report(48, &[], None), "48 von 48 geladen.");
+        assert_eq!(
+            report(47, &["Italien"], None),
+            "47 von 48 geladen, Italien fehlgeschlagen."
+        );
+        assert_eq!(
+            report(45, &["Italien", "Malta", "Polen"], None),
+            "45 von 48 geladen, Italien, Malta und Polen fehlgeschlagen."
+        );
+        assert_eq!(
+            report(44, &["A", "B", "C", "D"], None),
+            "44 von 48 geladen, A, B, C und 1 weiteres fehlgeschlagen."
+        );
+        assert_eq!(
+            report(40, &["A", "B", "C", "D", "E", "F", "G", "H"], None),
+            "40 von 48 geladen, A, B, C und 5 weitere fehlgeschlagen."
+        );
+        assert_eq!(
+            report(12, &[], Some(Stop::Cancelled)),
+            "12 von 48 geladen. Der Download wurde abgebrochen."
+        );
+        for (stop, sentence) in [
+            (Stop::ConnectionLost, PLACES_CONNECTION_LOST),
+            (Stop::RateLimited, PLACES_RATE_LIMITED),
+            (Stop::Storage, PLACES_NO_SPACE),
+        ] {
+            assert_eq!(
+                report(1, &["Malta"], Some(stop)),
+                format!("1 von 48 geladen, Malta fehlgeschlagen. {sentence}")
+            );
+        }
+    }
+
+    #[test]
+    fn place_progress_amounts_keep_the_precision_of_the_total() {
+        for (loaded, total, amount) in [
+            (0, 8, "unter 0,1 MB"),
+            (99_999, 300_000, "0 von 0,3 MB"),
+            (8_990_000, 24_000_000, "8 von 24 MB"),
+            (3_090_000, 3_100_000, "3 von 3,1 MB"),
+            (24_600_000, 24_600_000, "25 von 25 MB"),
+        ] {
+            assert_eq!(
+                place_progress("X", 0, 2, loaded, total),
+                format!("X: 0 von 2 Ländern, {amount}")
+            );
+        }
     }
 
     #[test]
