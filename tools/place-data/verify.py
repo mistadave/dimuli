@@ -25,6 +25,12 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 PACKAGE_NAME = re.compile(r"[A-Z]{2}-[0-9a-f]{64}\.dat")
 
 
+def has_control(text):
+    """Return whether the text holds a control character, as char::is_control in the app."""
+    # No control character is printable; the cheap test spares millions of place names the rest.
+    return not text.isprintable() and any(unicodedata.category(char) == "Cc" for char in text)
+
+
 def read_package(path):
     data = path.read_bytes()
     magic, count = struct.unpack_from("<4sI", data)
@@ -37,7 +43,8 @@ def read_package(path):
         name = data[offset:offset + length].decode("utf-8")
         offset += length
         if not (previous <= lat <= 90 * SCALE and abs(lon) <= 180 * SCALE and 1 <= kind <= 4
-                and len(name.encode("utf-8")) == length <= 240 and name.strip()):
+                and len(name.encode("utf-8")) == length <= 240 and name.strip()
+                and not has_control(name)):
             raise ValueError(f"{path.name}: invalid record")
         previous = lat
         rows.append((lat, lon))
@@ -59,8 +66,7 @@ def check_row(code, continent, name, size, digest):
         raise ValueError(f"{code}: invalid country code")
     if continent not in GROUPS:
         raise ValueError(f"{code}: unknown continent")
-    if (not name or len(name.encode("utf-8")) > MAX_CATALOG_NAME_BYTES
-            or any(unicodedata.category(char) == "Cc" for char in name)):
+    if not name or len(name.encode("utf-8")) > MAX_CATALOG_NAME_BYTES or has_control(name):
         raise ValueError(f"{code}: invalid name")
     # int() alone would also take spaces, underscores and non-ASCII digits.
     if not SIZE.fullmatch(size):
