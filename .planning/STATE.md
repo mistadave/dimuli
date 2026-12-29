@@ -4,17 +4,17 @@ current_phase: "10.4"
 current_phase_name: Place Names from OpenStreetMap
 current_plan: 4
 status: executing
-stopped_at: Phase 10.4 local release comparison complete
-last_updated: "2026-12-27T10:12:52Z"
-last_activity: 2026-12-27
-last_activity_desc: Local tests and release APK comparison complete
-state_head: 76f32edecf24f79b87af15b468368501f0ddc404
+stopped_at: 10.4-04 tasks 1 and 2 committed, waiting at the task 3 human checkpoint
+last_updated: "2026-12-29T11:13:59.648Z"
+last_activity: 2026-12-29
+last_activity_desc: Phase 10.4 execution started
+state_head: 4ba93c7498761c4a07b53a348f7e219328f88de9
 progress:
   total_phases: 16
   completed_phases: 14
   total_plans: 99
   completed_plans: 97
-  percent: 88
+  percent: 92
 ---
 
 # Project State
@@ -28,13 +28,13 @@ See: .planning/PROJECT.md (updated 2026-12-27)
 
 ## Current Position
 
-Phase: 10.4 (Place Names from OpenStreetMap) — VERIFYING
+Phase: 10.4 (Place Names from OpenStreetMap) — EXECUTING
 Current Plan: 4
 Total Plans in Phase: 4
-Status: Local build checks passed, Android acceptance pending
-Last activity: 2026-12-27 — Local tests and release APK comparison complete
+Status: Executing Phase 10.4
+Last activity: 2026-12-29 — Phase 10.4 execution started
 
-Progress: [█████████░] 88% of phases
+Progress: [█████████░] 92% of phases
 
 ## Performance Metrics
 
@@ -133,6 +133,7 @@ Recent decisions affecting current work:
 - [Tooling]: Phases 1-4 have no `.planning/phases/` directories or plan files; progress tooling that counts from disk may report 0 of 8 until phases are materialized
 - [Docs]: RESOLVED 2026-11-15 (Phase 7) — `CLAUDE.md` documents `cargo ndk` + Gradle; `.claude/agents/*` Android check fixed
 - [Phase 10.3]: The Android background pass can stop after 20 consecutive image load failures. See WR-01 in the phase review.
+- 10.4-04 acceptance: suggestions take about 13 s with all place packs installed (1 s without), and the photo explainer still claims dimuli has no internet access (ui/texts.slint:78). See 10.4-MEASUREMENTS.md.
 
 ## Deferred Items
 
@@ -144,7 +145,7 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-27T09:45:50.373Z
-Stopped at: Phase 10.4 local release comparison complete
-Next action: Run Android acceptance in plan 10.4-04. The owner will choose hosting later.
+Last session: 2026-12-29T11:13:58.472Z
+Stopped at: 10.4-04 tasks 1 and 2 committed, waiting at the task 3 human checkpoint
+Next action: Owner acceptance of plan 10.4-04 (two open deviations in 10.4-MEASUREMENTS.md). The owner will choose hosting later.
 Resume file: .planning/phases/10.4-place-names-from-openstreetmap/10.4-04-PLAN.md
