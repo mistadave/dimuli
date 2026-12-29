@@ -176,55 +176,74 @@ impl AppState {
         if !on_screen || packs.running.is_some() {
             return None;
         }
-        let inventory = &packs.inventory;
-        let (area, request) = match &target {
-            Target::Area(area, request) => (area.clone(), *request),
-            Target::AllUpdates => (Area::World, PackRequest::Update),
-        };
+        let (area, request) = target.parts();
         // Single countries are updated; groups only all at once.
         let group_update = matches!(target, Target::Area(Area::World | Area::Continent(_), _))
             && request == PackRequest::Update;
         if group_update || (request != PackRequest::Remove && !packs.online) {
             return None;
         }
-        let all = inventory.codes_in(&area);
-        let (codes, amount) = match request {
-            PackRequest::Load => (
-                inventory.missing_codes(&all),
-                inventory.missing_amount(&all),
-            ),
-            PackRequest::Update => (inventory.update_codes(&all), inventory.update_amount(&all)),
-            PackRequest::Remove => (
-                inventory.present_codes(&all),
-                inventory.installed_amount(&all),
-            ),
-        };
+        let (codes, bytes) = selection(&packs.inventory, &area, request);
         if codes.is_empty() {
             return None;
         }
-        let removes = request == PackRequest::Remove;
-        let ask = if removes {
-            !matches!(area, Area::Country(_))
-        } else {
-            amount.bytes >= CONFIRM_DOWNLOAD_BYTES
-        };
-        if ask && !confirmed {
-            let name = match target {
-                Target::Area(..) => inventory.area_name(&area),
-                Target::AllUpdates => texts::PLACES_ALL_UPDATES.to_owned(),
-            };
-            packs.question = Some(Question {
-                removes,
-                text: texts::place_question(&name, codes.len(), amount.bytes),
-                target,
-            });
+        if !confirmed && needs_confirmation(&area, request, bytes) {
+            packs.question = Some(question(&packs.inventory, target, codes.len(), bytes));
             return None;
         }
-        Some(if removes {
+        Some(if request == PackRequest::Remove {
             Action::Remove(codes)
         } else {
             Action::Install(codes)
         })
+    }
+}
+
+impl Target {
+    fn parts(&self) -> (Area, PackRequest) {
+        match self {
+            Target::Area(area, request) => (area.clone(), *request),
+            Target::AllUpdates => (Area::World, PackRequest::Update),
+        }
+    }
+}
+
+/// The countries of `area` that `request` applies to, and the size of their data in bytes.
+fn selection(inventory: &Inventory, area: &Area, request: PackRequest) -> (Vec<String>, usize) {
+    let all = inventory.codes_in(area);
+    let (codes, amount) = match request {
+        PackRequest::Load => (
+            inventory.missing_codes(&all),
+            inventory.missing_amount(&all),
+        ),
+        PackRequest::Update => (inventory.update_codes(&all), inventory.update_amount(&all)),
+        PackRequest::Remove => (
+            inventory.present_codes(&all),
+            inventory.installed_amount(&all),
+        ),
+    };
+    (codes, amount.bytes)
+}
+
+/// Deleting more than one country and large downloads are confirmed first.
+fn needs_confirmation(area: &Area, request: PackRequest, bytes: usize) -> bool {
+    if request == PackRequest::Remove {
+        !matches!(area, Area::Country(_))
+    } else {
+        bytes >= CONFIRM_DOWNLOAD_BYTES
+    }
+}
+
+fn question(inventory: &Inventory, target: Target, countries: usize, bytes: usize) -> Question {
+    let (area, request) = target.parts();
+    let name = match target {
+        Target::Area(..) => inventory.area_name(&area),
+        Target::AllUpdates => texts::PLACES_ALL_UPDATES.to_owned(),
+    };
+    Question {
+        removes: request == PackRequest::Remove,
+        text: texts::place_question(&name, countries, bytes),
+        target,
     }
 }
 

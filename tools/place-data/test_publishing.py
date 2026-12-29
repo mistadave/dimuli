@@ -12,22 +12,22 @@ import unittest
 from build_site import build_site, check_tag
 from check_host import check_host, parse_address
 from export import SCALE, write_records
-from verify import check_publishable
+from verify import check, check_publishable
 
 TOOLS = Path(__file__).resolve().parent
 WORKFLOWS = TOOLS.parent.parent / ".github" / "workflows"
 NOTICE = "Place names (c) OpenStreetMap contributors\n"
 
 
-def add_package(directory, code, name):
+def add_package(directory, code, name, latitude=46):
     """Write a one-record package and return its catalogue row and path."""
-    rows = [(46 * SCALE, 7 * SCALE, 1, name.encode("utf-8"))]
+    rows = [(int(latitude * SCALE), 7 * SCALE, 1, name.encode("utf-8"))]
     draft = directory / "draft"
     write_records(rows, draft)
     data = draft.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     path = draft.rename(directory / f"{code}-{digest}.dat")
-    bounds = ["46.00000", "7.00000", "46.00000", "7.00000"]
+    bounds = [f"{latitude:.5f}", "7.00000"] * 2
     return "\t".join([code, "EU", name, str(len(data)), digest, *bounds]), path
 
 
@@ -144,6 +144,92 @@ class PublishableTest(TemporaryDirectoryTest):
         strict = subprocess.run(command + ["--strict"], capture_output=True, text=True)
         self.assertNotEqual(strict.returncode, 0)
         self.assertIn("notes.txt: unexpected file", strict.stderr)
+
+
+class CatalogueRuleTest(TemporaryDirectoryTest):
+    """The rules of Pack::from_line and parse_catalog in the app."""
+
+    def setUp(self):
+        super().setUp()
+        self.catalogue = self.directory / "catalog.tsv"
+        self.row = self.catalogue.read_text(encoding="utf-8").split("\n")[1]
+
+    def with_field(self, index, value):
+        fields = self.row.split("\t")
+        fields[index] = value
+        return "\t".join(fields)
+
+    def assert_accepted(self, text):
+        self.catalogue.write_bytes(text.encode("utf-8"))
+        self.assertEqual(len(check(self.directory, self.catalogue)), 1)
+        check_publishable(self.directory)
+
+    def assert_rejected(self, row, message):
+        write_catalogue(self.catalogue, row)
+        with self.assertRaisesRegex(ValueError, message):
+            check(self.directory, self.catalogue)
+
+    def test_invalid_country_code_is_rejected(self):
+        for code in ("CH", "aa", "A", "AAA", "A1", "\u00c4A", ""):
+            with self.subTest(code=code):
+                self.assert_rejected(self.with_field(0, code), "invalid country code")
+
+    def test_empty_name_is_rejected(self):
+        self.assert_rejected(self.with_field(2, ""), "AA: invalid name")
+
+    def test_name_is_limited_to_120_utf8_bytes(self):
+        self.assert_accepted(f"DPC1\n{self.with_field(2, 60 * chr(0xe4))}\n")
+        self.assert_rejected(self.with_field(2, 60 * "\u00e4" + "a"), "AA: invalid name")
+
+    def test_control_character_in_the_name_is_rejected(self):
+        for char in ("\0", "\r", "\x1c", "\x7f", "\x85", "\x9f"):
+            with self.subTest(char=char):
+                self.assert_rejected(self.with_field(2, f"A{char}B"), "AA: invalid name")
+
+    def test_only_line_feeds_end_a_line(self):
+        for char in ("\u2028", "\u2029", "\u00a0"):
+            with self.subTest(char=char):
+                self.assert_accepted(f"DPC1\n{self.with_field(2, f'A{char}B')}\n")
+
+    def test_line_endings_of_the_app_are_accepted(self):
+        for text in (f"DPC1\r\n{self.row}\r\n", f"DPC1\n{self.row}"):
+            with self.subTest(text=text):
+                self.assert_accepted(text)
+
+    def test_carriage_return_without_line_feed_is_kept(self):
+        self.catalogue.write_bytes(f"DPC1\n{self.row}\r".encode("utf-8"))
+        with self.assertRaisesRegex(ValueError, "AA: bounds differ"):
+            check(self.directory, self.catalogue)
+        self.catalogue.write_bytes(f"DPC1\r{self.row}\n".encode("utf-8"))
+        with self.assertRaisesRegex(ValueError, "unsupported catalogue"):
+            check(self.directory, self.catalogue)
+
+    def test_size_takes_only_ascii_digits_and_a_plus_sign(self):
+        size = self.row.split("\t")[3]
+        self.assert_accepted(f"DPC1\n{self.with_field(3, '+0' + size)}\n")
+        arabic = size.translate({ord("0") + digit: 0x660 + digit for digit in range(10)})
+        for value in (f" {size}", f"{size} ", f"{size[0]}_{size[1:]}", arabic):
+            with self.subTest(value=value):
+                self.assert_rejected(self.with_field(3, value), "AA: invalid size")
+
+    def test_checksum_must_be_64_lowercase_hex_digits(self):
+        digest = self.row.split("\t")[4]
+        for value in ("../x", digest.upper(), digest[:-1], digest + "0"):
+            with self.subTest(value=value):
+                self.assert_rejected(self.with_field(4, value), "AA: invalid checksum")
+
+    def test_latitude_below_the_south_pole_is_rejected(self):
+        row, _ = add_package(self.directory, "BB", "Beta", -90)
+        write_catalogue(self.catalogue, row)
+        check(self.directory, self.catalogue)
+        row, package = add_package(self.directory, "BB", "Beta", -90.5)
+        write_catalogue(self.catalogue, row)
+        with self.assertRaisesRegex(ValueError, f"{package.name}: invalid record"):
+            check(self.directory, self.catalogue)
+
+    def test_switzerland_is_rejected_with_a_complete_package(self):
+        row, _ = add_package(self.directory, "CH", "Schweiz")
+        self.assert_rejected(row, "CH: invalid country code")
 
 
 class SiteTest(TemporaryDirectoryTest):

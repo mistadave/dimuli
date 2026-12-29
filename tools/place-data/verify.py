@@ -7,6 +7,7 @@ import hashlib
 from pathlib import Path
 import re
 import struct
+import unicodedata
 
 from catalog import GROUPS, MAX_CATALOG_BYTES, MAX_ENTRIES
 from export import SCALE
@@ -16,6 +17,11 @@ MAX_RECORDS = 500_000
 # The current catalogue and the preceding one, which older app sessions may still use.
 CATALOGUES = ("catalog.tsv", "catalog.prev.tsv")
 METADATA_FILES = CATALOGUES + ("NOTICE.txt", "sources.tsv", "skipped.tsv")
+# The limits of Pack::from_line in place_packages.rs.
+MAX_CATALOG_NAME_BYTES = 120
+COUNTRY_CODE = re.compile(r"[A-Z]{2}")
+SIZE = re.compile(r"\+?[0-9]+")
+DIGEST = re.compile(r"[0-9a-f]{64}")
 PACKAGE_NAME = re.compile(r"[A-Z]{2}-[0-9a-f]{64}\.dat")
 
 
@@ -24,7 +30,7 @@ def read_package(path):
     magic, count = struct.unpack_from("<4sI", data)
     if magic != b"DPL1" or count > MAX_RECORDS or len(data) > MAX_PACK_BYTES:
         raise ValueError(f"{path.name}: unsupported header or size")
-    offset, previous, rows = 8, -91 * SCALE, []
+    offset, previous, rows = 8, -90 * SCALE, []
     for _ in range(count):
         lat, lon, kind, length = struct.unpack_from("<iiBB", data, offset)
         offset += 10
@@ -40,19 +46,44 @@ def read_package(path):
     return data, rows
 
 
+def catalogue_lines(raw):
+    """Split like Rust's str::lines: only at LF, dropping a CR before it."""
+    *lines, last = raw.decode("utf-8").split("\n")
+    lines = [line.removesuffix("\r") for line in lines]
+    return lines + [last] if last else lines
+
+
+def check_row(code, continent, name, size, digest):
+    """Apply the rules of the app to the text fields of one catalogue row."""
+    if not COUNTRY_CODE.fullmatch(code) or code == "CH":
+        raise ValueError(f"{code}: invalid country code")
+    if continent not in GROUPS:
+        raise ValueError(f"{code}: unknown continent")
+    if (not name or len(name.encode("utf-8")) > MAX_CATALOG_NAME_BYTES
+            or any(unicodedata.category(char) == "Cc" for char in name)):
+        raise ValueError(f"{code}: invalid name")
+    # int() alone would also take spaces, underscores and non-ASCII digits.
+    if not SIZE.fullmatch(size):
+        raise ValueError(f"{code}: invalid size")
+    # Checked before the digest becomes part of a path.
+    if not DIGEST.fullmatch(digest):
+        raise ValueError(f"{code}: invalid checksum")
+
+
 def check(directory, catalogue):
     """Return (code, continent, bytes, records) for every entry of the catalogue."""
     raw = catalogue.read_bytes()
-    lines = raw.decode("utf-8").splitlines()
+    lines = catalogue_lines(raw)
     if len(raw) > MAX_CATALOG_BYTES or not lines or lines[0] != "DPC1" or len(lines) > MAX_ENTRIES + 1:
         raise ValueError("unsupported catalogue")
     if "OpenStreetMap" not in (directory / "NOTICE.txt").read_text(encoding="utf-8"):
         raise ValueError("NOTICE.txt lacks the attribution")
     entries = []
     for line in lines[1:]:
-        code, continent, _, size, digest, *bounds = line.split("\t")
-        if continent not in GROUPS or len(bounds) != 4:
+        code, continent, name, size, digest, *bounds = line.split("\t")
+        if len(bounds) != 4:
             raise ValueError(f"{code}: invalid row")
+        check_row(code, continent, name, size, digest)
         data, rows = read_package(directory / f"{code}-{digest}.dat")
         if len(data) != int(size) or hashlib.sha256(data).hexdigest() != digest:
             raise ValueError(f"{code}: size or checksum differs")
@@ -69,7 +100,7 @@ def check(directory, catalogue):
 def listed_packages(catalogue):
     """Return the package file names the catalogue refers to."""
     names = set()
-    for line in catalogue.read_text(encoding="utf-8").splitlines()[1:]:
+    for line in catalogue_lines(catalogue.read_bytes())[1:]:
         fields = line.split("\t")
         name = f"{fields[0]}-{fields[4]}.dat" if len(fields) > 4 else ""
         if not PACKAGE_NAME.fullmatch(name):
