@@ -1,0 +1,3 @@
+# Published byte for byte; the catalogue holds the checksums.
+/data/places/** -text
+/data/places/*.dat binary
