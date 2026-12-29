@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "collage-core"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "image",
  "thiserror",
