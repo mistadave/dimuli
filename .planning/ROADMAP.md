@@ -177,7 +177,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 10.2. On-Device Image Recognition | 16/16 | Complete | 2026-12-22 |
 | 10.3. Trip and Scene Suggestions | 7/7 | Complete | 2026-12-24 |
 | 10.4. Place Names from OpenStreetMap | 4/4 | Complete | 2026-12-29 |
-| 10.5. Place Pack Downloads in the App | 0/5 | Planned | - |
+| 10.5. Place Pack Downloads in the App | 5/5 | Awaiting acceptance | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -462,15 +462,15 @@ Plans:
 
 Plans:
 **Wave 1**
-- [ ] 10.5-01-PLAN.md — Screen "Ortsdaten verwalten", from the settings to an installed country
-- [ ] 10.5-02-PLAN.md — Pack data in the repository, publishing workflow and checks
+- [x] 10.5-01-PLAN.md — Screen "Ortsdaten verwalten", from the settings to an installed country
+- [x] 10.5-02-PLAN.md — Pack data in the repository, publishing workflow and checks
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 10.5-03-PLAN.md — Areas, separate sizes, row actions, questions and privacy text
-- [ ] 10.5-04-PLAN.md — Transfer with failure causes, cancelling and time limit
+- [x] 10.5-03-PLAN.md — Areas, separate sizes, row actions, questions and privacy text
+- [x] 10.5-04-PLAN.md — Transfer with failure causes, cancelling and time limit
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 10.5-05-PLAN.md — Progress and report, bundled checks, publishing and phone test
+- [x] 10.5-05-PLAN.md — Progress and report, bundled checks, publishing and phone test
 
 ### Phase 11: Owner Upload Key
 
