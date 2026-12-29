@@ -405,7 +405,12 @@ class MainActivity : NativeActivity() {
         }
     }
 
-    /** Downloads one public place file on the Rust package worker. */
+    /**
+     * Rust: `readPlacePack(address: String, limit: Int, expectedHash: String) -> byte[]` (`place_pack_fetch` in
+     * platform/android.rs), JNI signature `(Ljava/lang/String;ILjava/lang/String;)[B`. Downloads one public place
+     * file over HTTPS and blocks until done, so only the Rust package worker calls it. An empty hash skips the
+     * check (catalogue). Returns null for any failure.
+     */
     fun readPlacePack(address: String, limit: Int, expectedHash: String): ByteArray? {
         if (limit !in 1..12 * 1024 * 1024) return null
         return try {

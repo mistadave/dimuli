@@ -3,7 +3,9 @@
 //! Only the controller owns and mutates an [`AppState`], always in the UI thread. All methods here are plain
 //! Rust without any window, so the behavior can be unit-tested.
 
-use collage_core::suggest::{Criterion, Date, SuggestParams, fill_start, pick_for_start};
+use collage_core::suggest::{
+    Criterion, Date, SuggestParams, SuggestionTitle, fill_start, pick_for_start,
+};
 use collage_core::{
     Adjustments, AspectRatio, CellId, CellTransform, Collage, CoreError, DividerId, ExportOptions,
     FilterSlider, ImageId, ImageMeta, ImageSource, MAX_IMAGES, Preset, Rgba, Size, Style, Template,
@@ -289,6 +291,14 @@ pub(crate) enum ExplainPurpose {
     Request,
     /// Access or consent exists already; only storing the results is asked for.
     Storage,
+}
+
+/// The title without a place name.
+fn base_title(title: &SuggestionTitle) -> &SuggestionTitle {
+    match title {
+        SuggestionTitle::NamedPlace { original, .. } => original,
+        title => title,
+    }
 }
 
 /// Everything the UI shows.
@@ -1241,10 +1251,10 @@ impl AppState {
         self.drop_viewer();
     }
 
+    /// Only place names depend on the packs, so cards and an open preview stay until the new
+    /// result replaces the names.
     pub(crate) fn place_packs_changed(&mut self) {
-        self.gallery.clear_location_suggestions();
-        self.cancel_pending_suggestion();
-        self.drop_viewer();
+        self.gallery.outdate_suggestions();
     }
 
     /// Closes the preview: its copied list keeps titles and groups that may come from locations.
@@ -1423,10 +1433,10 @@ impl AppState {
     pub(crate) fn finish_suggest(&mut self, result: SuggestResult) -> bool {
         let gallery = &mut self.gallery;
         gallery.suggest_in_flight = false;
-        if result.seq == gallery.suggest_seq
+        let accepted = result.seq == gallery.suggest_seq
             && gallery.access.readable()
-            && self.settings.gallery.suggestions
-        {
+            && self.settings.gallery.suggestions;
+        if accepted {
             gallery.suggestions = result.suggestions;
             let count_before = gallery.suggestions.len();
             gallery
@@ -1436,6 +1446,15 @@ impl AppState {
                 gallery
                     .start_cards
                     .retain(|card| card.photos.iter().all(|id| gallery.photos.contains_key(id)));
+                for card in &mut gallery.start_cards {
+                    if let Some(new) = gallery.suggestions.iter().find(|new| {
+                        new.criterion == card.criterion
+                            && new.photos == card.photos
+                            && base_title(&new.title) == base_title(&card.title)
+                    }) {
+                        card.title.clone_from(&new.title);
+                    }
+                }
                 gallery.start_cards = fill_start(
                     &gallery.start_cards,
                     &gallery.suggestions,
@@ -1457,7 +1476,28 @@ impl AppState {
             gallery.card_keys.purge_missing(&gallery.photos);
             gallery.refresh_card_keys();
         }
-        gallery.dirty && gallery.access.readable() && self.settings.gallery.suggestions
+        let again = gallery.dirty && gallery.access.readable() && self.settings.gallery.suggestions;
+        if accepted {
+            self.rename_viewer_items();
+        }
+        again
+    }
+
+    /// The open preview keeps its copied list; only place names are taken from the new result.
+    fn rename_viewer_items(&mut self) {
+        let Some(viewer) = &mut self.viewer else {
+            return;
+        };
+        for item in &mut viewer.items {
+            let Some(title) = &mut item.title else {
+                continue;
+            };
+            if let Some(new) = self.gallery.suggestions.iter().find(|new| {
+                new.photos == item.photos && base_title(&new.title) == base_title(title)
+            }) {
+                title.clone_from(&new.title);
+            }
+        }
     }
 
     pub(crate) fn suggest_spawn_failed(&mut self) {
@@ -2990,9 +3030,10 @@ fn load_notice(unreadable: usize, too_large: usize, truncated: bool) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gallery::today_from;
     use crate::platform::{BatchKind, GalleryBatch, PhotoRecord};
     use collage_core::collage::MAX_SPACING;
-    use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo};
+    use collage_core::suggest::{FaceInfo, GeoPoint, SceneInfo, Suggestion};
     use slint::{Rgba8Pixel, SharedPixelBuffer};
     use std::collections::BTreeSet;
 
@@ -4266,6 +4307,68 @@ mod tests {
             suggestions,
             start,
         });
+    }
+
+    fn named(mut card: Suggestion, name: &str) -> Suggestion {
+        card.title = SuggestionTitle::NamedPlace {
+            name: name.into(),
+            original: Box::new(base_title(&card.title).clone()),
+        };
+        card
+    }
+
+    /// A place card on the start screen with its preview open.
+    fn viewing_a_place(card: &Suggestion) -> AppState {
+        let mut s = suggestion_state(vec![card.clone()], vec![0]);
+        let key = s.gallery.card_keys.key(&card.photos).unwrap();
+        assert!(s.view_suggestion(key));
+        s
+    }
+
+    #[test]
+    fn a_pack_change_keeps_cards_and_preview_but_rejects_the_running_result() {
+        let old = named(suggestion(Criterion::Trip, &[1, 2, 3], 1), "Alt");
+        let new = named(old.clone(), "Neu");
+        let mut s = viewing_a_place(&old);
+        s.gallery.dirty = true;
+        let running = s.begin_suggest(today_from(0, 0)).unwrap();
+
+        s.place_packs_changed();
+        assert_eq!(s.gallery.start_cards, std::slice::from_ref(&old));
+        assert_eq!(s.screen, Screen::Preview);
+
+        let again = s.finish_suggest(SuggestResult {
+            seq: running.seq,
+            suggestions: vec![new.clone()],
+            start: vec![0],
+        });
+        assert!(again, "a new run with the new packs");
+        assert_eq!(s.gallery.start_cards, std::slice::from_ref(&old));
+
+        calm_result(&mut s, vec![new.clone()]);
+        assert_eq!(s.gallery.start_cards, std::slice::from_ref(&new));
+        let viewer = s.viewer.as_ref().unwrap();
+        assert_eq!(viewer.current().unwrap().title.as_ref(), Some(&new.title));
+    }
+
+    #[test]
+    fn held_cards_take_a_new_place_name() {
+        let old = named(suggestion(Criterion::Trip, &[1, 2, 3], 1), "Alt");
+        let new = named(old.clone(), "Neu");
+        let mut s = suggestion_state(vec![old], vec![0]);
+        s.gallery.scanning = true;
+        calm_result(&mut s, vec![new.clone()]);
+        assert_eq!(s.gallery.start_cards, [new]);
+    }
+
+    #[test]
+    fn refusing_the_location_still_removes_named_cards_and_the_preview_at_once() {
+        let old = named(suggestion(Criterion::Trip, &[1, 2, 3], 1), "Alt");
+        let mut s = viewing_a_place(&old);
+        s.settings.gallery.location = LocationConsent::Granted;
+        s.set_location_enabled(false);
+        assert!(s.gallery.start_cards.is_empty() && s.gallery.suggestions.is_empty());
+        assert!(s.viewer.is_none());
     }
 
     #[test]

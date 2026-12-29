@@ -679,6 +679,11 @@ impl GalleryState {
         self.card_keys
             .clear_retired(&self.start_cards, &self.suggestions);
         self.refresh_card_keys();
+        self.outdate_suggestions();
+    }
+
+    /// Asks for new suggestions and rejects the result of a running job.
+    pub(crate) fn outdate_suggestions(&mut self) {
         self.suggest_seq = self.suggest_seq.wrapping_add(1);
         self.dirty = !self.photos.is_empty();
     }

@@ -174,7 +174,9 @@ pub fn apply_adjustments(rgba: &mut [u8], width: u32, height: u32, luts: &Filter
 | `large_preview.rs` | Scharfe Bilder der großen Vorschau: `LargeCache` (höchstens gezeigter Vorschlag und Nachbarn), ein Ladeauftrag zugleich (`LargeCommand`), `run_large` komponiert im Thread `large-preview`. Die Übergänge stehen in `state/preview.rs`, das View-Modell in `view/preview.rs`, die Anbindung in `controller/large.rs` |
 | `analysis_cache.rs` | `AnalysisCache`: Analyse- und Ortsergebnisse im Speicher, je Foto-ID mit Änderungsstempel und Größe; welche Fotos als bekannt gelten (`known`), welche Ergebnisse gespeichert werden (`complete_results`), Aufräumen nach einem vollständigen Scan (`retain`) |
 | `analysis_store.rs` | Versioniertes Speicherformat für Analyse- (`analysis.bin`) und Ortsergebnisse (`locations.bin`) mit einem Schreib-Thread (`StoreHandle`) und `model_key`; Löschen entwertet ältere Schreib- und Ladeaufträge und entfernt auch die Temp-Datei. Siehe „Speicher der Analyse“ |
-| `atomic_file.rs` | Atomares Schreiben (Temp-Datei, `sync_all`, `rename`) für Einstellungen und Speicher der Analyse |
+| `place_data.rs` | Liest die kompakten Ortsverzeichnisse (`DPL1`, begrenzt und geprüft); `Lookup` benennt die Standortgruppen eines Vorschlagslaufs aus dem Schweizer Verzeichnis und den installierten Paketen |
+| `place_packages.rs` | Länderpakete im App-Speicher: Katalog, Inventar, Auswahlen (Welt, Kontinent, Land), Laden, Löschen und Aufräumen |
+| `atomic_file.rs` | Atomares Schreiben (Temp-Datei, `sync_all`, `rename`) für Einstellungen, Speicher der Analyse und Ortspakete |
 | `texts.rs` | Vom Rust-Code erzeugte deutsche Meldungen (Texte der `.slint`-Dateien: `ui/texts.slint`) |
 | `ui/` | `app.slint` (Einstieg), `backend.slint` (`global Backend`: alle Properties/Callbacks zwischen UI und Rust), `theme.slint`, `texts.slint`, `types.slint` (Structs), je eine Komponente pro Datei |
 | `platform/mod.rs` | `trait Platform`, `enum PlatformEvent`, `post_event()` |
@@ -200,6 +202,10 @@ pub trait Platform {
     fn data_dir(&self) -> Option<PathBuf>;             // beschreibbares Verzeichnis für Einstellungen und Analyse
     fn forget_images(&self, paths: Vec<PathBuf>);      // vergisst nicht mehr genutzte Bildkopien (Android: Cache-Kopien löschen, Desktop: nichts)
     fn close_app(&self);                               // Zurück auf dem Startbildschirm beendet die App
+
+    // Ortsnamen
+    fn place_pack_fetch(&self) -> Option<Fetch>;       // HTTPS-Leser für den Paket-Thread; None (Desktop) = kein Download
+    fn swiss_place_asset(&self) -> Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>; // Leser für `places/CH.dat`
 
     // Auto-Collage
     fn gallery_access(&self) -> AccessFacts;           // Systemtatsachen, synchron
@@ -623,9 +629,11 @@ Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`
 
 ## Ortsnamen und optionale Ortsdaten
 
-Die normale Vorschlagsberechnung kann bei K3, K5 und K6 den Titel aus der Standortgruppe ergänzen. `place_data.rs` prüft das versionierte Verzeichnis, sucht nahe Siedlungen und wählt einen Namen nur bei eindeutigem Weiler beziehungsweise klarer Mehrheit in der Gruppe. `suggest_with_place_names` übergibt alle Standortgruppen eines Laufs in einem Aufruf; `Lookup::names_of` löst jede Koordinate einmal auf, Paket für Paket: jedes passende Paket wird pro Lauf einmal gelesen und immer nur eines dekodiert im Speicher gehalten. Standortentzug entfernt alte Standortvorschläge über die bestehende Berechtigungslogik. Ein Paketwechsel invalidiert die Titel, die aus diesen Daten stammen.
+Die normale Vorschlagsberechnung kann bei K3, K5 und K6 den Titel aus der Standortgruppe ergänzen. `place_data.rs` prüft das versionierte Verzeichnis, sucht nahe Siedlungen und wählt einen Namen nur bei eindeutigem Weiler beziehungsweise klarer Mehrheit in der Gruppe. Die Weiler-Regel gilt je Punkt über alle Verzeichnisse zusammen (gleichnamige Treffer, etwa ein Grenzort in zwei Paketen, sind keine Konkurrenten). `suggest_with_place_names` übergibt alle Standortgruppen eines Laufs in einem Aufruf; `Lookup::names_of` löst jede Koordinate einmal auf, Paket für Paket: jedes passende Paket wird pro Lauf einmal gelesen und immer nur eines dekodiert im Speicher gehalten. Standortentzug entfernt alte Standortvorschläge sofort über die bestehende Berechtigungslogik. Ändert sich die Menge der installierten Pakete, wird neu berechnet; Karten und offene Vorschau bleiben, bis das neue Ergebnis die Namen ersetzt, und ein Ergebnis mit den alten Paketen wird verworfen.
 
 Das Schweizer Verzeichnis liegt einmal als Android-Asset unter `places/CH.dat`. `place_packages.rs` verwaltet die optionalen Länderdateien im privaten App-Speicher. Kontinente und Welt sind Auswahlen über dieselben Länder. Android lädt die öffentliche Paketliste und die manuell gewählten Dateien über HTTPS. Ein Update aktiviert eine Datei erst nach Prüfung von Grösse, SHA-256 und Format. Der Build setzt die Paketadresse über `DIMULI_PLACE_PACK_URL`. Der Ablauf für Export und Bereitstellung steht in `tools/place-data/README.md`. `tools/place-data/countries.tsv` legt die Länderliste fest (216 Länder, Weltauswahl 68 MB), `verify.py` prüft ein Paketverzeichnis. Die App folgt keinen Weiterleitungen.
+
+**Gespeicherte Daten** (`Platform::data_dir`, Unterordner `place-packs`): `catalog.tsv` (letzte Paketliste), je Land `XX.current` (eine Zeile wie im Katalog, höchstens 1 kB) und die Daten `XX-<SHA-256>.dat`. Ein defekter Eintrag (unlesbare Zeigerdatei, fehlende Daten oder falsche Grösse) wird geloggt und übergangen; er lässt sich neu laden oder löschen. Jede Paketaktion, auch das Öffnen der Einstellungen, entfernt unter der Schreibsperre Daten- und Temp-Dateien, auf die keine Zeigerdatei verweist. Die Daten sind öffentlich und hängen an keiner Einwilligung.
 
 ## Grenzen und Konstanten (v1)
 

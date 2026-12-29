@@ -22,13 +22,14 @@ use crate::gallery::{
     analysis_window, run_analyze, run_preview, run_suggest, today_from,
 };
 use crate::images;
-use crate::place_packages::{self, Action as PackAction, Inventory};
+use crate::place_packages::{self, Action as PackAction, Inventory, Outcome};
 use crate::platform::{BatchKind, Platform, PlatformEvent};
 use crate::settings;
 use crate::state::{
     AfterSave, AppState, BackOutcome, Busy, ExportAction, ExportJob, FilterJob, FilterResult,
     Screen, ThumbnailJob, ThumbnailResult,
 };
+use crate::texts;
 use crate::ui::{AppWindow, Backend, Theme};
 use crate::view::Models;
 
@@ -1054,7 +1055,7 @@ impl Controller {
         let online = fetch.is_some() && place_packages::ROOT.is_some();
         backend.set_place_pack_online(online);
         let Some(root) = place_packages::storage(self.platform.data_dir()) else {
-            backend.set_place_pack_status("Kein App-Speicher für Ortsdaten verfügbar.".into());
+            backend.set_place_pack_status(texts::PLACES_NO_STORAGE.into());
             return;
         };
         let scope = usize::try_from(backend.get_place_pack_index())
@@ -1073,44 +1074,40 @@ impl Controller {
         backend.set_place_pack_busy(true);
         backend.set_place_pack_status(match action {
             PackAction::Read => "".into(),
-            _ => "Ortsdaten werden bearbeitet …".into(),
+            _ => texts::PLACES_BUSY.into(),
         });
         let spawned = std::thread::Builder::new()
             .name("place-packs".into())
             .spawn(move || {
-                let result = place_packages::manage(
+                let outcome = place_packages::run(
                     &root,
                     place_packages::ROOT,
                     action,
                     scope.as_ref(),
                     &fetch,
                 );
-                let inventory = place_packages::read_inventory(&root);
-                post(move |controller| {
-                    controller.place_packs_finished(action, result, inventory, online)
-                });
+                post(move |controller| controller.place_packs_finished(action, outcome, online));
             });
         if let Err(error) = spawned {
             self.place_packs_busy.set(false);
             backend.set_place_pack_busy(false);
-            backend.set_place_pack_status("Ortsdaten konnten nicht geöffnet werden.".into());
+            backend.set_place_pack_status(texts::PLACES_NOT_OPENED.into());
             log::error!("cannot start place pack worker: {error}");
         }
     }
 
-    fn place_packs_finished(
-        &self,
-        action: PackAction,
-        result: std::io::Result<()>,
-        inventory: std::io::Result<Inventory>,
-        online: bool,
-    ) {
+    fn place_packs_finished(&self, action: PackAction, outcome: Outcome, online: bool) {
         self.place_packs_busy.set(false);
         let Some(window) = self.window.upgrade() else {
             return;
         };
         let backend = window.global::<Backend>();
         backend.set_place_pack_busy(false);
+        let Outcome {
+            result,
+            inventory,
+            changed,
+        } = outcome;
         let problem = result.err().or_else(|| {
             inventory
                 .as_ref()
@@ -1118,36 +1115,32 @@ impl Controller {
                 .map(|e| std::io::Error::from(e.kind()))
         });
         if let Ok(inventory) = inventory {
+            let previous = self.place_inventory.borrow().scopes();
+            let areas = inventory.scopes();
+            let selected =
+                place_packages::reselect(&previous, backend.get_place_pack_index(), &areas);
             *self.place_inventory.borrow_mut() = inventory;
-            let areas = self.place_inventory.borrow().scopes();
             backend.set_place_pack_regions(slint::ModelRc::new(slint::VecModel::from(
                 areas
                     .iter()
                     .map(|scope| slint::SharedString::from(scope.name.as_str()))
                     .collect::<Vec<_>>(),
             )));
-            if backend.get_place_pack_index() < 0
-                || usize::try_from(backend.get_place_pack_index())
-                    .is_ok_and(|index| index >= areas.len())
-            {
-                backend.set_place_pack_index(0);
-            }
+            backend.set_place_pack_index(i32::try_from(selected).unwrap_or(0));
         }
         self.sync_place_pack_selection();
-        if let Some(error) = problem {
+        let status = if let Some(error) = problem {
             log::error!("cannot manage place packs: {error}");
-            backend.set_place_pack_status(
-                "Vorgang fehlgeschlagen. Bereits installierte Ortsdaten bleiben verfügbar.".into(),
-            );
+            texts::PLACES_FAILED
         } else if !online {
-            backend
-                .set_place_pack_status("Download-Katalog in diesem Build nicht verfügbar.".into());
+            texts::PLACES_NO_CATALOG
         } else if matches!(action, PackAction::Refresh) {
-            backend.set_place_pack_status("Paketliste ist aktuell.".into());
+            texts::PLACES_UP_TO_DATE
         } else {
-            backend.set_place_pack_status("".into());
-        }
-        if matches!(action, PackAction::Install | PackAction::Remove) {
+            ""
+        };
+        backend.set_place_pack_status(status.into());
+        if changed {
             self.state.borrow_mut().place_packs_changed();
             self.refresh();
             self.schedule_suggest();
@@ -1167,13 +1160,13 @@ impl Controller {
             .as_ref()
             .map_or((0, 0, 0), |area| inventory.sizes(area));
         backend.set_place_pack_installable(remaining > 0 && backend.get_place_pack_online());
-        backend.set_place_pack_removable(installed > 0);
+        backend
+            .set_place_pack_removable(area.as_ref().is_some_and(|area| inventory.removable(area)));
         backend.set_place_pack_size(
-            format!(
-                "Download {} KB · installiert {} KB · Updates {}",
+            texts::place_pack_size(
                 remaining.div_ceil(1_000),
                 installed.div_ceil(1_000),
-                updates
+                updates,
             )
             .into(),
         );

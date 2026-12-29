@@ -210,6 +210,8 @@ impl Platform for AndroidPlatform {
         let activity = self
             .with_activity(|env, activity| env.new_global_ref(activity))
             .ok()?;
+        // Kotlin: `readPlacePack(address: String, limit: Int, expectedHash: String): ByteArray?`,
+        // JNI signature `(Ljava/lang/String;ILjava/lang/String;)[B`; blocks, null on failure.
         Some(Box::new(move |url, max, hash| {
             let result = JavaVM::singleton().and_then(|vm| {
                 vm.attach_current_thread(|env| {

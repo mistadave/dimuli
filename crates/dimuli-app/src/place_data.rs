@@ -116,34 +116,54 @@ fn group_name(
     (total >= 2 && total * 3 >= located * 2).then_some(name)
 }
 
-fn closest(directory: &Directory, point: GeoPoint) -> Option<(&Place, f64)> {
-    let mut hamlet: Option<(&Place, f64)> = None;
-    let mut next_hamlet = f64::INFINITY;
-    let mut settlement: Option<(&Place, f64)> = None;
-    for (place, distance) in directory.nearby(point) {
-        if place.kind == 4 {
-            if let Some((best, best_distance)) = hamlet {
-                if distance < best_distance {
-                    if best.name != place.name {
-                        next_hamlet = next_hamlet.min(best_distance);
-                    }
-                    hamlet = Some((place, distance));
-                } else if best.name != place.name {
-                    next_hamlet = next_hamlet.min(distance);
-                }
-            } else {
-                hamlet = Some((place, distance));
-            }
-        } else if settlement.is_none_or(|(_, best)| distance < best) {
-            settlement = Some((place, distance));
-        }
-    }
-    let unambiguous_hamlet = hamlet.filter(|(_, distance)| distance + 80.0 < next_hamlet);
-    unambiguous_hamlet.or(settlement)
+/// Candidates for the name of one point, collected over any number of directories. The hamlet
+/// rule is decided once over all of them, so a border does not change what counts as ambiguous.
+#[derive(Default)]
+struct Candidates {
+    hamlet: Option<(Arc<str>, f64)>,
+    /// Distance to the nearest hamlet named differently from `hamlet`.
+    rival_m: Option<f64>,
+    settlement: Option<(Arc<str>, f64)>,
 }
 
-/// The nearest named place of a point and its distance in metres.
-type Nearest = Option<(Arc<str>, f64)>;
+impl Candidates {
+    /// Between equally near places the one added first stays. The same name is never a rival,
+    /// because neighbouring packs may both hold a place at their border.
+    fn add(&mut self, directory: &Directory, point: GeoPoint) {
+        for (place, distance) in directory.nearby(point) {
+            if place.kind != 4 {
+                if self.settlement.as_ref().is_none_or(|(_, m)| distance < *m) {
+                    self.settlement = Some((Arc::clone(&place.name), distance));
+                }
+                continue;
+            }
+            let rival = match &self.hamlet {
+                Some((name, best)) if distance < *best => {
+                    let rival = (*name != place.name).then_some(*best);
+                    self.hamlet = Some((Arc::clone(&place.name), distance));
+                    rival
+                }
+                Some((name, _)) => (*name != place.name).then_some(distance),
+                None => {
+                    self.hamlet = Some((Arc::clone(&place.name), distance));
+                    None
+                }
+            };
+            if let Some(rival) = rival {
+                self.rival_m = Some(self.rival_m.map_or(rival, |m| m.min(rival)));
+            }
+        }
+    }
+
+    /// An unambiguous hamlet, otherwise the nearest larger settlement.
+    fn name(self) -> Option<Arc<str>> {
+        let rival_m = self.rival_m;
+        self.hamlet
+            .filter(|(_, distance)| rival_m.is_none_or(|rival| distance + 80.0 < rival))
+            .or(self.settlement)
+            .map(|(name, _)| name)
+    }
+}
 
 /// Names points for one suggestion run.
 ///
@@ -155,7 +175,7 @@ pub(crate) struct Lookup<'a> {
     root: Option<PathBuf>,
     packs: Vec<Pack>,
     /// One answer per distinct coordinate, misses included.
-    names: HashMap<(u64, u64), Nearest>,
+    names: HashMap<(u64, u64), Option<Arc<str>>>,
     #[cfg(test)]
     reads: usize,
 }
@@ -201,30 +221,36 @@ impl<'a> Lookup<'a> {
     }
 
     fn resolved(&self, point: GeoPoint) -> Option<Arc<str>> {
-        let (name, _) = self.names.get(&key(point))?.as_ref()?;
-        Some(Arc::clone(name))
+        self.names.get(&key(point))?.clone()
     }
 
     fn resolve(&mut self, points: impl Iterator<Item = GeoPoint>) {
         let mut fresh = Vec::new();
         for point in points {
             if let Entry::Vacant(slot) = self.names.entry(key(point)) {
-                slot.insert(
-                    self.swiss
-                        .and_then(|directory| closest(directory, point))
-                        .map(|(place, distance)| (Arc::clone(&place.name), distance)),
-                );
-                fresh.push(point);
+                slot.insert(None);
+                let mut candidates = Candidates::default();
+                if let Some(directory) = self.swiss {
+                    candidates.add(directory, point);
+                }
+                fresh.push((point, candidates));
             }
         }
+        self.add_packs(&mut fresh);
+        for (point, candidates) in fresh {
+            self.names.insert(key(point), candidates.name());
+        }
+    }
+
+    fn add_packs(&mut self, fresh: &mut [(GeoPoint, Candidates)]) {
         let Some(root) = self.root.as_ref() else {
             return;
         };
         // The inventory order decides between equally near places, so keep it.
         for pack in &self.packs {
             let mut wanted = fresh
-                .iter()
-                .filter(|point| pack.overlaps(**point))
+                .iter_mut()
+                .filter(|(point, _)| pack.overlaps(*point))
                 .peekable();
             if wanted.peek().is_none() {
                 continue;
@@ -233,20 +259,13 @@ impl<'a> Lookup<'a> {
             {
                 self.reads += 1;
             }
-            let directory = match pack.read_directory(root) {
-                Ok(directory) => directory,
-                Err(error) => {
-                    log::error!("could not open an installed place pack: {error}");
-                    continue;
+            match pack.read_directory(root) {
+                Ok(directory) => {
+                    for (point, candidates) in wanted {
+                        candidates.add(&directory, *point);
+                    }
                 }
-            };
-            for &point in wanted {
-                if let Some((place, distance)) = closest(&directory, point)
-                    && let Some(best) = self.names.get_mut(&key(point))
-                    && best.as_ref().is_none_or(|(_, other)| distance < *other)
-                {
-                    *best = Some((Arc::clone(&place.name), distance));
-                }
+                Err(error) => log::error!("could not open an installed place pack: {error}"),
             }
         }
     }
@@ -310,15 +329,15 @@ mod tests {
                 name: Arc::from("Dorf"),
             },
         ]);
-        assert_eq!(
-            closest(&directory, point(8.0002))
-                .map(|(place, _)| place.name.to_string())
-                .as_deref(),
-            Some("Dorf")
-        );
+        let closest = |directory: &Directory, at| {
+            let mut candidates = Candidates::default();
+            candidates.add(directory, at);
+            candidates.name()
+        };
+        assert_eq!(closest(&directory, point(8.0002)).as_deref(), Some("Dorf"));
         directory.0.remove(1);
         assert_eq!(
-            closest(&directory, point(8.0002)).map(|(place, _)| place.name.as_ref()),
+            closest(&directory, point(8.0002)).as_deref(),
             Some("Weiler A")
         );
         assert!(closest(&directory, point(9.0)).is_none());
@@ -337,18 +356,26 @@ mod tests {
 
         /// Installs a pack of villages, sorted by latitude, whose bounding box covers Europe.
         fn install(&self, code: &str, places: &[(f64, f64, &str)]) -> io::Result<()> {
+            let places: Vec<_> = places
+                .iter()
+                .map(|&(lat, lon, n)| (lat, lon, 3, n))
+                .collect();
+            self.install_kinds(code, &places)
+        }
+
+        fn install_kinds(&self, code: &str, places: &[(f64, f64, u8, &str)]) -> io::Result<()> {
             let mut data = b"DPL1".to_vec();
             data.extend(
                 u32::try_from(places.len())
                     .map_err(|_| invalid())?
                     .to_le_bytes(),
             );
-            for &(lat, lon, name) in places {
+            for &(lat, lon, kind, name) in places {
                 #[allow(clippy::cast_possible_truncation)]
                 for degrees in [lat, lon] {
                     data.extend(((degrees * LATITUDE_SCALE).round() as i32).to_le_bytes());
                 }
-                data.extend([3, u8::try_from(name.len()).map_err(|_| invalid())?]);
+                data.extend([kind, u8::try_from(name.len()).map_err(|_| invalid())?]);
                 data.extend(name.as_bytes());
             }
             let hash = "a".repeat(64);
@@ -441,7 +468,10 @@ mod tests {
         let root = PackRoot::new("corrupt")?;
         root.install("AA", &[(46.0, 8.0, "Alpha")])?;
         root.install("BB", &[(46.0, 8.001, "Beta")])?;
-        std::fs::write(root.0.join(format!("BB-{}.dat", "a".repeat(64))), b"broken")?;
+        // Of the right size, so that only reading it shows the damage.
+        let file = root.0.join(format!("BB-{}.dat", "a".repeat(64)));
+        let size = std::fs::read(&file)?.len();
+        std::fs::write(file, vec![0; size])?;
         let a = photo(46.0, 8.001);
         let mut lookup = Lookup::new(None, Some(&root.0));
         assert_eq!(names(&mut lookup, &[&[&a, &a]]), [Some("Alpha".to_owned())]);
@@ -465,6 +495,63 @@ mod tests {
             [None, None]
         );
         assert_eq!(lookup.reads, 0);
+        Ok(())
+    }
+
+    /// Names a point north of which two packs hold places; offsets are in metres.
+    fn border_name(
+        test: &str,
+        first: &[(f64, u8, &str)],
+        second: &[(f64, u8, &str)],
+    ) -> io::Result<Option<String>> {
+        let root = PackRoot::new(test)?;
+        for (code, places) in [("AA", first), ("BB", second)] {
+            let places: Vec<_> = places
+                .iter()
+                .map(|&(metres, kind, name)| (46.0 + metres / 111_195.0, 8.0, kind, name))
+                .collect();
+            root.install_kinds(code, &places)?;
+        }
+        let name = Lookup::new(None, Some(&root.0)).name_at(GeoPoint {
+            lat: 46.0,
+            lon: 8.0,
+        });
+        Ok(name.map(|name| name.to_string()))
+    }
+
+    #[test]
+    fn hamlets_of_two_packs_can_make_each_other_ambiguous() -> io::Result<()> {
+        let name = border_name(
+            "rivals",
+            &[(100.0, 4, "West"), (900.0, 3, "Dorf")],
+            &[(120.0, 4, "Ost")],
+        )?;
+        assert_eq!(name.as_deref(), Some("Dorf"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_unambiguous_hamlet_beats_a_nearer_village_of_another_pack() -> io::Result<()> {
+        let name = border_name("village", &[(200.0, 4, "Weiler")], &[(150.0, 3, "Dorf")])?;
+        assert_eq!(name.as_deref(), Some("Weiler"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_border_hamlet_held_by_two_packs_is_no_rival_of_itself() -> io::Result<()> {
+        let name = border_name(
+            "duplicate",
+            &[(100.0, 4, "Grenze"), (900.0, 3, "Dorf")],
+            &[(105.0, 4, "Grenze")],
+        )?;
+        assert_eq!(name.as_deref(), Some("Grenze"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_distant_rival_hamlet_of_another_pack_does_not_count() -> io::Result<()> {
+        let name = border_name("distant", &[(100.0, 4, "West")], &[(190.0, 4, "Ost")])?;
+        assert_eq!(name.as_deref(), Some("West"));
         Ok(())
     }
 }
