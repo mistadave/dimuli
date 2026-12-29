@@ -133,7 +133,7 @@ Recent decisions affecting current work:
 - [Tooling]: Phases 1-4 have no `.planning/phases/` directories or plan files; progress tooling that counts from disk may report 0 of 8 until phases are materialized
 - [Docs]: RESOLVED 2026-11-15 (Phase 7) — `CLAUDE.md` documents `cargo ndk` + Gradle; `.claude/agents/*` Android check fixed
 - [Phase 10.3]: The Android background pass can stop after 20 consecutive image load failures. See WR-01 in the phase review.
-- 10.4-04 acceptance: suggestions take about 13 s with all place packs installed (1 s without), and the photo explainer still claims dimuli has no internet access (ui/texts.slint:78). See 10.4-MEASUREMENTS.md.
+- 10.4-04 acceptance: waiting for the owner. The two failed points (13 s with all place packs, wrong internet statement) are fixed in 5139ad8 and re-checked on the emulator at 9fff488. See 10.4-MEASUREMENTS.md.
 
 ## Deferred Items
 
@@ -147,5 +147,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 Last session: 2026-12-29T11:13:58.472Z
 Stopped at: 10.4-04 tasks 1 and 2 committed, waiting at the task 3 human checkpoint
-Next action: Owner acceptance of plan 10.4-04 (two open deviations in 10.4-MEASUREMENTS.md). The owner will choose hosting later.
+Next action: Owner acceptance of plan 10.4-04 (re-test results in 10.4-MEASUREMENTS.md). The owner will choose hosting later.
 Resume file: .planning/phases/10.4-place-names-from-openstreetmap/10.4-04-PLAN.md

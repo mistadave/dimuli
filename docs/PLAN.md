@@ -134,7 +134,7 @@ erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schr
   - Foto-Koordinaten bleiben auf dem Gerät. Das Schweizer Ortsverzeichnis ist mitgeliefert. Namen erscheinen bei „Gleicher Ort“, „Reisen“ und „Immer wieder hier“. Bei uneindeutiger Zuordnung bleibt der bisherige Titel.
   - Einzelne Länder, Kontinente und die Welt sind als optionale Ortsdaten vorgesehen. Die Einstellungen zeigen Grösse und Updates. Download, Update und Löschen werden manuell ausgelöst. Alle Pakete verwenden dieselben Ortsarten inklusive benannter Weiler.
   - Die Paketverwaltung wird zuerst lokal geprüft. Der vollständige Katalog (216 Länder, 68 MB) ist als Testbereitstellung geprüft; Hosting und Produktionskatalog stehen aus. Rund 500 KB sind ein flexibler Richtwert für den Zuwachs des initialen Release-APKs.
-  - Stand 29.12.2026: im Emulator geprüft, Abnahme durch den Besitzer offen. Vor der Abnahme zu entscheiden: Vorschläge brauchen mit installierten Weltpaketen rund 13 s statt 1 s, und die Foto-Erklärung behauptet noch, dimuli habe keinen Internetzugriff (siehe `.planning/phases/10.4-place-names-from-openstreetmap/10.4-MEASUREMENTS.md`).
+  - Stand 29.12.2026: im Emulator geprüft, Abnahme durch den Besitzer offen. Die in der ersten Abnahme nicht bestandenen Punkte sind behoben: Erste Vorschläge mit installierten Weltpaketen nach rund 1,3 s statt 13 s (ohne Pakete 1,1 s), und die Foto-Erklärung nennt die Internetnutzung für Ortsdaten (siehe `.planning/phases/10.4-place-names-from-openstreetmap/10.4-MEASUREMENTS.md`).
 
 ## Versionierung
 
