@@ -8,7 +8,7 @@ The source of the Swiss directory is the [Geoapify Swiss OSM archive](https://ww
 The imported archive has SHA-256 `1cbece6fdc4143bbbc99405a57a921cf93cb759dc4ff7fca7e44d08fe8d65ed9`.
 The adapted database is published as the Swiss package in `data/places`
 (`CH-<sha256>.dat`), under the same license. Switzerland is a normal country
-package like the others and no longer meant to be shipped with the app.
+package like the others and is not shipped with the app.
 
 A single archive can be exported on its own:
 

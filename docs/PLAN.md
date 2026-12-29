@@ -137,7 +137,9 @@ erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schr
   - Vom Besitzer am 29.12.2026 auf dem OnePlus 9 Pro abgenommen (Version 0.5.0). Erste Vorschläge dort nach 0,8 s (9349 Fotos), im Emulator mit installierten Weltpaketen nach rund 1,3 s. Release-APK +850 KB. Paket-Download, Update und Löschen sind nur im Emulator mit einem Testserver geprüft.
   - **Offen:** Hosting, Produktionskatalog und Bedienung der Downloads (Meilenstein 18); Release-APK auf einem Gerät (Phase 11). Einzelnachweise: `.planning/phases/10.4-place-names-from-openstreetmap/10.4-MEASUREMENTS.md`.
 - [ ] 18. **Ortsdaten in der App laden** (Besitzer, 29.12.2026; GSD-Phase 10.5, Version 0.5.1): Die Auswahl weiterer OpenStreetMap-Daten (Länder, Kontinente, Welt) erscheint in den Einstellungen der ausgelieferten App. Die Auswahl ist seit Meilenstein 17 eingebaut, bleibt ohne Paketadresse aber ausgeblendet.
-  - Umfang: Host wählen (offen) und Pakete nach Freigabe veröffentlichen, Paketadresse in allen Builds, installierte Länder kennzeichnen, Rückfrage vor grossen Downloads, Fortschritt und Abbruch, Prüfung auf dem Telefon.
+  - Umfang: Pakete nach Freigabe unter `https://dimuli.dstaeheli.ch/places` veröffentlichen (Tag `maps-JJJJ-MM-TT`), Paketadresse in allen Builds, installierte Länder kennzeichnen, Rückfrage vor grossen Downloads, Fortschritt und Abbruch, Prüfung auf dem Telefon.
+  - Die Schweiz ist nicht mehr in der App enthalten, sondern ein Paket wie jedes andere (Besitzer, 29.12.2026; ersetzt die Angabe bei Meilenstein 17). Der Katalog umfasst damit 217 Länder und 69 MB. Nach dem Update von 0.5.0 gibt es Schweizer Ortsnamen erst, wenn das Paket geladen ist.
+  - „Ortsdaten verwalten“ hat keinen eigenen Abschnitt für installierte Länder. Kontinente und Welt zeigen „Nicht geladen“, „Teilweise installiert“ oder „Installiert“.
 
 ## Versionierung
 
