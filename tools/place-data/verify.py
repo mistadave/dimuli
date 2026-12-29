@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Check a package directory against its catalogue, as the app would read it."""
+
+import argparse
+from collections import Counter
+import hashlib
+from pathlib import Path
+import struct
+
+from catalog import GROUPS, MAX_CATALOG_BYTES, MAX_ENTRIES
+from export import SCALE
+
+MAX_PACK_BYTES = 12 * 1024 * 1024
+MAX_RECORDS = 500_000
+
+
+def read_package(path):
+    data = path.read_bytes()
+    magic, count = struct.unpack_from("<4sI", data)
+    if magic != b"DPL1" or count > MAX_RECORDS or len(data) > MAX_PACK_BYTES:
+        raise ValueError(f"{path.name}: unsupported header or size")
+    offset, previous, rows = 8, -91 * SCALE, []
+    for _ in range(count):
+        lat, lon, kind, length = struct.unpack_from("<iiBB", data, offset)
+        offset += 10
+        name = data[offset:offset + length].decode("utf-8")
+        offset += length
+        if not (previous <= lat <= 90 * SCALE and abs(lon) <= 180 * SCALE and 1 <= kind <= 4
+                and len(name.encode("utf-8")) == length <= 240 and name.strip()):
+            raise ValueError(f"{path.name}: invalid record")
+        previous = lat
+        rows.append((lat, lon))
+    if offset != len(data):
+        raise ValueError(f"{path.name}: trailing bytes")
+    return data, rows
+
+
+def check(directory, catalogue):
+    """Return (code, continent, bytes, records) for every entry of the catalogue."""
+    raw = catalogue.read_bytes()
+    lines = raw.decode("utf-8").splitlines()
+    if len(raw) > MAX_CATALOG_BYTES or not lines or lines[0] != "DPC1" or len(lines) > MAX_ENTRIES + 1:
+        raise ValueError("unsupported catalogue")
+    if "OpenStreetMap" not in (directory / "NOTICE.txt").read_text(encoding="utf-8"):
+        raise ValueError("NOTICE.txt lacks the attribution")
+    entries = []
+    for line in lines[1:]:
+        code, continent, _, size, digest, *bounds = line.split("\t")
+        if continent not in GROUPS or len(bounds) != 4:
+            raise ValueError(f"{code}: invalid row")
+        data, rows = read_package(directory / f"{code}-{digest}.dat")
+        if len(data) != int(size) or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"{code}: size or checksum differs")
+        real = [min(row[0] for row in rows), min(row[1] for row in rows),
+                max(row[0] for row in rows), max(row[1] for row in rows)]
+        if [f"{value / SCALE:.5f}" for value in real] != bounds:
+            raise ValueError(f"{code}: bounds differ")
+        entries.append((code, continent, len(data), len(rows)))
+    if any(count > 1 for count in Counter(entry[0] for entry in entries).values()):
+        raise ValueError("duplicate country")
+    return entries
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--catalogue", type=Path, help="default: catalog.tsv in the directory")
+    args = parser.parse_args()
+    entries = check(args.directory, args.catalogue or args.directory / "catalog.tsv")
+    print("group\tpackages\tbytes\trecords")
+    for group in GROUPS + ("world",):
+        chosen = [entry for entry in entries if group == "world" or entry[1] == group]
+        print(f"{group}\t{len(chosen)}\t{sum(e[2] for e in chosen)}\t{sum(e[3] for e in chosen)}")
+
+
+if __name__ == "__main__":
+    main()

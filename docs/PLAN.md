@@ -130,10 +130,14 @@ erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schr
   - Vom Besitzer am 24.12.2026 abgenommen („ok passt so“, Version 0.4.0). Umgesetzt: Motive am Bildinhalt für „In den Bergen“ (auch ohne GPS), „Am Strand“, „In der Stadt“, „Seen & Flüsse“, „Wald & Natur“, „Tiere“, „Essen & Getränke“ und „Abendstimmung“ (Bild oder Sonnenstand), Gruppen ab 3 Fotos (Ausflug vor Monat); GPS und Bilderkennung für die ganze Bibliothek (zuerst die letzten 24 Monate, der Rest im Hintergrund); die Grenze von 180 s für den Erstscan gilt nicht mehr. Schwellen nach Sichtprüfung: 0,90, Tiere und Essen & Getränke 0,80.
   - Gemessen (24.12.2026, Debug-Builds): OnePlus 9 Pro mit 9349 Fotos: erster Scan 50,8 s (952 Fotos), erste Vorschläge 0,5 s, übrige Orte 15,3 s, ältere Fotos einmalig 569 s, Neustart ohne neue Analyse, Spitzenspeicher 361–369 MB, einmal 462 MB (Grenze 400 MB; Ursache offen, vom Besitzer vorerst hingenommen). Emulator API 36 mit 3000 Testfotos: 2986 analysiert, 275,8 s, Spitze 315 MB, kein ANR; erste Vorschläge nach Neustart 2,5 s (Ziel 2 s dort verfehlt). Starttest auf API 33/36/37, Widerruf der Berechtigungen auf dem Emulator, Unit-Tests.
   - **Nicht geprüft:** Präzision und Trefferquote der Motive; signierte Release-APK (Grösse, Start), verschoben in die Phase Signierung/Play Store (Phase 11); Entzug einer Berechtigung bei offener Vorschau; Teilzugriff mit einzelnen Fotos; Katalog über alle Motive auf API 33/37; neuer Text zu den Ortsdaten auf dem Gerät; die letzten Korrekturen an der Hintergrundanalyse ohne erneutes Code-Review.
-- [ ] 17. **Ortsnamen mit OpenStreetMap** (Besitzer, 21.12.2026; GSD-Phase 10.4, baut auf 16 auf; für später, blockiert den Play Store nicht): Vorschläge mit Ortsbezug zeigen den Ortsnamen, z. B. „Grindelwald · Juli 2026“ statt „Gleicher Ort · Juli 2026“.
-  - Vorab entscheidet der Besitzer: **offline** (Ortsdaten aus OpenStreetMap in der App; weiterhin kein Internet, aber grössere App) oder **online** (Kartendienst; braucht die `INTERNET`-Berechtigung und sendet Koordinaten der Fotos an Dritte, also eigene Zustimmung und neue Datenschutz-Texte). Empfehlung: offline.
-  - Vorab klären: Lizenz und Quellenangabe von OpenStreetMap (ODbL), Datengrösse je Abdeckung (Schweiz, Europa, Welt), Wahl des passenden Namens (Dorf, Stadt, Region, Gipfel).
-  - Der Hinweis „Deshalb zeigt dimuli auch keine Ortsnamen an“ im Zustimmungstext muss dann angepasst werden.
+- [x] 17. **Ortsnamen mit OpenStreetMap** (Besitzer, 21.12.2026; GSD-Phase 10.4, baut auf 16 auf; für später, blockiert den Play Store nicht): Vorschläge mit Ortsbezug zeigen den Ortsnamen, z. B. „Grindelwald · Juli 2026“ statt „Gleicher Ort · Juli 2026“.
+  - Foto-Koordinaten bleiben auf dem Gerät. Das Schweizer Ortsverzeichnis ist mitgeliefert. Namen erscheinen bei „Gleicher Ort“, „Reisen“ und „Immer wieder hier“. Bei uneindeutiger Zuordnung bleibt der bisherige Titel.
+  - Einzelne Länder, Kontinente und die Welt sind als optionale Ortsdaten vorgesehen. Die Einstellungen zeigen Grösse und Updates. Download, Update und Löschen werden manuell ausgelöst. Alle Pakete verwenden dieselben Ortsarten inklusive benannter Weiler.
+  - Die Paketverwaltung wird zuerst lokal geprüft. Der vollständige Katalog (216 Länder, 68 MB) ist als Testbereitstellung geprüft; Hosting und Produktionskatalog stehen aus. Rund 500 KB sind ein flexibler Richtwert für den Zuwachs des initialen Release-APKs.
+  - Vom Besitzer am 29.12.2026 auf dem OnePlus 9 Pro abgenommen (Version 0.5.0). Erste Vorschläge dort nach 0,8 s (9349 Fotos), im Emulator mit installierten Weltpaketen nach rund 1,3 s. Release-APK +850 KB. Paket-Download, Update und Löschen sind nur im Emulator mit einem Testserver geprüft.
+  - **Offen:** Hosting, Produktionskatalog und Bedienung der Downloads (Meilenstein 18); Release-APK auf einem Gerät (Phase 11). Einzelnachweise: `.planning/phases/10.4-place-names-from-openstreetmap/10.4-MEASUREMENTS.md`.
+- [ ] 18. **Ortsdaten in der App laden** (Besitzer, 29.12.2026; GSD-Phase 10.5, Version 0.5.1): Die Auswahl weiterer OpenStreetMap-Daten (Länder, Kontinente, Welt) erscheint in den Einstellungen der ausgelieferten App. Die Auswahl ist seit Meilenstein 17 eingebaut, bleibt ohne Paketadresse aber ausgeblendet.
+  - Umfang: Host wählen (offen) und Pakete nach Freigabe veröffentlichen, Paketadresse in allen Builds, installierte Länder kennzeichnen, Rückfrage vor grossen Downloads, Fortschritt und Abbruch, Prüfung auf dem Telefon.
 
 ## Versionierung
 
@@ -150,6 +154,7 @@ gesetzt, um das Update der App zu prüfen; 0.3.1 folgte am selben Tag nach der A
 0.4.0 (`versionCode 6`) folgte am 24.12.2026 nach der Abnahme von Meilenstein 16.
 0.4.1 (`versionCode 7`) folgte am selben Tag auf Wunsch des Besitzers mit dem endgültigen App-Icon und der Kachelübersicht „Mehr Vorschläge“.
 0.4.2 (`versionCode 8`) folgte am selben Tag für den ersten signierten Release-Build über GitHub Actions; an der App selbst änderte sich nichts.
+0.5.0 (`versionCode 9`) folgte am 29.12.2026 nach der Abnahme von Meilenstein 17.
 
 ## Wichtige Abhängigkeiten
 `slint` (+ `slint-build`), `image`, `tract-onnx` (Bilderkennung, ohne Standard-Features), `jni`, `android_logger`, `log`, `thiserror`; nur auf dem Desktop: `env_logger`.

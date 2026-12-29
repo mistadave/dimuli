@@ -43,8 +43,8 @@ android {
         applicationId = "ch.staeheli.dimuli"
         minSdk = 33
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.4.2"
+        versionCode = 9
+        versionName = "0.5.0"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
@@ -132,6 +132,7 @@ val buildRust = tasks.register<Exec>("buildRust") {
         }
     ).withPropertyName("rustSources").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("rustAbis", rustAbis)
+    inputs.property("placePackUrl", providers.environmentVariable("DIMULI_PLACE_PACK_URL").orElse(""))
     inputs.property("gitCommit", providers.of(GitState::class) {
         parameters.repository.set(rootProject.layout.projectDirectory.dir(".."))
     })

@@ -115,6 +115,14 @@ export global Backend {
     // Settings: "analyse again" is offered, and no scan runs so it can be tapped.
     in property <bool> reanalyse-visible;
     in property <bool> reanalyse-enabled;
+    in property <[string]> place-pack-regions;
+    in-out property <int> place-pack-index;
+    in property <string> place-pack-status;
+    in property <string> place-pack-size;
+    in property <bool> place-pack-busy;
+    in property <bool> place-pack-online;
+    in property <bool> place-pack-installable;
+    in property <bool> place-pack-removable;
 
     // --- actions to Rust ---
     callback pick-images();
@@ -227,4 +235,8 @@ export global Backend {
     callback location-toggled(bool);
     callback open-permissions();
     callback reanalyse();
+    callback place-pack-refresh();
+    callback place-pack-selected();
+    callback place-pack-install();
+    callback place-pack-remove();
 }

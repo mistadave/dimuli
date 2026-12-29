@@ -9,10 +9,10 @@ die offizielle Play-Console-Hilfe prüfen.
 |---|---|---|
 | `applicationId` | `ch.staeheli.dimuli` | bleibt für immer die Store-Identität |
 | `targetSdk` / `minSdk` | 37 / 33 | Play verlangt seit 31.08.2026 mindestens API 36 → erfüllt |
-| Berechtigungen | genau drei, nur auf Wunsch: `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION` (Menge von `check-apk.sh` geprüft); keine `INTERNET`-Berechtigung | Erklärung zur Foto-Berechtigung in der Play Console nötig; Datensicherheit weiterhin „keine Daten erhoben“, siehe S4 und Risiken |
+| Berechtigungen | Drei Medienberechtigungen auf Wunsch (`READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION`) plus `INTERNET` für optionale Ortsdatenpakete. `check-apk.sh` prüft die genaue Menge. | Erklärung zur Foto-Berechtigung in der Play Console nötig. Angaben zum Paketserver vor Veröffentlichung prüfen (S4). |
 | 16-KB-Seiten | erfüllt (`check-apk.sh`) | Pflicht für native Bibliotheken |
 | Build | Debug-APK sowie signierte Release-APK und AAB mit eigenem Upload-Schlüssel (lokal gebaut am 24.12.2026) | Release-**AAB**, eigener Upload-Schlüssel |
-| Version | `versionCode 8`, `versionName 0.4.2` | jede Store-Version braucht einen höheren `versionCode` |
+| Version | `versionCode 9`, `versionName 0.5.0` | jede Store-Version braucht einen höheren `versionCode` |
 | Icon | endgültiges Icon (adaptiv, mit einfarbiger Variante) | 512×512-PNG liegt in `design/icon/play-store-512.png` |
 | Slint-Lizenz | Royalty-free 2.0, `AboutSlint` auf dem Info-Bildschirm (Zahnrad auf dem Start → Einstellungen → Info) | Attribution vorhanden; bleibt Pflicht |
 | Lizenz eigener Code | Apache-2.0 (`LICENSE`, `Cargo.toml`), festgelegt am 16.11.2026 | erledigt |
@@ -101,11 +101,10 @@ die offizielle Play-Console-Hilfe prüfen.
 - Abschließender Gerätetest auf API 33/34/36/37 (Emulator) und auf dem OnePlus; Speicher mit 36 Bildern.
 
 ### S4. Rechtliches und Formulare in der Play Console
-- **Datenschutzerklärung** (öffentliche URL, Pflicht für alle Apps): dimuli sammelt und sendet nichts,
-  hat keine Internet-Berechtigung, Bilder bleiben auf dem Gerät. Schweizer DSG und DSGVO kurz abdecken.
-- **Datensicherheit** (Data safety): „Es werden keine Daten erhoben oder geteilt.“
+- **Datenschutzerklärung** (öffentliche URL, Pflicht für alle Apps): Bilder und Koordinaten bleiben auf dem Gerät. Bei optionalen Ortsdaten-Downloads erhält der Paketserver die Anfrage für die Paketliste oder die ausgewählten Länderdateien. Betreiber, technische Verbindungsdaten und deren Verarbeitung vor Veröffentlichung dokumentieren. Die Anfragen enthalten die IP-Adresse und den Android-Standard-`User-Agent` (Android-Version, Gerätemodell, Build), sonst keine Angaben zu Fotos oder Orten. Die Datenschutzerklärung muss zum Text der Foto-Erklärung in der App passen: Fotos und Ergebnisse verlassen das Gerät nie, Internet nutzt die App nur beim Laden von Ortsdaten in den Einstellungen.
+- **Datensicherheit** (Data safety): Die Angaben anhand der Konfiguration des Paketservers vor Veröffentlichung prüfen.
 - **Fakten zur Auto-Collage** für Datenschutzerklärung und Formular:
-  - Alles wird auf dem Gerät verarbeitet; ohne `INTERNET`-Berechtigung kann die App nichts senden.
+  - Vorschläge und Ortsnamensuche werden auf dem Gerät verarbeitet. Die Internetverbindung dient der Paketliste und den vom Nutzer gewählten Ortsdaten-Downloads und Updates.
   - Zugriff nur auf Wunsch, nach einem eigenen Erklärbildschirm; die App funktioniert auch ohne.
   - Gelesen werden Aufnahmezeit, Größe, Favoriten-Markierung, Albumname, Objektivname und kleine Vorschaubilder für Farben,
     Motive und Gesichter (Anzahl und Größe, keine Personenerkennung), von der ganzen Bibliothek. Natur- und Motivwerte
@@ -118,7 +117,7 @@ die offizielle Play-Console-Hilfe prüfen.
     die Orte beim Ausschalten der Ortsdaten oder Entzug des Ortsrechts. Bei „Nur ausgewählte Fotos“ entfernt der nächste
     vollständige Scan die Einträge abgewählter Fotos. Daneben bleiben Einstellungen und Zustimmungen gespeichert. Vorschaubilder
     liegen vorübergehend im App-Cache; sie werden beim nächsten App-Start und beim Ausschalten der Vorschläge gelöscht.
-  - „Datensicherheit“ bleibt „keine Daten erhoben oder geteilt“, weil nichts das Gerät verlässt.
+  - Die Paketverwaltung sendet weder Fotos noch Foto-Koordinaten an den Server.
 - **Foto- und Video-Berechtigungen:** Erklärung in der Play Console ausfüllen, warum `READ_MEDIA_IMAGES` nötig ist (Vorschläge brauchen die ganze
   Galerie, der Photo Picker reicht dafür nicht). Aktuelle Regel vorher prüfen.
 - **Inhaltseinstufung** (IARC-Fragebogen): ohne problematische Inhalte → niedrigste Stufe.

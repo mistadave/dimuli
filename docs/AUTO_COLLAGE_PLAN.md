@@ -50,7 +50,7 @@ erscheint als **Mini-Vorschau**, also als kleine, fertig gesetzte Collage. Antip
 |---|---|---|
 | O1 | **Play-Store-Regel:** Google erlaubt `READ_MEDIA_IMAGES` nur Apps mit Galerie-Kernfunktion; Ablehnung möglich. | **Entschieden (Besitzer, 15.12.2026): nur eine Variante**, Auto-Collage und die drei Berechtigungen immer drin; keine Flavors. Store-Ablehnung wird in Kauf genommen bzw. in der Store-Phase gelöst. |
 | O2 | Erlaubt die Abwägung eine neue Crate für EXIF auf dem Desktop (z. B. `kamadak-exif`)? | Nein, der Desktop nutzt nur das Dateidatum. Die GPS-Logik ist über Unit-Tests mit synthetischen Daten abgedeckt. |
-| O3 | Ortsnamen? Offline gibt es keine (Android-`Geocoder` braucht Netz, dimuli hat keine `INTERNET`-Berechtigung). | Keine Ortsnamen. Titel nur aus Datum, Dauer und Höhe. |
+| O3 | Ortsnamen? | Phase 10.4 ergänzt die Titel der Standortkriterien über eine lokale Suche in OpenStreetMap-Daten. Die Schweiz ist mitgeliefert. Optionale Länderpakete werden über das Menü verwaltet. |
 | O4 | Feiertagsliste | Schweiz: Neujahr, Ostern (Karfreitag–Ostermontag), Auffahrt, Pfingsten, 1. August, Weihnachten, Silvester. |
 | O5 | Sollen Analyse-Ergebnisse zwischen Starts gespeichert werden? Leitentscheidung 8 lautet „keine Persistenz“. | Überholt durch Phase 10.2 (D-16): Die Ergebnisse werden nach Zustimmung auf dem Gerät gespeichert, siehe „Was gespeichert wird“. |
 
@@ -75,8 +75,8 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
      - **Was gespeichert wird:** „Die Ergebnisse dieser Analyse, damit Vorschläge beim nächsten Start schneller da
        sind. Sie liegen nur lokal auf deinem Gerät. Du kannst sie jederzeit löschen: Schalte dazu in den Einstellungen
        „Vorschläge anzeigen“ aus.“
-     - **Was nicht passiert:** „Deine Fotos und die Ergebnisse verlassen das Gerät nie. dimuli hat keinen
-       Internetzugriff.“
+     - **Was nicht passiert:** „Deine Fotos und die Ergebnisse verlassen das Gerät nie. Internet nutzt
+       dimuli nur, wenn du in den Einstellungen Ortsdaten lädst.“
      - **Hinweis zum nächsten Schritt:** „Android fragt dich gleich nach dem Zugriff auf Fotos. Du kannst auch nur
        ausgewählte Fotos freigeben.“
    - **„Weiter“** öffnet das Systemfenster für `READ_MEDIA_IMAGES` (mit „Alle erlauben“, „Nur ausgewählte Fotos“ ab
@@ -96,7 +96,7 @@ und **was nicht** passiert. Das Systemfenster (bzw. die Zustimmung) kommt erst n
        fragt nicht nach deinem aktuellen Standort.“
      - **Was gespeichert wird:** „Die Aufnahmeorte deiner Fotos, nur lokal auf deinem Gerät. Du kannst sie jederzeit
        löschen: Schalte dazu in den Einstellungen „Ortsdaten nutzen“ aus.“
-     - **Was nicht passiert:** „Orte verlassen das Gerät nie. Deshalb zeigt dimuli auch keine Ortsnamen an.“
+     - **Was nicht passiert:** „Foto-Koordinaten bleiben auf diesem Gerät. dimuli sucht Ortsnamen lokal.“
      - Knöpfe „Erlauben“ und „Nein danke“.
    - Hier ersetzt der Erklärbildschirm selbst das Systemfenster, weil `ACCESS_MEDIA_LOCATION` **kein eigenes
      Systemfenster** hat: Android erteilt sie still zusammen mit dem Fotozugriff. Deshalb gilt:

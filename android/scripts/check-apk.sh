@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# APK gate: 16 KB zip/ELF alignment, exactly the three media permissions, SDK levels, label, the model assets
+# APK gate: 16 KB zip/ELF alignment, exact permissions, SDK levels, label, the model assets
 # and the size of a release APK.
 # Usage: android/scripts/check-apk.sh [APK]
 # MAX_RELEASE_BYTES_OVERRIDE=<bytes> lowers the release size limit (never raises it).
@@ -69,12 +69,13 @@ for abi in arm64-v8a x86_64; do
     done <<< "$load_lines"
 done
 
-# (c) the merged manifest requests exactly the three media permissions.
+# (c) the merged manifest requests exactly the three media permissions and Internet for place packs.
 perms="$("$AAPT2" dump permissions "$APK" 2>&1)" || fail "aapt2 dump permissions"
 permission_lines="$(printf '%s\n' "$perms" | sed -n '/^[[:space:]]*uses-permission[^:]*:/p')"
 actual="$(printf '%s\n' "$permission_lines" | sed -E "s/^[[:space:]]*uses-permission[^:]*:[[:space:]]+name='([^']+)'.*/\1/" | LC_ALL=C sort -u)"
 expected="$(printf '%s\n' \
     android.permission.ACCESS_MEDIA_LOCATION \
+    android.permission.INTERNET \
     android.permission.READ_MEDIA_IMAGES \
     android.permission.READ_MEDIA_VISUAL_USER_SELECTED)"
 if [ "$actual" != "$expected" ]; then

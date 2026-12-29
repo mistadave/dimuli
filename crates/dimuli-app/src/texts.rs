@@ -28,6 +28,27 @@ pub(crate) const STORE_DELETE_FAILED: &str = "Die gespeicherten Daten konnten ni
      dimuli versucht es beim nächsten Start erneut.";
 pub(crate) const SAVED: &str = "Collage als Bild in der Galerie gespeichert.";
 
+// Place packs in the settings.
+pub(crate) const PLACES_WORLD: &str = "Ganze Welt";
+pub(crate) const PLACES_AFRICA: &str = "Afrika";
+pub(crate) const PLACES_ASIA: &str = "Asien";
+pub(crate) const PLACES_EUROPE: &str = "Europa";
+pub(crate) const PLACES_NORTH_AMERICA: &str = "Nordamerika";
+pub(crate) const PLACES_OCEANIA: &str = "Ozeanien";
+pub(crate) const PLACES_SOUTH_AMERICA: &str = "Südamerika";
+pub(crate) const PLACES_NO_STORAGE: &str = "Kein App-Speicher für Ortsdaten verfügbar.";
+pub(crate) const PLACES_BUSY: &str = "Ortsdaten werden bearbeitet …";
+pub(crate) const PLACES_NOT_OPENED: &str = "Ortsdaten konnten nicht geöffnet werden.";
+pub(crate) const PLACES_FAILED: &str =
+    "Vorgang fehlgeschlagen. Bereits installierte Ortsdaten bleiben verfügbar.";
+pub(crate) const PLACES_NO_CATALOG: &str = "Download-Katalog in diesem Build nicht verfügbar.";
+pub(crate) const PLACES_UP_TO_DATE: &str = "Paketliste ist aktuell.";
+
+/// The size line of the selected area.
+pub(crate) fn place_pack_size(download_kb: usize, installed_kb: usize, updates: usize) -> String {
+    format!("Download {download_kb} KB · installiert {installed_kb} KB · Updates {updates}")
+}
+
 // Reasons why a criterion of the catalogue has no suggestions (used by the catalogue screen).
 pub(crate) const LOCATION_NOT_ALLOWED: &str = "Ortsdaten nicht erlaubt";
 pub(crate) const NO_LOCATION_DATA: &str = "Keine Ortsdaten";
@@ -199,6 +220,20 @@ pub(crate) fn criterion_card_title(title: &SuggestionTitle) -> String {
 /// The German title of a suggestion card.
 pub(crate) fn suggestion_title(title: &SuggestionTitle) -> String {
     match title {
+        SuggestionTitle::NamedPlace { name, original } => match original.as_ref() {
+            SuggestionTitle::Place { first, .. } => {
+                format!("{name} · {}", month_year(first.year, first.month))
+            }
+            SuggestionTitle::Trip { days, first } => format!(
+                "{name} · {} · {}",
+                plural(*days, "Tag", "Tage"),
+                month_year(first.year, first.month)
+            ),
+            SuggestionTitle::Revisits { visits } => {
+                format!("{name} · {}", plural(*visits, "Besuch", "Besuche"))
+            }
+            original => suggestion_title(original),
+        },
         SuggestionTitle::Day(date) => {
             format!("{}, {}", weekday_name(*date), day_month(*date, true))
         }

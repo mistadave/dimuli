@@ -12,6 +12,8 @@ mod gallery;
 mod images;
 mod large_preview;
 mod licenses;
+mod place_data;
+mod place_packages;
 pub mod platform;
 mod recognition;
 mod settings;

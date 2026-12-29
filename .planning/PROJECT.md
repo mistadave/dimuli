@@ -21,6 +21,9 @@ A user can turn a handful of photos into one well-arranged collage image and get
 - ✓ Desktop editor in Slint: image loading with previews, dividers, pan/zoom, long-press swap, template bar, style settings, aspect ratios 1:1 / 4:5 / 9:16 / 16:9, back confirmation, Slint attribution, desktop preview via CLI arguments — Phase 3 (ENV-02, EDIT-01..08, LICN-01)
 - ✓ Export renderer: JPEG (3000 px long edge, quality 90) off the UI thread with busy overlay, pixel-consistent with the preview, robust source handling (EXIF orientation, alpha, 16-bit), desktop save to file, German export error messages — Phase 4 (EXPT-01..04)
 
+- ✓ Trip and scene suggestions from the local gallery, including mountains, sunsets and six additional motifs. Accepted on the owner's device — Phase 10.3 (CONS-03/04, AUTO-03/04/05)
+- ✓ Place names from OpenStreetMap in location suggestions, resolved on the device with a bundled Swiss directory. Pack management is built and proven on the emulator; hosted downloads follow in Phase 10.5. Accepted on the owner's device — Phase 10.4 (PLACE-01 to PLACE-04)
+
 ### Active
 
 <!-- Current scope. Full list with IDs in REQUIREMENTS.md. -->
@@ -94,6 +97,7 @@ No ADR-locked decisions exist (no ADRs were ingested). The table below records n
 | Export as JPEG, quality 90, 3000 px long edge | Gallery- and share-compatible at reasonable file size | ✓ Good |
 | Slint under Royalty-free License 2.0 with `AboutSlint` on start screen | License condition | ✓ Good (attribution in place) |
 | One app variant with exactly three media permissions | Auto-collage is always included and uses opt-in gallery access | Play rejection risk accepted by the owner (2026-12-15, D-20) |
+| Recognise motifs from image content and read locations with separate consent | Mountains and visual sunsets work without GPS. Available locations enrich trips and other location-dependent suggestions. | Accepted on the owner's device (2026-12-24, Phase 10.3) |
 
 ---
-*Last updated: 2026-12-15 after Phase 10.1 planning*
+*Last updated: 2026-12-29 after Phase 10.4 acceptance*
