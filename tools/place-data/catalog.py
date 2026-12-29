@@ -42,7 +42,7 @@ def main():
             code, continent, name = line.split("\t")
             if (
                 len(code) != 2 or not code.isascii() or not code.isalpha() or not code.isupper()
-                or code == "CH" or code in used or continent not in GROUPS
+                or code in used or continent not in GROUPS
                 or not name.strip() or len(name.encode("utf-8")) > 120
             ):
                 raise ValueError(f"invalid country row: {line!r}")
