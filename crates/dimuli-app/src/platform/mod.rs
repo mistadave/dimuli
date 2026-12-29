@@ -136,6 +136,9 @@ pub trait Platform {
     fn place_pack_fetch(&self) -> Option<Fetch> {
         None
     }
+    /// Cuts the connection of a running place-pack download so that a blocked read ends; the job's
+    /// control says that it was cancelled. Returns at once.
+    fn cancel_place_pack(&self) {}
     /// Returns a worker-side reader of the bundled Swiss place names.
     fn swiss_place_asset(&self) -> Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send> {
         #[cfg(not(target_os = "android"))]

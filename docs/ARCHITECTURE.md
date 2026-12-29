@@ -175,7 +175,7 @@ pub fn apply_adjustments(rgba: &mut [u8], width: u32, height: u32, luts: &Filter
 | `analysis_cache.rs` | `AnalysisCache`: Analyse- und Ortsergebnisse im Speicher, je Foto-ID mit Änderungsstempel und Größe; welche Fotos als bekannt gelten (`known`), welche Ergebnisse gespeichert werden (`complete_results`), Aufräumen nach einem vollständigen Scan (`retain`) |
 | `analysis_store.rs` | Versioniertes Speicherformat für Analyse- (`analysis.bin`) und Ortsergebnisse (`locations.bin`) mit einem Schreib-Thread (`StoreHandle`) und `model_key`; Löschen entwertet ältere Schreib- und Ladeaufträge und entfernt auch die Temp-Datei. Siehe „Speicher der Analyse“ |
 | `place_data.rs` | Liest die kompakten Ortsverzeichnisse (`DPL1`, begrenzt und geprüft); `Lookup` benennt die Standortgruppen eines Vorschlagslaufs aus dem Schweizer Verzeichnis und den installierten Paketen |
-| `place_packages.rs` | Länderpakete im App-Speicher: Katalog, Inventar, Auswahlen (Welt, Kontinent, Land), Laden, Löschen und Aufräumen |
+| `place_packages.rs` | Länderpakete im App-Speicher: Katalog, Inventar, Auswahlen (Welt, Kontinent, Land), Auftragsschleife für Laden und Löschen, Aufräumen; `place_packages/transfer.rs`: Fehlerursachen, Abbruch, Zeitlimit und der Rahmen aus Kotlin |
 | `atomic_file.rs` | Atomares Schreiben (Temp-Datei, `sync_all`, `rename`) für Einstellungen, Speicher der Analyse und Ortspakete |
 | `texts.rs` | Vom Rust-Code erzeugte deutsche Meldungen (Texte der `.slint`-Dateien: `ui/texts.slint`) |
 | `ui/` | `app.slint` (Einstieg), `backend.slint` (`global Backend`: alle Properties/Callbacks zwischen UI und Rust), `theme.slint`, `texts.slint`, `types.slint` (Structs), je eine Komponente pro Datei |
@@ -204,7 +204,8 @@ pub trait Platform {
     fn close_app(&self);                               // Zurück auf dem Startbildschirm beendet die App
 
     // Ortsnamen
-    fn place_pack_fetch(&self) -> Option<Fetch>;       // HTTPS-Leser für den Paket-Thread; None (Desktop) = kein Download
+    fn place_pack_fetch(&self) -> Option<Fetch>;       // HTTPS-Leser für den Paket-Thread; Desktop: Ordner; None = kein Download
+    fn cancel_place_pack(&self);                       // trennt die laufende Verbindung; Standard: nichts
     fn swiss_place_asset(&self) -> Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>; // Leser für `places/CH.dat`
 
     // Auto-Collage
@@ -631,7 +632,24 @@ Android schliesst alle App-Daten von Cloud-Backup und Geräteübertragung aus (`
 
 Die normale Vorschlagsberechnung kann bei K3, K5 und K6 den Titel aus der Standortgruppe ergänzen. `place_data.rs` prüft das versionierte Verzeichnis, sucht nahe Siedlungen und wählt einen Namen nur bei eindeutigem Weiler beziehungsweise klarer Mehrheit in der Gruppe. Die Weiler-Regel gilt je Punkt über alle Verzeichnisse zusammen (gleichnamige Treffer, etwa ein Grenzort in zwei Paketen, sind keine Konkurrenten). `suggest_with_place_names` übergibt alle Standortgruppen eines Laufs in einem Aufruf; `Lookup::names_of` löst jede Koordinate einmal auf, Paket für Paket: jedes passende Paket wird pro Lauf einmal gelesen und immer nur eines dekodiert im Speicher gehalten. Standortentzug entfernt alte Standortvorschläge sofort über die bestehende Berechtigungslogik. Ändert sich die Menge der installierten Pakete, wird neu berechnet; Karten und offene Vorschau bleiben, bis das neue Ergebnis die Namen ersetzt, und ein Ergebnis mit den alten Paketen wird verworfen.
 
-Das Schweizer Verzeichnis liegt einmal als Android-Asset unter `places/CH.dat`. `place_packages.rs` verwaltet die optionalen Länderdateien im privaten App-Speicher. Kontinente und Welt sind Auswahlen über dieselben Länder. Android lädt die öffentliche Paketliste und die manuell gewählten Dateien über HTTPS. Ein Update aktiviert eine Datei erst nach Prüfung von Grösse, SHA-256 und Format. Der Build setzt die Paketadresse über `DIMULI_PLACE_PACK_URL`. Der Ablauf für Export und Bereitstellung steht in `tools/place-data/README.md`. `tools/place-data/countries.tsv` legt die Länderliste fest (216 Länder, Weltauswahl 68 MB), `verify.py` prüft ein Paketverzeichnis. Die App folgt keinen Weiterleitungen.
+Das Schweizer Verzeichnis liegt einmal als Android-Asset unter `places/CH.dat`. `place_packages.rs` verwaltet die optionalen Länderdateien im privaten App-Speicher. Kontinente und Welt sind Auswahlen über dieselben Länder. Die Pakete liegen unter der festen Adresse `https://dimuli.dstaeheli.ch/places` (`ROOT`); `DIMULI_PLACE_PACK_URL` überschreibt sie beim Bauen nur für Testbuilds, die Desktop-Vorschau liest mit `DIMULI_PLACE_PACK_DIR` aus einem Ordner (`DIMULI_PLACE_PACK_DELAY_MS` bremst sie je Block). Der Ablauf für Export und Bereitstellung steht in `tools/place-data/README.md`. `tools/place-data/countries.tsv` legt die Länderliste fest (216 Länder, Weltauswahl 68 MB), `verify.py` prüft ein Paketverzeichnis.
+
+**Ablauf.** Verwaltet wird alles auf dem Bildschirm „Ortsdaten verwalten“, der aus den Einstellungen geöffnet wird. Er liest zuerst den gespeicherten Stand und holt danach selbst die Paketliste; das Öffnen der Einstellungen allein baut keine Verbindung auf. Pakete werden nur auf Wunsch geladen oder gelöscht, immer eine Aktion zugleich, in einem eigenen Thread.
+
+**Auftragsschleife** (`run_controlled`; die Regeln laufen auf dem Host). Ein Download lädt die fehlenden und veralteten Länder nacheinander. Je Paket: Abbruch prüfen, Frist starten, abrufen, SHA-256, Grösse und Format prüfen, Daten atomar schreiben, zuletzt die Zeigerdatei `XX.current`. Erst sie macht eine Version aktiv. Der `Report` nennt verlangte und geladene Anzahl, fehlgeschlagene Länder und den Grund eines vorzeitigen Endes (`Stop`).
+
+| Fehler eines Pakets | Folge |
+|---|---|
+| falsche Prüfsumme, Grösse oder Format; 3xx, 4xx, zu grosse Antwort | Paket überspringen |
+| Übertragungsfehler, Zeitlimit, 5xx | überspringen; zwei in Folge beenden den Download |
+| 429 | Download beenden |
+| lokaler Schreibfehler | Download beenden |
+
+**Abbruch und Zeitlimit** (`place_packages/transfer.rs`). `Control` wird von Auftrag und Leser geteilt: Abbruch-Merker, empfangene Bytes, Frist und fertige Länder. Jedes Paket und die Paketliste haben 60 s plus Grösse durch 20 kB/s (`time_limit`). Fertige Länder bleiben nach einem Abbruch installiert, nur das laufende Paket wird verworfen. Die App läuft dafür weder als Dienst noch mit Benachrichtigung.
+
+**Android.** `readPlacePack(address, limit)` folgt keinen Weiterleitungen und liefert immer einen Rahmen aus Statusbyte, SHA-256 und Daten, den `parse_frame` liest. Nach der Antwort und nach jedem Block fragt Kotlin über `nativePlaceProgress`, ob es weitergehen soll. Rust fragt nach jedem Abruf zuerst `Control` nach Abbruch und Frist, erst dann zählt der Status; eine absichtlich getrennte Verbindung gilt so nicht als Übertragungsfehler. Eine blockierte Leseoperation beendet `cancelPlacePack` (`Platform::cancel_place_pack`, auch aus `onDestroy`), das die Verbindung auf einem eigenen Thread trennt. Ohne Trennen endet sie nach der Lesezeit von 20 s.
+
+**Restrisiko (N-04).** Die Paketliste ist nicht signiert; wer den Server kontrolliert, kann Liste und Pakete zusammen ersetzen. Akzeptiert: HTTPS ohne Weiterleitung, eigene Domain und die Prüfung der Dateien im Veröffentlichungs-Workflow. Eine Signatur bräuchte eine neue Abhängigkeit.
 
 **Gespeicherte Daten** (`Platform::data_dir`, Unterordner `place-packs`): `catalog.tsv` (letzte Paketliste), je Land `XX.current` (eine Zeile wie im Katalog, höchstens 1 kB) und die Daten `XX-<SHA-256>.dat`. Ein defekter Eintrag (unlesbare Zeigerdatei, fehlende Daten oder falsche Grösse) wird geloggt und übergangen; er lässt sich neu laden oder löschen. Jede Paketaktion, auch das Öffnen der Einstellungen, entfernt unter der Schreibsperre Daten- und Temp-Dateien, auf die keine Zeigerdatei verweist. Die Daten sind öffentlich und hängen an keiner Einwilligung.
 
