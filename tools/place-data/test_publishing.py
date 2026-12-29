@@ -12,7 +12,7 @@ import unittest
 from build_site import build_site, check_tag
 from check_host import check_host, parse_address
 from export import SCALE, write_records
-from verify import check, check_publishable
+from verify import check, check_publishable, read_package
 
 TOOLS = Path(__file__).resolve().parent
 WORKFLOWS = TOOLS.parent.parent / ".github" / "workflows"
@@ -230,6 +230,23 @@ class CatalogueRuleTest(TemporaryDirectoryTest):
     def test_switzerland_is_rejected_with_a_complete_package(self):
         row, _ = add_package(self.directory, "CH", "Schweiz")
         self.assert_rejected(row, "CH: invalid country code")
+
+
+class PackageRuleTest(TemporaryDirectoryTest):
+    """The rules of Directory::parse in the app."""
+
+    def test_control_character_in_a_place_name_is_rejected(self):
+        for char in ("\0", "\t", "\n", "\x1c", "\x7f", "\x85", "\x9f"):
+            with self.subTest(char=char):
+                _, package = add_package(self.directory, "BB", f"A{char}B")
+                with self.assertRaisesRegex(ValueError, f"{package.name}: invalid record"):
+                    read_package(package)
+
+    def test_unprintable_place_name_without_control_characters_is_accepted(self):
+        for char in ("\u00a0", "\u200d", "\u2028"):
+            with self.subTest(char=char):
+                _, package = add_package(self.directory, "BB", f"A{char}B")
+                read_package(package)
 
 
 class SiteTest(TemporaryDirectoryTest):
