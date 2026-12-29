@@ -1,45 +1,45 @@
 ---
 gsd_state_version: "1.0"
-current_phase: "10.4"
-current_phase_name: Place Names from OpenStreetMap
-current_plan: 4
-status: executing
-stopped_at: 10.4-04 tasks 1 and 2 committed, waiting at the task 3 human checkpoint
-last_updated: "2026-12-29T11:13:59.648Z"
+current_phase: "10.5"
+current_phase_name: Place Pack Downloads in the App
+current_plan: Not started
+status: planning
+stopped_at: Phase 10.4 complete, ready to plan Phase 10.5
+last_updated: "2026-12-29T14:05:40.067Z"
 last_activity: 2026-12-29
-last_activity_desc: Phase 10.4 execution started
-state_head: 4ba93c7498761c4a07b53a348f7e219328f88de9
+last_activity_desc: Phase 10.4 complete, transitioned to Phase 10.5
+state_head: 743104ab275af86d3d6a9b4bc0abd38d6af08101
 progress:
-  total_phases: 16
-  completed_phases: 14
+  total_phases: 17
+  completed_phases: 15
   total_plans: 99
-  completed_plans: 97
-  percent: 92
+  completed_plans: 98
+  percent: 88
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-27)
+See: .planning/PROJECT.md (updated 2026-12-29)
 
 **Core value:** A user can turn a handful of photos into one well-arranged collage image and get it into their gallery in a few taps.
-**Current focus:** Phase 10.4 — Place Names from OpenStreetMap
+**Current focus:** Phase 10.5 — Place Pack Downloads in the App
 
 ## Current Position
 
-Phase: 10.4 (Place Names from OpenStreetMap) — EXECUTING
-Current Plan: 4
-Total Plans in Phase: 4
-Status: Executing Phase 10.4
-Last activity: 2026-12-29 — Phase 10.4 execution started
+Phase: 10.5 — Place Pack Downloads in the App
+Current Plan: Not started
+Total Plans in Phase: 0
+Status: Ready to plan
+Last activity: 2026-12-29 — Phase 10.4 complete, transitioned to Phase 10.5
 
-Progress: [█████████░] 92% of phases
+Progress: [█████████░] 88% of phases
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 55
+- Total plans completed: 59
 - Average duration: 9 min (verification passes; implementation untimed)
 - Total execution time: 83 min
 
@@ -54,6 +54,7 @@ Progress: [█████████░] 92% of phases
 | 10.1 | 24 | - | - |
 | 10.1.1 | 1 | - | - |
 | 10.3 | 7 | - | - |
+| 10.4 | 4 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: 05-05, 05-06, 06-01, 06-02, 06-03
@@ -86,6 +87,7 @@ Progress: [█████████░] 92% of phases
 - Phase 10.3 inserted after Phase 10.2: Trip and Scene Suggestions (Meilenstein 16): Reisen, In den Bergen, Am Strand und weitere Motive; vor Phase 11
 - Phase 10.1.1 inserted after Phase 10.1: GitHub Actions CI and APK Builds (URGENT)
 - Phase 10.4 inserted after Phase 10.3: Place Names from OpenStreetMap (Meilenstein 17): Ortsnamen in Titeln, für später
+- Phase 10.5 inserted after Phase 10.4: Place Pack Downloads in the App (Meilenstein 18, Version 0.5.1): Auswahl weiterer OpenStreetMap-Daten in der ausgelieferten App
 
 ### Decisions
 
@@ -119,6 +121,7 @@ Recent decisions affecting current work:
 - [Phase 10.2]: Owner asked for version 0.3.0 (versionCode 4) before acceptance, to verify the app update on the phone.
 - [Phase 10.3]: Owner accepted all eight motifs by visual inspection, with a 0.80 threshold for food and animals and 0.90 for the other six motifs.
 - [Phase 10.3]: Owner accepted the longer first scan and the one-off 462 MB peak. Verification with the Play upload key is in Phase 11.
+- [Phase 10.4]: Owner accepted on 2026-12-29 after checking on the OnePlus 9 Pro; version 0.5.0. Marking installed countries, large-download confirmation, progress and cancel moved to Phase 10.5. The data source or host is not chosen yet.
 
 ### Pending Todos
 
@@ -133,7 +136,7 @@ Recent decisions affecting current work:
 - [Tooling]: Phases 1-4 have no `.planning/phases/` directories or plan files; progress tooling that counts from disk may report 0 of 8 until phases are materialized
 - [Docs]: RESOLVED 2026-11-15 (Phase 7) — `CLAUDE.md` documents `cargo ndk` + Gradle; `.claude/agents/*` Android check fixed
 - [Phase 10.3]: The Android background pass can stop after 20 consecutive image load failures. See WR-01 in the phase review.
-- 10.4-04 acceptance: waiting for the owner. The two failed points (13 s with all place packs, wrong internet statement) are fixed in 5139ad8 and re-checked on the emulator at 9fff488. See 10.4-MEASUREMENTS.md.
+- [Phase 10.4]: Two `analysis_store` tests can hit their time limit in the first run after compiling; three repeat runs passed. File unchanged in Phase 10.4.
 
 ## Deferred Items
 
@@ -146,6 +149,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-29T11:13:58.472Z
-Stopped at: 10.4-04 tasks 1 and 2 committed, waiting at the task 3 human checkpoint
-Next action: Owner acceptance of plan 10.4-04 (re-test results in 10.4-MEASUREMENTS.md). The owner will choose hosting later.
-Resume file: .planning/phases/10.4-place-names-from-openstreetmap/10.4-04-PLAN.md
+Stopped at: Phase 10.4 complete, ready to plan Phase 10.5
+Next action: Discuss Phase 10.5 (version 0.5.1), starting with where the app loads the place data from.
+Resume file: None

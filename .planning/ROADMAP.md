@@ -28,7 +28,8 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 10.1.1: GitHub Actions CI and APK Builds** (completed 2026-12-18)
 - [x] **Phase 10.2: On-Device Image Recognition** - modern on-device model replaces the framework FaceDetector; reliable group photos, selfies and landscapes
 - [x] **Phase 10.3: Trip and Scene Suggestions** - trips, mountains, beach and further scenes yield suggestions on real galleries instead of staying empty
-- [ ] **Phase 10.4: Place Names from OpenStreetMap** - for later: place names such as "Grindelwald" in the titles of location suggestions, based on OpenStreetMap data
+- [x] **Phase 10.4: Place Names from OpenStreetMap** - for later: place names such as "Grindelwald" in the titles of location suggestions, based on OpenStreetMap data (completed 2026-12-29)
+- [ ] **Phase 10.5: Place Pack Downloads in the App** - hosted OpenStreetMap packs, so that the settings menu offers countries, continents and the world (version 0.5.1)
 - [ ] **Phase 11: Owner Upload Key**
 
 ## Phase Details
@@ -157,7 +158,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 10.1 → 10.1.1 → 10.2 → 10.3 → 10.4 → 11 (Phase 11, the store upload key, stays last)
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 10.1 → 10.1.1 → 10.2 → 10.3 → 10.4 → 10.5 → 11 (Phase 11, the store upload key, stays last)
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -175,7 +176,8 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 10.1.1. GitHub Actions CI and APK Builds | 1/1 | Complete    | 2026-12-18 |
 | 10.2. On-Device Image Recognition | 16/16 | Complete | 2026-12-22 |
 | 10.3. Trip and Scene Suggestions | 7/7 | Complete | 2026-12-24 |
-| 10.4. Place Names from OpenStreetMap | 3/4 | Local verification | - |
+| 10.4. Place Names from OpenStreetMap | 4/4 | Complete | 2026-12-29 |
+| 10.5. Place Pack Downloads in the App | 0/0 | Not started | - |
 
 ### Phase 9: Filters and Adjustments
 
@@ -433,7 +435,7 @@ Plans:
 **Research:** ODbL attribution and distribution, package sizes and hosting, and selection of reliable names for photo groups. See `.planning/phases/10.4-place-names-from-openstreetmap/10.4-CONTEXT.md`. Supersedes D-22 of Phase 10.1 and updates the location text in D-21 of Phase 10.2.
 **Requirements**: PLACE-01, PLACE-02, PLACE-03, PLACE-04
 **Depends on:** Phase 10.3
-**Plans:** 3/4 plans complete
+**Plans:** 4/4 plans complete
 
 Plans:
 **Wave 1**
@@ -446,7 +448,20 @@ Plans:
 - [x] 10.4-03-PLAN.md — Optional country, continent and world packages
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 10.4-04-PLAN.md — Package operations, release APK size and acceptance
+- [x] 10.4-04-PLAN.md — Package operations, release APK size and acceptance
+
+### Phase 10.5: Place Pack Downloads in the App (INSERTED)
+
+**Goal:** In the shipped app the settings menu offers further OpenStreetMap place data (countries, continents, world) for download, and the user sees what is installed. Owner request of 2026-12-29 for version 0.5.1. Corresponds to milestone 18 in `docs/PLAN.md`.
+**Scope:** Choose a host with the owner (first step, still open: own webspace, GitHub Pages or Cloudflare R2), publish the 216 packs and the catalogue after explicit approval, and set `DIMULI_PLACE_PACK_URL` in local, CI and release builds. Mark installed countries and show the update size separately from missing countries. Ask before large downloads and group deletions, show progress, allow cancelling, and no longer preselect the whole world. Test a wrong checksum and the overall download timeout. Update the privacy information for the host. Prove download, update and delete on the owner's phone.
+**Out of scope:** Search in the country list, unless planning shows that it is needed.
+**Research:** Cost and limits of the hosts are in `.planning/phases/10.4-place-names-from-openstreetmap/10.4-MEASUREMENTS.md`; open findings in `10.4-REVIEW.md` (WR-06, IN-01, IN-02, IN-04) and `10.4-SECURITY.md` (N-02 to N-05).
+**Requirements**: PLACE-05, PLACE-06, PLACE-07
+**Depends on:** Phase 10.4
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 10.5 to break down)
 
 ### Phase 11: Owner Upload Key
 

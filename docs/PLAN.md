@@ -135,7 +135,9 @@ erzeugen, signiertes Release-AAB bauen und hochladen) ist der **allerletzte Schr
   - Einzelne Länder, Kontinente und die Welt sind als optionale Ortsdaten vorgesehen. Die Einstellungen zeigen Grösse und Updates. Download, Update und Löschen werden manuell ausgelöst. Alle Pakete verwenden dieselben Ortsarten inklusive benannter Weiler.
   - Die Paketverwaltung wird zuerst lokal geprüft. Der vollständige Katalog (216 Länder, 68 MB) ist als Testbereitstellung geprüft; Hosting und Produktionskatalog stehen aus. Rund 500 KB sind ein flexibler Richtwert für den Zuwachs des initialen Release-APKs.
   - Vom Besitzer am 29.12.2026 auf dem OnePlus 9 Pro abgenommen (Version 0.5.0). Erste Vorschläge dort nach 0,8 s (9349 Fotos), im Emulator mit installierten Weltpaketen nach rund 1,3 s. Release-APK +850 KB. Paket-Download, Update und Löschen sind nur im Emulator mit einem Testserver geprüft.
-  - **Offen:** Hosting und Produktionskatalog; Rückfrage vor grossen Downloads, Fortschritt und Abbruch; Release-APK auf einem Gerät (Phase 11). Einzelnachweise: `.planning/phases/10.4-place-names-from-openstreetmap/10.4-MEASUREMENTS.md`.
+  - **Offen:** Hosting, Produktionskatalog und Bedienung der Downloads (Meilenstein 18); Release-APK auf einem Gerät (Phase 11). Einzelnachweise: `.planning/phases/10.4-place-names-from-openstreetmap/10.4-MEASUREMENTS.md`.
+- [ ] 18. **Ortsdaten in der App laden** (Besitzer, 29.12.2026; GSD-Phase 10.5, Version 0.5.1): Die Auswahl weiterer OpenStreetMap-Daten (Länder, Kontinente, Welt) erscheint in den Einstellungen der ausgelieferten App. Die Auswahl ist seit Meilenstein 17 eingebaut, bleibt ohne Paketadresse aber ausgeblendet.
+  - Umfang: Host wählen (offen) und Pakete nach Freigabe veröffentlichen, Paketadresse in allen Builds, installierte Länder kennzeichnen, Rückfrage vor grossen Downloads, Fortschritt und Abbruch, Prüfung auf dem Telefon.
 
 ## Versionierung
 

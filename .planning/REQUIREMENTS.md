@@ -149,10 +149,16 @@ Auto-collage from the device gallery follows `docs/AUTO_COLLAGE_PLAN.md` and `10
 
 ## Post-v1 Requirements (committed, Phase 10.4)
 
-- [ ] **PLACE-01**: Bundle a Swiss OpenStreetMap directory with named cities, towns, villages and hamlets. Use the same types in all optional country packs. Document the provenance and ODbL distribution.
-- [ ] **PLACE-02**: Display plausible names in same-place, trip and repeat-visit cards on the start screen and in the catalogue. Require an unambiguous hamlet and a clear main place for a trip. Keep the existing title when the evidence is insufficient.
-- [ ] **PLACE-03**: Download individual countries, continents and world coverage from the menu. Reuse installed countries across selections. Show sizes, installed packs and available updates. Install or update only on user request and keep the previous version when an update fails.
-- [ ] **PLACE-04**: Keep photos and photo coordinates on-device, including during pack management. Preserve location consent and revocation. Allow `INTERNET` for catalogue and pack downloads in addition to the three permissions in CONS-05. Measure the initial release APK increase for the bundled Swiss data and package management against a flexible 500,000-byte target. Report any excess and measure optional download and installed sizes separately.
+- [x] **PLACE-01**: Bundle a Swiss OpenStreetMap directory with named cities, towns, villages and hamlets. Use the same types in all optional country packs. Document the provenance and ODbL distribution.
+- [x] **PLACE-02**: Display plausible names in same-place, trip and repeat-visit cards on the start screen and in the catalogue. Require an unambiguous hamlet and a clear main place for a trip. Keep the existing title when the evidence is insufficient.
+- [x] **PLACE-03**: Download individual countries, continents and world coverage from the menu. Reuse installed countries across selections. Show sizes, installed packs and available updates. Install or update only on user request and keep the previous version when an update fails.
+- [x] **PLACE-04**: Keep photos and photo coordinates on-device, including during pack management. Preserve location consent and revocation. Allow `INTERNET` for catalogue and pack downloads in addition to the three permissions in CONS-05. Measure the initial release APK increase for the bundled Swiss data and package management against a flexible 500,000-byte target. Report any excess and measure optional download and installed sizes separately.
+
+## Post-v1 Requirements (committed, Phase 10.5)
+
+- [ ] **PLACE-05**: Host the place packs and the catalogue, and set the pack address in local, CI and release builds, so that the settings menu offers countries, continents and the world in the shipped app. Publish only after the owner's approval.
+- [ ] **PLACE-06**: Mark installed countries in the menu and show the size of available updates separately from the size of missing countries.
+- [ ] **PLACE-07**: Ask before large downloads and group deletions, show download progress and allow cancelling. A cancelled or failed download, including one with a wrong checksum, leaves installed packs usable.
 
 ## v2 Requirements
 
@@ -268,10 +274,13 @@ Which phases cover which requirements. Phase N corresponds to `docs/PLAN.md` mil
 | AUTO-11 | Phase 10.1 | Complete |
 | CI-01 | Phase 10.1.1 | Complete |
 | CI-02 | Phase 10.1.1 | Complete |
-| PLACE-01 | Phase 10.4 | Pending |
-| PLACE-02 | Phase 10.4 | Pending |
-| PLACE-03 | Phase 10.4 | Pending |
-| PLACE-04 | Phase 10.4 | Pending |
+| PLACE-01 | Phase 10.4 | Complete |
+| PLACE-02 | Phase 10.4 | Complete |
+| PLACE-03 | Phase 10.4 | Complete |
+| PLACE-04 | Phase 10.4 | Complete |
+| PLACE-05 | Phase 10.5 | Pending |
+| PLACE-06 | Phase 10.5 | Pending |
+| PLACE-07 | Phase 10.5 | Pending |
 
 **Coverage:**
 - v1 requirements: 35 total (35 complete)
